@@ -1,0 +1,32 @@
+# High-risk paths for this repo (the shared list is fleet-lanes human/risk-paths.common.txt).
+# `dask submit` marks a PR `risk: logic` when it changes any of these. gitignore-style globs, `#` comments.
+src/Sources/DarvisCore/KeychainAccess.swift
+src/Sources/DarvisCore/Pairing.swift
+src/Sources/DarvisCore/AgentConnect.swift
+src/Sources/DarvisCore/CourierKeys.swift      # takes model and worker keys from the Estate Secret Courier
+src/Sources/DarvisCore/SwarmStore.swift       # persistence
+src/Sources/DarvisCore/TaskStore.swift
+src/Sources/DarvisHost/ClaudePermission.swift # what coding agents may run
+src/Sources/DarvisHost/Estate*Sync.swift
+src/Sources/DarvisHost/EstateMemoryProposer.swift
+src/Sources/DarvisSelfTest/*Secret*Check.swift
+src/Sources/DarvisSelfTest/StoreProtectionCheck.swift
+src/Sources/DarvisCore/SecretText*.swift      # the one secret filter (strict mode = phone gate)
+src/Sources/DarvisCore/PairedTransport.swift  # phone <-> Mac paired link
+src/Sources/DarvisCore/PairedComputers.swift
+src/Sources/DarvisHost/HostSharing.swift      # pairing secret, phone serving
+src/Sources/DarvisHost/PhoneTaskFilter.swift  # what the phone may see
+src/Sources/DarvisHost/OnePasswordBroker.swift
+src/Sources/DarvisHost/SecureFormSession.swift
+src/Sources/DarvisChrome/SecureFormWire.swift
+src/Sources/DarvisChrome/ChromeBridgeKey.swift
+src/Sources/DarvisHost/SealedEnvironment.swift
+src/Sources/DarvisHost/ProtectedPaths.swift
+src/Sources/DarvisHost/ApprovalRules.swift
+src/Sources/DarvisHost/StandingApproval.swift
+src/Sources/DarvisHost/IrreversibleGate.swift
+src/Sources/DarvisHost/AgentPermissionDesk.swift
+src/Sources/DarvisCore/CodexApproval.swift
+src/Sources/DarvisCore/AgentInboxHook.swift
+src/Sources/DarvisAgentHook/**
+chrome-extension/manifest.json

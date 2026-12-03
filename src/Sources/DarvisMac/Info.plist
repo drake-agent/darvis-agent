@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>app.darvis</string>
+<key>CFBundleName</key><string>Darvis</string>
+<key>CFBundleIconFile</key><string>Darvis.icns</string>
+<key>CFBundleIconName</key><string>Darvis</string>
+<key>CFBundleExecutable</key><string>darvis</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>SUFeedURL</key><string></string>
+<key>SUPublicEDKey</key><string>PLACEHOLDER_REPLACE_WITH_SPARKLE_EDDSA_PUBLIC_KEY</string>
+<key>SUEnableAutomaticChecks</key><false/>
+<key>NSMicrophoneUsageDescription</key><string>말로 작업을 지시할 때 마이크를 사용합니다.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>기기 안에서 음성을 글로 바꿉니다.</string>
+<key>NSLocalNetworkUsageDescription</key><string>연결한 휴대폰에서 지시를 받고 결과를 보냅니다.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>다음 일정을 대화에 함께 보내고, 말로 일정을 읽거나 승인한 일정을 추가합니다.</string>
+<key>NSCalendarsUsageDescription</key><string>다음 일정을 대화에 함께 보내고, 말로 일정을 읽거나 승인한 일정을 추가합니다.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+                <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict></plist>

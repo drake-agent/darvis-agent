@@ -1,0 +1,40 @@
+---
+title: "ChatGPT asks your OK for a Mac action (Codex turn clock)"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: idle
+    lg1: working
+    lg2: asking
+    lg3: ending
+  }
+  class lg0 tan
+  class lg1 blue
+  class lg2 teal
+  class lg3 orange
+  s0: No request
+  s1: Request: ChatGPT working
+  s2: Request: your OK card on screen, clock stopped
+  s3: No request #183; an old OK card still open
+  s4: Request: ChatGPT working, an old OK card still open
+  s5: Request: time is up, ending in 5 s
+  [*] --> s0
+  s0 --> s1: you send a request
+  s1 --> s0: you stop the request, or it ends
+  s1 --> s2: an OK card appears
+  s2 --> s1: you answer the OK card
+  s2 --> s3: you stop the request, or it ends
+  s3 --> s0: the old OK card closes
+  s3 --> s4: you send a request
+  s4 --> s3: you stop the request, or it ends
+  s4 --> s1: the old OK card closes
+  s4 --> s5: the clock runs out
+  s1 --> s5: the clock runs out
+  s5 --> s3: ChatGPT gives up (응답 시간 지남) or you stop the request, or it ends
+  s5 --> s0: ChatGPT gives up (응답 시간 지남) or you stop the request, or it ends
+  class s0 tan
+  class s1 blue
+  class s2 teal
+  class s3 teal
+  class s4 teal
+  class s5 orange

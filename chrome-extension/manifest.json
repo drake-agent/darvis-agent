@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Darvis · 이 탭 연결",
+  "version": "0.5.0",
+  "description": "연결한 탭을 읽고 확인한 클릭·입력을 실행합니다. 임무 허용을 켜면 Darvis가 따로 연 창에서 페이지를 열고 읽습니다.",
+  "minimum_chrome_version": "120",
+  "permissions": ["activeTab", "scripting", "nativeMessaging", "tabs", "storage"],
+  "host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*", "<all_urls>"],
+  "incognito": "not_allowed",
+  "icons": {"16": "icons/face-16.png", "32": "icons/face-32.png", "48": "icons/face-48.png", "128": "icons/face-128.png"},
+  "action": {"default_title": "Darvis · 이 탭 연결", "default_popup": "popup.html",
+             "default_icon": {"16": "icons/face-16.png", "32": "icons/face-32.png"}},
+  "options_ui": {"page": "options.html", "open_in_tab": false},
+  "background": {"service_worker": "background.js", "type": "module"}
+}

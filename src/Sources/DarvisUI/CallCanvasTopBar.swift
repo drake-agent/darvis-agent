@@ -1,0 +1,138 @@
+#if os(macOS)
+import SwiftUI
+import AppKit
+import DarvisCore
+
+package struct CallCanvasTopBarState: Equatable, Sendable {
+    package struct Item: Equatable, Sendable {
+        package let id: UUID
+        package let createdAt: Date
+        package let status: TaskStatus
+        package let coding: Bool
+    }
+
+    package let items: [Item]
+
+    package init(items: [Item]) { self.items = items }
+
+    package static func make(in tasks: [TaskRecord], since: Date, skipping: Set<UUID> = []) -> CallCanvasTopBarState {
+        let turns = CallCanvasCard.cards(in: tasks, since: since, skipping: skipping).filter { !$0.status.isTerminal }
+            .map { Item(id: $0.task ?? $0.id, createdAt: $0.at, status: $0.status, coding: false) }
+        let jobs = CallCanvasCard.codingJobs(in: tasks, since: since).filter { !$0.status.isTerminal }
+            .map { Item(id: $0.id, createdAt: $0.createdAt, status: $0.status, coding: true) }
+        var seen = Set<UUID>()
+        return CallCanvasTopBarState(items: (turns + jobs).filter { seen.insert($0.id).inserted })
+    }
+
+    package var isWorking: Bool { !items.isEmpty }
+    package var canStop: Bool { isWorking }
+    package var workers: Int { items.filter(\.coding).count }
+    package var approvals: Int { items.filter { $0.status == .awaitingApproval }.count }
+    package var stateWord: String { isWorking ? StatusWord.working : StatusWord.idle }
+
+    package var counts: String? {
+        let parts = [workers > 0 ? "일꾼 \(workers)" : nil, approvals > 0 ? "허용 \(approvals)" : nil].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    package func chip(now: Date) -> String {
+        guard let start = items.map(\.createdAt).min() else { return StatusWord.idle }
+        return "\(StatusWord.working) · \(Self.elapsedText(now.timeIntervalSince(start)))"
+    }
+
+    package static func elapsedText(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let h = total / 3600, m = total % 3600 / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+}
+
+package enum CallStopSource: String, Sendable { case button, shortcut }
+
+@MainActor
+package final class CallStopRoute {
+    private let action: () -> Void
+    package init(action: @escaping () -> Void) { self.action = action }
+    package func request(_ source: CallStopSource) { action() }
+}
+
+enum CallCanvasTopBarMetrics {
+    static let clearance: CGFloat = 56
+}
+
+struct CallCanvasTopBar: View {
+    let model: DarvisViewModel
+    @Bindable var call: CallWindowState
+
+    private var state: CallCanvasTopBarState {
+        CallCanvasTopBarState.make(in: model.tasks, since: call.since, skipping: Set(model.callChatRecords.map(\.id)))
+    }
+
+    var body: some View {
+        let state = state
+        HStack(alignment: .center, spacing: DarvisSpace.regular.value) {
+            leading
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(0)
+            trailing(state)
+                .fixedSize()
+                .layoutPriority(1)
+        }
+        .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .tight)
+        .background(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).fill(CallPalette.panelOpaque))
+        .overlay(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).strokeBorder(CallPalette.line))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var leading: some View {
+        if call.canvasBoard != nil {
+            CallCanvasBoardStrip(call: call)
+        } else {
+            Text("통화 · \(call.startedAt.formatted(date: .omitted, time: .shortened))")
+                .font(.caption.weight(.semibold)).foregroundStyle(CallPalette.star).lineLimit(1)
+                .darvisPadding(.horizontal, .compact)
+        }
+    }
+
+    private func trailing(_ state: CallCanvasTopBarState) -> some View {
+        HStack(spacing: DarvisSpace.compact.value) {
+            chip(state)
+            if let counts = state.counts {
+                Text(counts).font(.caption.monospacedDigit()).foregroundStyle(CallPalette.silver).lineLimit(1)
+            }
+            Button { call.stopRoute?.request(.button) } label: {
+                Label("전부 멈춤", systemImage: "pause.fill").font(.caption.weight(.semibold))
+                    .foregroundStyle(state.canStop ? CallPalette.star : CallPalette.dim).lineLimit(1)
+                    .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .tight)
+                    .background(Capsule().fill(state.canStop ? CallPalette.line : Color.clear))
+                    .overlay(Capsule().strokeBorder(CallPalette.line))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!state.canStop)
+            .help("전부 멈춤 · ⌃⌥S")
+            .accessibilityLabel("전부 멈춤")
+        }
+    }
+
+    @ViewBuilder
+    private func chip(_ state: CallCanvasTopBarState) -> some View {
+        if state.isWorking, call.frozenNow == nil {
+            TimelineView(.periodic(from: .now, by: 1)) { context in chipLabel(state, now: context.date) }
+        } else {
+            chipLabel(state, now: call.frozenNow ?? Date())
+        }
+    }
+
+    private func chipLabel(_ state: CallCanvasTopBarState, now: Date) -> some View {
+        HStack(spacing: DarvisSpace.tight.value) {
+            Circle().fill(state.isWorking ? CallPalette.run : CallPalette.dim).frame(width: 6, height: 6)
+            Text(state.chip(now: now)).font(.caption.monospacedDigit()).foregroundStyle(CallPalette.star).lineLimit(1)
+        }
+        .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .tight)
+        .background(Capsule().fill(CallPalette.panelOpaque))
+        .overlay(Capsule().strokeBorder(CallPalette.line))
+    }
+}
+#endif

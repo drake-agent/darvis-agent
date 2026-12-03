@@ -1,0 +1,17 @@
+# Synthetic secrets the selftests feed to the redactors (made-up values, not credentials).
+# Written by the export; one fingerprint per finding.
+src/Sources/DarvisHost/AgentPush.swift:generic-api-key:11
+src/Sources/DarvisSelfTest/CallWorkCheck.swift:generic-api-key:12
+src/Sources/DarvisSelfTest/CallWorkCheck.swift:generic-api-key:37
+src/Sources/DarvisSelfTest/CanvasElementEditCheck.swift:generic-api-key:74
+src/Sources/DarvisSelfTest/CredentialFilterCheck.swift:generic-api-key:10
+src/Sources/DarvisSelfTest/CredentialFilterCheck.swift:generic-api-key:12
+src/Sources/DarvisSelfTest/CredentialFilterCheck.swift:generic-api-key:22
+src/Sources/DarvisSelfTest/Fixtures/secret-redaction-vectors.json:private-key:16
+src/Sources/DarvisSelfTest/Fixtures/secret-redaction-vectors.json:private-key:18
+src/Sources/DarvisSelfTest/SecretDiffCheck.swift:generic-api-key:13
+src/Sources/DarvisSelfTest/SecretDiffCheck.swift:private-key:20
+src/Sources/DarvisSelfTest/ThoughtMemoCheck.swift:generic-api-key:128
+src/Sources/DarvisSelfTest/ThoughtMemoCheck.swift:generic-api-key:144
+src/Sources/DarvisSelfTest/TraceSelfCheck.swift:generic-api-key:69
+src/Sources/DarvisSelfTest/UserProfileCheck.swift:generic-api-key:464

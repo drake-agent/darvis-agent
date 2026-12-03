@@ -1,0 +1,15 @@
+public enum SettingsPage: String, CaseIterable, Sendable {
+    case general = "일반"
+    case call = "통화"
+    case agents = "에이전트"
+    case routines = "루틴"
+    case triggers = "트리거"
+    case look = "모양"
+    case voice = "음성"
+    case shortcuts = "단축키"
+    case models = "모델"
+    case connections = "연결"
+    case machines = "컴퓨터"
+    case permissions = "권한"
+    case about = "정보"
+}

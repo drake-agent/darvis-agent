@@ -1,0 +1,40 @@
+only_rules:
+  - custom_rules
+included:
+  - src/Sources/DarvisUI
+  - src/Sources/DarvisMac
+  - src/iOS
+excluded:
+  - src/Sources/DarvisUI/DarvisTheme.swift
+  - src/Sources/DarvisUI/DarvisScale.swift
+custom_rules:
+  darvis_raw_color:
+    name: "Raw color"
+    regex: '\b(?:Color|NSColor|UIColor)\(\s*(?:\.[A-Za-z0-9]+\s*,\s*)?(?:red|white|gray|hue|srgbRed|calibratedRed|calibratedWhite|displayP3Red|hex)\s*:'
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use a DarvisTheme color role (accent, cardFill, attention, success, error, statusColor)."
+    severity: warning
+  darvis_raw_font_size:
+    name: "Raw font size"
+    regex: '(?:\.system\(\s*size:|[sS]ystemFont\(\s*ofSize:)\s*-?[0-9][0-9_xXa-fA-F.]*\s*[,)]'
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use a text style (.body, .caption) or .darvisFont(DarvisTextSize)."
+    severity: warning
+  darvis_raw_radius:
+    name: "Raw corner radius"
+    regex: '(?:\bcornerRadius:|\.cornerRadius\()\s*-?[0-9][0-9_xXa-fA-F.]*\s*[,)]'
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use DarvisRadius (.chip, .control, .field, .card, .panel)."
+    severity: warning
+  darvis_raw_padding:
+    name: "Raw padding"
+    regex: '\.padding\(\s*(?:\.[A-Za-z]+\s*,\s*|\[[^\]]*\]\s*,\s*)?(?!0+\s*\))[0-9]*\.?[0-9]+\s*\)'
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use .darvisPadding(DarvisSpace) or .darvisPadding(edges, DarvisSpace)."
+    severity: warning
+  darvis_raw_spacing:
+    name: "Raw stack spacing"
+    regex: '\bspacing:\s*(?!0+\s*[,)])[0-9]*\.?[0-9]+\s*[,)]'
+    excluded_match_kinds: [comment, doccomment, string]
+    message: "Use DarvisSpace (.hairline, .tight, .compact, .regular, .roomy, .loose, .section).value."
+    severity: warning

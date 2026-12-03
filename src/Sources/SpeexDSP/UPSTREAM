@@ -1,0 +1,7 @@
+SpeexDSP 1.2.1 (BSD-3-Clause, see COPYING), vendored for the call window echo canceller.
+Source: https://github.com/xiph/speexdsp/archive/refs/tags/SpeexDSP-1.2.1.tar.gz
+Tarball SHA-256: d17ca363654556a4ff1d02cc13d9eb1fc5a8642c90b40bd54ce266c3807b91a7
+Files: libspeexdsp/{mdf.c, preprocess.c, fftwrap.c, kiss_fft.c, kiss_fftr.c, filterbank.c} and the headers they need,
+include/speex/{speex_echo.h, speex_preprocess.h, speexdsp_types.h}, unmodified.
+Added: include/speex/speexdsp_config_types.h (the configure output: <stdint.h> types).
+Build settings (Package.swift): FLOATING_POINT, USE_KISS_FFT, EXPORT empty.

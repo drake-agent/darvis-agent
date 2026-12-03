@@ -1,0 +1,125 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>Darvis mission page checks</title>
+<style>body{font:16px/1.6 system-ui;max-width:760px;margin:40px auto}#result{white-space:pre-wrap;border:1px solid #ddd;padding:12px}.spacer{height:1400px}</style>
+<h1>임무 창 읽기·오버레이 검사</h1>
+<p>합성 문서와 가짜 HTTPS 주소를 사용합니다. 확장을 설치하거나 사용자 탭을 읽지 않습니다. 끝나면 배너의 ‘중지’를 직접 눌러 중지 신호를 확인하세요.</p>
+<pre id="result">Running…</pre><p id="stops">STOP_MESSAGES: 0</p>
+<div id="fixture"></div>
+<script type="module">
+import {readMissionPage} from './agent.js';
+import {missionOverlay} from './overlay.js';
+const result = document.querySelector('#result');
+const fixture = document.querySelector('#fixture');
+const passes = [];
+const check = (value, label) => { if (!value) throw new Error(label); passes.push('PASS: ' + label); };
+const https = {protocol: 'https:', href: 'https://example.test/fixture'};
+const read = (request, place = https) => new Function('location', 'request', `return (${readMissionPage.toString()})(request);`)(place, request);
+window.stopMessages = 0;
+const fakeChrome = {runtime: {sendMessage: async message => {
+  if (message?.type === 'missionStop') document.querySelector('#stops').textContent = 'STOP_MESSAGES: ' + (++window.stopMessages);
+  return {stopped: true};
+}}};
+const overlay = command => new Function('chrome', 'command', `return (${missionOverlay.toString()})(command);`)(fakeChrome, command);
+const host = () => [...document.documentElement.children].find(element => element !== document.head && element !== document.body);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const top = () => window.scrollTo({top: 0, behavior: 'instant'});
+
+try {
+  if (document.readyState !== 'complete') await new Promise(resolve => addEventListener('load', resolve, {once: true}));
+  fixture.innerHTML = `<section><p>ABOVE_MARKER 위쪽 글</p><a href="https://example.test/above">Above link</a></section>
+    <div class="spacer"></div>
+    <article id="main"><h2>본문 제목</h2><p>한국어 <strong>본문입니다</strong>. BELOW_MARKER</p>
+      <div hidden>HIDDEN_MARKER</div><div style="opacity:0"><span>OPACITY_MARKER</span></div>
+      <form>FORM_MARKER<input value="INPUT_MARKER"></form><div contenteditable="true">EDITABLE_MARKER</div><textarea>TEXTAREA_MARKER</textarea>
+      <p><a href="https://example.test/one">첫 링크</a> <a href="https://example.test/one">첫 링크 중복</a>
+      <a href="http://example.test/plain">HTTP 링크</a> <a href="https://user:pw@example.test/">userinfo 링크</a>
+      <a href="https://example.test/long">${'긴'.repeat(120)}</a> <a href="https://example.test/empty"></a>
+      <a href="https://example.test/label" aria-label="라벨 링크"><img alt=""></a>
+      <a href="https://example.test/hidden" style="display:none">숨은 링크</a></p>
+      <p id="quote">Acme <b>Corp</b> CEO Jane Doe가 발표했어요.</p></article>
+    <div class="spacer"></div><p>FOOTER_MARKER 끝</p>`;
+  document.querySelector('#main').scrollIntoView({block: 'start', behavior: 'instant'});
+  let page = await read({scroll: null});
+  check(page.text.includes('한국어 본문입니다') && page.text.includes('BELOW_MARKER'), 'text from the viewport top downward');
+  check(!page.text.includes('ABOVE_MARKER'), 'text above the viewport excluded');
+  check(!['HIDDEN_MARKER', 'OPACITY_MARKER', 'FORM_MARKER', 'INPUT_MARKER', 'EDITABLE_MARKER', 'TEXTAREA_MARKER'].some(value => page.text.includes(value)), 'hidden text and form/editable values excluded');
+  const hrefs = page.links.map(link => link.href);
+  check(hrefs.includes('https://example.test/one') && hrefs.filter(href => href === 'https://example.test/one').length === 1, 'links de-duplicated by href');
+  check(!hrefs.some(href => href.includes('above') || href.startsWith('http:') || href.includes('@') || href.includes('empty') || href.includes('hidden')), 'links above the viewport, http, userinfo, empty and hidden excluded');
+  const long = page.links.find(link => link.href === 'https://example.test/long');
+  check(long && long.text.length === 80 && long.text.endsWith('…'), 'link text cut to 80 characters');
+  check(page.links.some(link => link.text === '라벨 링크'), 'aria-label used when a link has no text');
+  check(page.url === https.href && typeof page.capturedAt === 'number' && page.truncated === false && page.atEnd === false, 'reply fields');
+
+  top();
+  const later = setTimeout(() => fixture.insertAdjacentHTML('beforeend', '<p>LATE_MARKER</p>'), 150);
+  const started = performance.now();
+  page = await read({scroll: 'down'});
+  const elapsed = performance.now() - started;
+  clearTimeout(later);
+  check(Math.abs(scrollY - Math.round(innerHeight * 0.85)) <= 1, `scrolled 0.85 of the viewport (${scrollY} of ${innerHeight})`);
+  check(page.text.includes('LATE_MARKER') && elapsed < 1500, `waited for mutations to settle (${Math.round(elapsed)} ms)`);
+  check(page.atEnd === false, 'not at the end after one scroll');
+  window.scrollTo({top: document.scrollingElement.scrollHeight, behavior: 'instant'});
+  page = await read({scroll: 'down'});
+  check(page.atEnd === true && page.text.includes('FOOTER_MARKER'), 'atEnd at the bottom');
+  top();
+  page = await read({scroll: 'up'});
+  check(page.atEnd === true && scrollY === 0, 'atEnd when scrolling up at the top');
+
+  fixture.innerHTML = '<p>' + '가'.repeat(10000) + '</p>';
+  top();
+  page = await read({scroll: null});
+  check(page.truncated && page.text.length <= 8000 && page.text.length > 7900, 'text capped at 8,000 characters');
+  fixture.innerHTML = Array.from({length: 80}, (_, index) => `<a href="https://example.test/${index}">링크 ${index}</a>`).join(' ');
+  page = await read({scroll: null});
+  check(page.links.length === 60, 'at most 60 links');
+  fixture.innerHTML = '<p>본문</p><input type="password">';
+  check((await read({scroll: null})).error === 'sensitive', 'visible password field answers sensitive');
+  fixture.innerHTML = '<p>본문</p><input autocomplete="one-time-code">';
+  check((await read({scroll: 'down'})).error === 'sensitive', 'one-time-code field answers sensitive, also on scroll');
+  fixture.innerHTML = '<p>본문</p><input type="password" style="display:none">';
+  check(!(await read({scroll: null})).error, 'hidden password field does not block reading');
+  check((await read({scroll: null}, {protocol: 'http:', href: 'http://example.test/'})).error === 'restricted', 'http answers restricted');
+
+  fixture.innerHTML = '<div class="spacer"></div><p id="quote">Acme <b>Corp</b> CEO Jane Doe가 발표했어요.</p><div class="spacer"></div>';
+  top();
+  const before = {rect: JSON.stringify(fixture.getBoundingClientRect()), height: document.scrollingElement.scrollHeight};
+  const secret = ['NOTE', 'SECRET', Date.now()].join('_');
+  check((await overlay({action: 'sync', note: secret + ' 읽는 중', count: 3, countLabel: '찾음', stopping: false})).shown, 'overlay installs');
+  const installed = host();
+  check(installed && installed.shadowRoot === null, 'overlay lives in a closed shadow root on documentElement');
+  check(!document.documentElement.textContent.includes(secret) && !document.documentElement.innerText.includes(secret)
+    && !document.documentElement.outerHTML.includes(secret), 'note text is not readable from the light DOM');
+  check(JSON.stringify(fixture.getBoundingClientRect()) === before.rect && document.scrollingElement.scrollHeight === before.height, 'page layout unchanged');
+  const style = getComputedStyle(installed);
+  check(style.position === 'fixed' && style.pointerEvents === 'none' && style.zIndex === '2147483647', 'fixed, click-through, top z-index');
+  check(document.elementFromPoint(innerWidth / 2, 200) !== installed && document.elementFromPoint(innerWidth / 2, 16) !== installed, 'banner and page area let clicks through');
+  let stopX = -1;
+  for (let x = innerWidth - 1; x > innerWidth - 160; x--) if (document.elementFromPoint(x, 16) === installed) { stopX = x; break; }
+  check(stopX > 0, 'stop button is the only element that takes clicks');
+  const state = globalThis.__darvisMissionOverlay;
+  await overlay({action: 'sync', note: '다음 페이지', stopping: false});
+  check(state.note === '다음 페이지', 'note updates');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let markStart = performance.now();
+  check((await overlay({action: 'mark', quote: 'Acme Corp CEO', label: 'Jane Doe', note: '표시', stopping: false})).marked, 'quote across elements is marked');
+  const markTime = performance.now() - markStart;
+  check(reduced ? markTime < 200 : markTime >= 440, `${reduced ? 'no glide with reduced motion' : 'cursor glides for 450 ms'} (${Math.round(markTime)} ms)`);
+  const box = document.querySelector('#quote').getBoundingClientRect();
+  check(box.top >= 0 && box.bottom <= innerHeight, 'marked quote scrolled into view');
+  check(state.tags.length === 1, 'one tag attached');
+  check(!(await overlay({action: 'mark', quote: 'not on this page', label: 'x', stopping: false})).marked, 'missing quote answers marked false');
+  for (let index = 0; index < 13; index++) await overlay({action: 'mark', quote: 'Jane Doe', label: 'tag ' + index, stopping: false});
+  check(state.tags.length === 12, 'at most 12 tags');
+  check(JSON.stringify(fixture.getBoundingClientRect().height) === JSON.stringify(JSON.parse(before.rect).height), 'tags do not change layout');
+  check((await overlay({action: 'release', note: '임무 끝', stopping: false})).released, 'release answers');
+  check(document.elementFromPoint(stopX, 16) !== installed, 'stop button hidden after release');
+  await wait(4100);
+  check(host() === installed && state.tags.length === 12, 'tags stay after release');
+  check((await overlay({action: 'remove'})).removed && !host() && !globalThis.__darvisMissionOverlay, 'remove takes the overlay out');
+  await overlay({action: 'sync', note: '화면 확인용 · 공개 페이지 읽는 중', count: 2, countLabel: '찾음', stopping: false});
+  await overlay({action: 'mark', quote: 'Acme Corp CEO', label: 'Acme', note: '화면 확인용 · 공개 페이지 읽는 중', count: 2, countLabel: '찾음', stopping: false});
+  window.stopX = stopX;
+  result.textContent = passes.join('\n') + '\nDARVIS_MISSION_DOM_OK';
+} catch (error) { result.textContent = passes.join('\n') + '\nFAIL: ' + error.message; }
+</script></html>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened runtime entitlements for Alex's production Darvis (app.darvis), used by scripts/build-release.sh.
+     Darvis is not sandboxed. Started from scripts/guest/Darvis-guest.entitlements.
+     Microphone: hold-to-talk and hands-free listening (AVCaptureDevice .audio).
+     Calendars (extra over the guest file): Darvis reads and adds events through EventKit (NSCalendarsUsageDescription);
+     under the hardened runtime that access needs this entitlement or the TCC prompt never appears.
+     Not needed: Apple Events (Darvis uses Accessibility, not AppleScript), camera, JIT or unsigned executable memory,
+     and disable-library-validation (every bundled dylib and helper, Tesseract included, is signed by the same team). -->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.personal-information.calendars</key>
+    <true/>
+</dict>
+</plist>

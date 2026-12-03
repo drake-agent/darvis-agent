@@ -1,0 +1,7 @@
+/* The "my apps" list (ambient.js): same tokens as the popup. */
+body.options { width: auto; max-width: 480px; }
+.field-label { display: block; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+textarea { width: 100%; resize: vertical; font: 12px/1.5 ui-monospace, SFMono-Regular, monospace; color: var(--text);
+  background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
+.row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.row button { width: auto; }

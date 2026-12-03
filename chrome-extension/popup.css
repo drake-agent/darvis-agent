@@ -1,0 +1,66 @@
+/* Same look as the notch's dark windows (history, approval, menu): the brand colours,
+   monochrome starlight, light and colour only from status. Always dark, like the notch. */
+:root {
+  color-scheme: dark;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, sans-serif;
+  --canvas: #07080f;        /* Deep Space, the notch black */
+  --surface: #121214;       /* notch surface */
+  --card: #22242e;          /* Graphite */
+  --text: #f3f2fa;          /* Starlight */
+  --muted: #c9cad6b3;       /* Silver */
+  --accent: #e8e8f0;        /* DarvisTheme dark accent */
+  --on-accent: #14131d;
+  --success: #72d98d;
+  --attention: #ffc16c;
+  --line: #f3f2fa14;
+  --field: #f3f2fa0f;
+  color: var(--text); background: var(--canvas);
+}
+* { box-sizing: border-box; }
+body { width: 340px; margin: 0; background: var(--canvas); }
+main { padding: 16px; }
+header { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
+/* The header mark is the Darvis face, as in the notch header. */
+.face-mini { position: relative; width: 22px; height: 22px; flex: none; border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, #2b2d38 0%, #17181f 55%, #0c0d12 100%); box-shadow: 0 0 0 1px #f3f2fa26; }
+.face-mini i { position: absolute; top: 7px; width: 3px; height: 7px; border-radius: 2px; background: var(--text); }
+.face-mini i:first-child { left: 7px; } .face-mini i + i { left: 12px; }
+.link { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--muted); }
+.indicator { width: 8px; height: 8px; background: #c9cad655; border-radius: 50%; }
+.indicator.on { background: var(--success); box-shadow: 0 0 8px #72d98d88; }
+/* The Darvis face: a night-coloured body with two starlight eyes. */
+.face { margin: 22px auto 14px; position: relative; width: 64px; height: 64px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, #2b2d38 0%, #17181f 55%, #0c0d12 100%);
+  box-shadow: 0 0 0 1px #f3f2fa1f, 0 0 22px #c9cad61f, inset 0 1px 0 #ffffff1c; }
+.face i { position: absolute; top: 21px; width: 8px; height: 19px; border-radius: 4px; background: var(--text); box-shadow: 0 0 6px #f3f2fa99; }
+.face i:first-child { left: 21px; } .face i + i { left: 35px; }
+h1 { font-size: 20px; font-weight: 600; letter-spacing: -.3px; margin: 0; text-align: center; }
+.intro { text-align: center; margin: 8px 0 16px; color: var(--muted); font-size: 13px; }
+.page-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; font-weight: 600; margin: 0 0 12px;
+  padding: 8px 12px; border-radius: 12px; background: var(--field); border: 1px solid var(--line); font-size: 13px; }
+.page-title:empty { display: none; }
+button { font: inherit; min-height: 44px; border-radius: 12px; cursor: pointer; padding: 10px 16px; border: 1px solid var(--line);
+  color: var(--text); background: var(--card); transition: background-color .18s ease, transform .12s ease; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:not(:disabled):active { transform: scale(.98); }
+.primary { width: 100%; color: var(--on-accent); font-weight: 600; background: var(--accent); border-color: transparent; }
+button:not(:disabled):hover { filter: brightness(1.08); }
+button:disabled { cursor: default; opacity: .4; }
+#status { min-height: 40px; margin: 14px 0 12px; font-size: 13px; text-align: center; color: var(--muted); overflow-wrap: anywhere; }
+.privacy { color: var(--muted); font-size: 12px; line-height: 1.6; text-align: center; margin: 0 0 16px; }
+.mission { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 0 0 12px; padding: 12px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--line); cursor: pointer; }
+.mission-text { display: flex; flex-direction: column; gap: 2px; }
+.mission-title { font-weight: 600; }
+.mission-detail { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.mission input { flex: none; appearance: none; margin: 0; width: 44px; height: 26px; border-radius: 999px; position: relative; cursor: pointer;
+  background: var(--field); border: 1px solid var(--line); transition: background-color .18s ease; }
+.mission input::before { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--text); transition: transform .18s ease; }
+.mission input:checked { background: var(--accent); border-color: transparent; }
+.mission input:checked::before { background: var(--on-accent); transform: translateX(18px); }
+.mission input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.mission input:disabled { cursor: default; opacity: .4; }
+footer button { width: 100%; }
+@media (prefers-reduced-motion: reduce) { button, .mission input, .mission input::before { transition: none; } button:not(:disabled):active { transform: none; } }
+@media (forced-colors: active) { button { border: 1px solid ButtonText; } .indicator { border: 1px solid CanvasText; } .mission input { appearance: auto; } .face i { forced-color-adjust: none; } }

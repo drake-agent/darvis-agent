@@ -1,0 +1,53 @@
+---
+title: "끝나고 하기: words you hold for a running Codex task"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: plain
+    lg1: waiting
+    lg2: sent
+    lg3: kept
+  }
+  class lg0 tan
+  class lg1 teal
+  class lg2 blue
+  class lg3 orange
+  s0: Task running
+  s1: Task running #183; your words wait (대기)
+  s2: Task ended (no words held)
+  s3: Task stopped #183; your words still waiting
+  s4: Task done #183; your words about to go
+  s5: Kept, not sent (앱 다시 시작 #183; 안 보냄)
+  s6: Kept, not sent (작업 멈춤 #183; 안 보냄)
+  s7: Task done #183; sending your words (보내는 중)
+  s8: Task done #183; words sent, not yet recorded
+  s9: Restarted mid-send (전달 확인 필요 #183; not resent)
+  s10: The follow-up failed (not resent)
+  s11: Your words went once, as a follow-up
+  [*] --> s0
+  s0 --> s1: you tap 끝나고 하기
+  s0 --> s2: you stop the task or Darvis restarts or the task fails or is interrupted or the task completes
+  s1 --> s3: you stop the task or the task fails or is interrupted
+  s1 --> s4: the task completes
+  s1 --> s5: Darvis restarts
+  s3 --> s5: Darvis restarts
+  s4 --> s5: Darvis restarts
+  s3 --> s6: Darvis keeps your words unsent
+  s4 --> s7: Darvis starts the hand-over
+  s7 --> s8: Darvis sends your words as a follow-up
+  s7 --> s9: Darvis restarts
+  s8 --> s10: the follow-up fails
+  s8 --> s9: Darvis restarts
+  s8 --> s11: the follow-up is accepted
+  class s0 tan
+  class s1 teal
+  class s2 tan
+  class s3 teal
+  class s4 teal
+  class s5 orange
+  class s6 orange
+  class s7 teal
+  class s8 teal
+  class s9 orange
+  class s10 orange
+  class s11 blue

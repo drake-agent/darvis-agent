@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>Darvis Chrome interaction checks</title>
+<style>body {font:16px system-ui;padding:32px} input,button {display:block;margin:16px;padding:12px} #result {white-space:pre-wrap}</style>
+<h1>Darvis Chrome interaction checks</h1><pre id="result">Running…</pre><div id="fixture"></div>
+<script type="module">
+import {interactWithPage as run} from './interact.js';
+const fixture = document.querySelector('#fixture');
+const results = [];
+const check = (value, label) => { if (!value) throw Error(label); results.push('PASS: '+label); };
+const setup = async html => {fixture.innerHTML=html; await Promise.resolve();};
+try {
+  await setup('<input aria-label="Search"><button id="go">Go</button>');
+  let clicks=0; document.querySelector('#go').onclick=()=>{clicks++;};
+  let state=run({operation:'snapshot'});
+  const field=state.elements.find(x=>x.label==='Search');
+  const typed=run({operation:'type',token:state.token,element:field.id,value:'synthetic check'});
+  check(typed.executed && document.querySelector('input').value==='synthetic check','exact text entry');
+  check(run({operation:'type',token:state.token,element:field.id,value:'replay'}).error==='changed','snapshot consumed once');
+  state=run({operation:'snapshot'});
+  check(run({operation:'click',token:state.token,element:state.elements.find(x=>x.label==='Go').id}).executed && clicks===1,'fresh second step clicks once');
+  state=run({operation:'snapshot'}); document.querySelector('#go').textContent='Changed'; await Promise.resolve();
+  check(run({operation:'click',token:state.token,element:1}).error==='changed' && clicks===1,'changed DOM never clicks');
+  state=run({operation:'snapshot'});
+  check(run({operation:'click',token:'wrong-token',element:1}).error==='changed','wrong snapshot refused');
+  await setup('<input type="password" aria-label="Password"><button>Go</button>');
+  check(run({operation:'snapshot'}).error==='sensitive','password page blocked');
+  await setup('<input type="file" aria-label="File"><input name="api_key" aria-label="Key"><button>Go</button>');
+  state=run({operation:'snapshot'});
+  check(state.elements.length===1 && state.elements[0].label==='Go','file and secret inputs excluded');
+  await setup('<button id="go">Go</button><div style="position:fixed;inset:0;z-index:9999"></div>');
+  state=run({operation:'snapshot'});
+  check(run({operation:'click',token:state.token,element:0}).error==='changed','covered button refused');
+  document.querySelector('#result').textContent=results.join('\n')+'\nDARVIS_CHROME_DOM_OK';
+} catch(error) {document.querySelector('#result').textContent=results.join('\n')+'\nFAIL: '+error.message;}
+fixture.replaceChildren();
+</script>

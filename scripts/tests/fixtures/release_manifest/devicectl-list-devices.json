@@ -1,0 +1,48 @@
+{
+  "info": {
+    "commandType": "devicectl.list.devices",
+    "jsonVersion": 2,
+    "outcome": "success"
+  },
+  "result": {
+    "devices": [
+      {
+        "capabilities": [],
+        "connectionProperties": {
+          "pairingState": "paired",
+          "potentialHostnames": ["00008110-FAKEUDID0000A001.coredevice.local"],
+          "transportType": "wired",
+          "tunnelState": "connected"
+        },
+        "deviceProperties": {
+          "bootState": "booted",
+          "name": "iPhone (redacted)",
+          "osVersionNumber": "26.0"
+        },
+        "hardwareProperties": {
+          "deviceType": "iPhone",
+          "platform": "iOS",
+          "udid": "00008110-FAKEUDID0000A001"
+        },
+        "identifier": "FAKE-CORE-DEVICE-ID-A001"
+      },
+      {
+        "capabilities": [],
+        "connectionProperties": {
+          "pairingState": "paired",
+          "potentialHostnames": ["00008120-FAKEUDID0000B002.coredevice.local"],
+          "tunnelState": "unavailable"
+        },
+        "deviceProperties": {
+          "name": "Old iPhone (redacted)"
+        },
+        "hardwareProperties": {
+          "deviceType": "iPhone",
+          "platform": "iOS",
+          "udid": "00008120-FAKEUDID0000B002"
+        },
+        "identifier": "FAKE-CORE-DEVICE-ID-B002"
+      }
+    ]
+  }
+}

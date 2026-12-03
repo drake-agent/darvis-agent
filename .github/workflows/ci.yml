@@ -1,0 +1,295 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      ref_to_check:
+        description: Optional git ref to checkout (branch, tag, or SHA). Empty uses the dispatch ref.
+        required: false
+        type: string
+      clean_build:
+        description: Throw away this runner's kept build folder first (full cold build).
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.ref_to_check || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref_to_check || github.sha }}
+
+      - name: Use newest Xcode 26 when present
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode-26*.app 2>/dev/null \
+            | awk '{ v = $0; sub(/^.*\/Xcode[-_]/, "", v); sub(/\.app$/, "", v); print v "\t" $0 }' \
+            | sort -t "$(printf '\t')" -k1,1V | tail -1 | cut -f2)"
+          if [ -n "$xcode" ]; then
+            echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="$xcode/Contents/Developer"
+          fi
+          xcrun --find swift
+          xcodebuild -version
+          swift --version
+
+      - name: Widget contract check
+        run: |
+          bash scripts/check-widget-contracts.sh
+
+      - name: Build darvis and darvis-selftest
+        env:
+          CLEAN_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.clean_build || false }}
+        run: |
+          set -euo pipefail
+          cache_root="$HOME/.ci-cache/darvis/$RUNNER_NAME"
+          scratch="$cache_root/build"
+          want="$(swift --version 2>&1 | head -1) | ${DEVELOPER_DIR:-default}"
+          wipe() { [ -e "$scratch" ] || return 0; chmod -R u+rwX "$scratch" 2>/dev/null || true; rm -rf "$scratch"; }
+          decision=0
+          if [ -f scripts/ci-build-cache-decision.sh ]; then
+            bash scripts/ci-build-cache-decision.sh "$CLEAN_BUILD" "$cache_root" "$want" || decision=$?
+          else
+            echo "no build-cache decision script in this checkout: cold build"; decision=1
+          fi
+          if [ "$decision" = 1 ]; then wipe; elif [ "$decision" != 0 ]; then exit "$decision"; fi
+          mkdir -p "$cache_root"
+          printf '%s\n' "$want" > "$cache_root/toolchain"
+          build() {
+            for product in darvis darvis-selftest; do
+              swift build -j 4 --package-path src --product "$product" --cache-path "$RUNNER_TEMP/swiftpm" \
+                --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing || return 1
+            done
+          }
+          if ! build; then
+            echo "::warning::build failed with the kept build folder; retrying cold"
+            wipe
+            build
+          fi
+          echo "DARVIS_BIN=$(swift build -j 4 --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing --show-bin-path)" >> "$GITHUB_ENV"
+
+      - name: Selftests (six lanes)
+        run: |
+          set +e -uo pipefail
+          BIN="$DARVIS_BIN"
+          real="$(cd "$BIN" && pwd -P)/darvis-selftest"
+          bin_b="$(dirname "$real")/darvis-selftest-lane-b"
+          rm -f "$bin_b"
+          ln "$real" "$bin_b" 2>/dev/null || cp -p "$real" "$bin_b" || { echo "::error::cannot make $bin_b"; exit 1; }
+          bin_c="$(dirname "$real")/darvis-selftest-lane-c"
+          rm -f "$bin_c"
+          ln "$real" "$bin_c" 2>/dev/null || cp -p "$real" "$bin_c" || { echo "::error::cannot make $bin_c"; exit 1; }
+          bin_d="$(dirname "$real")/darvis-selftest-lane-d"
+          rm -f "$bin_d"
+          ln "$real" "$bin_d" 2>/dev/null || cp -p "$real" "$bin_d" || { echo "::error::cannot make $bin_d"; exit 1; }
+          bin_e="$(dirname "$real")/darvis-selftest-lane-e"
+          rm -f "$bin_e"
+          ln "$real" "$bin_e" 2>/dev/null || cp -p "$real" "$bin_e" || { echo "::error::cannot make $bin_e"; exit 1; }
+          lanes="$RUNNER_TEMP/selftest-lanes"
+          rm -rf "$lanes"; mkdir -p "$lanes"
+
+          ( "$real" > "$lanes/a.log" 2>&1; echo "$?" > "$lanes/a.rc" ) &
+          lane_a=$!
+
+          (
+            pins=(--task-migration --task-store-archive --task-store-archive-regress
+                  --store-read-failure --migration-preparation --migration-drain --store-protection)
+            passed=0
+            mkdir -p "$lanes/out-c" || exit 1
+            for check in "${pins[@]}"; do
+              echo "::group::darvis-selftest $check"
+              log="$lanes/out-c/${check#--}.log"
+              "$bin_c" "$check" > "$log" 2>&1 < /dev/null
+              rc=$?
+              cat "$log"
+              grep -qx DARVIS_SELFTEST_OK "$log"; seen=$?
+              if [ "$rc" != 0 ]; then echo "::error::pin failed: $check (rc=$rc)"
+              elif [ "$seen" != 1 ]; then echo "::error::ran the default suite (not a mode in this binary) or its log is unreadable: $check"
+              else passed=$((passed + 1)); fi
+              echo "::endgroup::"
+            done > "$lanes/c.log" 2>&1
+            [ "$passed" -eq "${#pins[@]}" ]
+          ) &
+          lane_c=$!
+
+          run_lane() {
+            local lane_bin="$1" home="$2" outs="$3" check log rc seen passed=0
+            shift 3
+            [ "$#" -gt 0 ] && mkdir -p "$home" "$outs" || return 1
+            for check in "$@"; do
+              echo "::group::darvis-selftest $check"
+              log="$outs/${check#--}.log"
+              env -u DARVIS_TRACE -u DARVIS_MEMORY_DIRECTORY -u DARVIS_PHONE_SETTINGS -u DARVIS_ECHO_TRACE \
+                -u DARVIS_INTENT_DUMP HOME="$home" CFFIXED_USER_HOME="$home" "$lane_bin" "$check" > "$log" 2>&1 < /dev/null
+              rc=$?
+              cat "$log"
+              grep -qx DARVIS_SELFTEST_OK "$log"; seen=$?
+              if [ "$rc" != 0 ]; then echo "::error::mode failed: $check (rc=$rc)"
+              elif [ "$seen" != 1 ]; then echo "::error::ran the default suite (not a mode in this binary) or its log is unreadable: $check"
+              else passed=$((passed + 1)); fi
+              echo "::endgroup::"
+            done
+            [ "$passed" -eq "$#" ]
+          }
+          lane_b_modes=(
+            --call-stop --call-visible --call-intake --call-jobs --call-results --call-speech --call-wrapup
+            --call-steer --call-pool --call-work --addressee --front-desk --hands-free --call-echo --mac-presence
+            --voice-state --live-dictation
+            --agent-modes --codex-flow --claude --claude-failure-reasons --claude-approval --approval --codex-input --dasks-turns --dasks-questions
+            --approval-rules-protection --instruction-changes --coding-stop-cascade --worker-ledger --bot-conversation
+            --mission --mission-window --outbound-refusal --reading-focus
+          )
+          lane_d_modes=(
+            --approval-binding --barge-fuzz --chrome-tab --inactivity --keep-going --phone-addressee --phone-call-wake
+            --phone-thoughts --phone-voice --preview-actions --recovery --continue-run --auto-continue --research-open --rpc --timing --transport
+            --accessibility-grant --action-ledger --app-control --capture-selection --code-trace --engine-writers
+            --health-check --health-check-regress --health-login-quiet --keep-awake --own-window-click --pasteboard
+            --point-ask --text-grab-clipboard --window-tiling --invariants --machine-registry --team-run
+            --canvas-since-look
+          )
+          lane_e_modes=(
+            --acp-worker --agent-connect --agent-conversation --agent-session-bridge --answer-reactions --app-preview
+            --approval-race  --bluey --character-cpu-frame --bot-profiles --bot-reference --browser --call-canvas --call-lite --canvas-node-shape --canvas-element-edit --canvas-ask --canvas-viewport --canvas-skeleton
+            --call-recap --call-stt  --chat-env --chrome-connect --chrome-interaction
+            --coding-intent --coding-secret --coding-variants --composer-light --conversation --conversation-streaming
+            --conversation-tools --courier-crypto --courier-keys --courier-relay --credential-filter --dasks-report-back --dasks-window --dispatch-coding
+            --ds4-conversation --gate-p1 --guest-learn --guest-profile --hands-free-file --home-deck --intent --irreversible-gate --main-convo-model --model-pick
+            --memory --memory-provider --memory-tool-gate --mission-redirect --mission-url-policy --model-choice --network-server-headless --phone-secret
+            --phone-secret-urls --process --process-group --process-log --prompt-parts --reader --research --routines
+            --runtime-p1 --secret-diff --secret-rule --fixed-bug-properties --session-readers --settings-index --settings-pin --signal-watch
+            --standing-approval --steer --steer-after --stop-cascade --storage-startup
+            --swarm-commit --swarm-persistence --swarm-restart --task-outputs
+            --text-grab --text-grab-history-damage --thought-memo --trace-branch --trace-timeline --user-profile --vm-faults
+            --voice-settings --work-draft --work-plan --work-plan-text
+          )
+          ( run_lane "$bin_b" "$lanes/home-b" "$lanes/out-b" "${lane_b_modes[@]}" > "$lanes/b.log" 2>&1 ) &
+          lane_b=$!
+          ( run_lane "$bin_d" "$lanes/home-d" "$lanes/out-d" "${lane_d_modes[@]}" > "$lanes/d.log" 2>&1 ) &
+          lane_d=$!
+          ( run_lane "$bin_e" "$lanes/home-e" "$lanes/out-e" "${lane_e_modes[@]}" > "$lanes/e.log" 2>&1 ) &
+          lane_e=$!
+
+          run_python() {
+            local root="$1" suite log rc ran last passed=0
+            shift
+            [ "$#" -gt 0 ] && mkdir -p "$root/home" "$root/tmp" || return 1
+            for suite in "$@"; do
+              echo "::group::python unittest $suite"
+              log="$root/$(printf '%s' "$suite" | tr -c 'A-Za-z0-9' _).log"
+              env HOME="$root/home" TMPDIR="$root/tmp" perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or exit 127' \
+                /usr/bin/python3 -B -m unittest discover -s $suite > "$log" 2>&1 < /dev/null
+              rc=$?
+              cat "$log"
+              ran="$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$log" | tail -n 1)"
+              last="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)"
+              if [ "$rc" != 0 ]; then echo "::error::python suite failed: $suite (rc=$rc)"
+              elif [ "${ran:-0}" -lt 1 ]; then echo "::error::python suite ran no tests: $suite"
+              elif ! grep -qE '^OK( \(.*\))?$' <<<"$last"; then echo "::error::python suite did not end with OK: $suite"
+              else passed=$((passed + 1)); fi
+              echo "::endgroup::"
+            done
+            [ "$passed" -eq "$#" ]
+          }
+          python_suites=("scripts/tests -t ." scripts/eve/tests)
+          ( run_python "$lanes/python" "${python_suites[@]}" > "$lanes/f.log" 2>&1 ) &
+          lane_f=$!
+
+          failed=""
+          wait "$lane_b"; rc_b=$?
+          cat "$lanes/b.log"
+          if [ "$rc_b" != 0 ]; then failed="$failed lane-b(rc=$rc_b)"; fi
+          grep -qx DARVIS_READING_FOCUS_RULES_OK "$lanes/out-b/reading-focus.log" || failed="$failed --reading-focus(marker)"
+
+          wait "$lane_a" || true
+          echo "::group::darvis-selftest (default suite, lane A)"
+          cat "$lanes/a.log"
+          echo "::endgroup::"
+          rc_a="$(cat "$lanes/a.rc" 2>/dev/null || true)"
+          if [ "$rc_a" != 0 ]; then failed="$failed default(rc=${rc_a:-none})"; fi
+
+          wait "$lane_c"; rc_c=$?
+          cat "$lanes/c.log"
+          if [ "$rc_c" != 0 ]; then failed="$failed pins(rc=$rc_c)"; fi
+
+          wait "$lane_d"; rc_d=$?
+          cat "$lanes/d.log"
+          if [ "$rc_d" != 0 ]; then failed="$failed lane-d(rc=$rc_d)"; fi
+          wait "$lane_e"; rc_e=$?
+          cat "$lanes/e.log"
+          if [ "$rc_e" != 0 ]; then failed="$failed lane-e(rc=$rc_e)"; fi
+          wait "$lane_f"; rc_f=$?
+          cat "$lanes/f.log"
+          if [ "$rc_f" != 0 ]; then failed="$failed python(rc=$rc_f)"; fi
+          if [ -n "$failed" ]; then echo "::error::selftests failed:$failed"; exit 1; fi
+
+  ci-heavy:
+    name: ci-heavy
+    needs: mac
+    if: >-
+      (github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && !github.event.pull_request.draft)
+      || (github.event_name != 'pull_request' && !inputs.ref_to_check)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Use newest Xcode 26 when present
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode-26*.app 2>/dev/null \
+            | awk '{ v = $0; sub(/^.*\/Xcode[-_]/, "", v); sub(/\.app$/, "", v); print v "\t" $0 }' \
+            | sort -t "$(printf '\t')" -k1,1V | tail -1 | cut -f2)"
+          if [ -n "$xcode" ]; then
+            echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR="$xcode/Contents/Developer"
+          fi
+          xcrun --find swift
+          xcodebuild -version
+          swift --version
+
+      - name: Build darvis-selftest
+        env:
+          CLEAN_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.clean_build || false }}
+        run: |
+          set -euo pipefail
+          cache_root="$HOME/.ci-cache/darvis/$RUNNER_NAME"
+          scratch="$cache_root/build"
+          want="$(swift --version 2>&1 | head -1) | ${DEVELOPER_DIR:-default}"
+          wipe() { [ -e "$scratch" ] || return 0; chmod -R u+rwX "$scratch" 2>/dev/null || true; rm -rf "$scratch"; }
+          decision=0
+          bash scripts/ci-build-cache-decision.sh "$CLEAN_BUILD" "$cache_root" "$want" || decision=$?
+          if [ "$decision" = 1 ]; then wipe; elif [ "$decision" != 0 ]; then exit "$decision"; fi
+          mkdir -p "$cache_root"
+          printf '%s\n' "$want" > "$cache_root/toolchain"
+          build() {
+            swift build -j 4 --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" \
+              --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing
+          }
+          if ! build; then
+            echo "::warning::build failed with the kept build folder; retrying cold"
+            wipe
+            build
+          fi
+          echo "DARVIS_BIN=$(swift build -j 4 --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing --show-bin-path)" >> "$GITHUB_ENV"
+
+      - name: Selftest trace isolation
+        run: |
+          bash scripts/check-selftest-trace-isolation.sh "$DARVIS_BIN/darvis-selftest" \
+            "$RUNNER_TEMP/trace-isolation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

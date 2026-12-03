@@ -1,0 +1,31 @@
+src/.build/
+build/
+.DS_Store
+**/xcuserdata/
+**/*.xcuserstate
+
+# Local execution records, downloaded references and generated build state.
+**/*.estate-base
+**/__pycache__/
+*.pyc
+**/.swiftpm/
+**/project.xcworkspace/
+/design/*
+!/design/COPY.md
+!/design/statecharts/
+!/design/copy-baseline.tsv
+/research/*
+
+# Host-local credentials and signing material.
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.mobileprovision
+
+# Merge leftovers.
+*.orig
+
+# Agent run records (Dasks evidence, reviews) stay on the machine that made them.
+.dask/

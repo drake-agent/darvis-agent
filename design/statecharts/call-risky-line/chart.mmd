@@ -1,0 +1,35 @@
+---
+title: "Call: a risky line to a running job waits for your OK"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: quiet
+    lg1: owns
+    lg2: banner
+  }
+  class lg0 tan
+  class lg1 teal
+  class lg2 blue
+  s0: Darvis listens (no card or a status card)
+  s1: Safe line: goes in 2 s
+  s2: Risky line: waits for 1 #183; 보내기
+  s3: Which job? list
+  s4: 지금 보냄 banner (words still held)
+  [*] --> s0
+  s0 --> s1: you say a safe line
+  s0 --> s2: you say a risky line for a running job
+  s0 --> s3: Darvis asks which job
+  s1 --> s0: you say or tap 취소 or the call ends or 2 s pass: the line goes
+  s1 --> s4: you say or tap 지금 보내기
+  s2 --> s0: you say or tap 취소 or the call ends
+  s2 --> s4: you tap 1 #183; 보내기 (or type 1) or you say 결제해줘 / 삭제해줘 (pay, delete only)
+  s3 --> s1: you pick a job [for a safe line]
+  s3 --> s0: you say or tap 취소 or the call ends or 8 s pass: the list closes
+  s3 --> s4: you pick a job [to stop it]: it stops at once
+  s3 --> s2: you pick a job [for a risky line]
+  s4 --> s0: the call ends or the banner fades
+  class s0 tan
+  class s1 teal
+  class s2 teal
+  class s3 teal
+  class s4 blue

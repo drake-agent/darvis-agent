@@ -1,0 +1,24 @@
+{
+  "info": {
+    "commandType": "devicectl.device.info.apps",
+    "jsonVersion": 2,
+    "outcome": "success"
+  },
+  "result": {
+    "apps": [
+      {
+        "appClip": false,
+        "builtByDeveloper": true,
+        "bundleIdentifier": "app.darvis.phone",
+        "bundleVersion": "202610211959",
+        "hidden": false,
+        "name": "Darvis",
+        "removable": true,
+        "url": "file:///private/var/containers/Bundle/Application/FAKE-CONTAINER-UUID/Darvis.app/",
+        "version": "0.1.0"
+      }
+    ],
+    "deviceIdentifier": "FAKE-CORE-DEVICE-ID-A001",
+    "matchingBundleIdentifier": "app.darvis.phone"
+  }
+}

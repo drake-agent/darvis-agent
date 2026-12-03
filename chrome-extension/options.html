@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Darvis · 내 앱</title><link rel="stylesheet" href="popup.css"><link rel="stylesheet" href="options.css"></head>
+<body class="options"><main>
+  <h1>내 앱</h1>
+  <p class="intro">이 주소의 페이지가 Darvis용 표시(ambient-context)를 달면<br>선택한 내용을 Darvis에 바로 보여 줘요.<br>다른 페이지는 민감한 내용으로 다뤄 보내지 않아요.</p>
+  <label for="apps" class="field-label">주소 (한 줄에 하나, 예: http://localhost:*)</label>
+  <textarea id="apps" rows="6" spellcheck="false" autocomplete="off"></textarea>
+  <div class="row"><button id="reset">기본값</button><button id="save" class="primary">저장</button></div>
+  <p id="status" role="status" aria-live="polite"></p>
+</main><script src="options.js" type="module"></script></body></html>

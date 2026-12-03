@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened runtime entitlements for the guest (friends') Darvis. Darvis is not sandboxed.
+     Microphone: hold-to-talk. Nothing else is needed: no Apple Events (Darvis uses Accessibility, not AppleScript),
+     no JIT, and every bundled dylib (Tesseract) is signed by the same team, so library validation stays on. -->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>

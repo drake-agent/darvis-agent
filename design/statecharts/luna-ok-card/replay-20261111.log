@@ -1,0 +1,19 @@
+== path A: a stopped turn's confirmation returns while the next turn's confirmation is on screen
+    0.43s card 1 on screen: 기억하기: 사과
+    0.43s cards on screen now: [1]
+    0.98s you stop turn A
+    0.98s turn A ended: failure(Swift.CancellationError())
+   21.00s turn B asked: false; cards on screen: 1
+   21.00s card 1 answered: declined
+   21.00s card 2 on screen: 기억하기: 포도
+   21.00s cards on screen now: [2]
+  101.02s turn B ended: false; its card still on screen: true
+  101.02s card 2 answered: declined
+  101.02s turn B result: success("답변")
+NOT REPRODUCED OneConfirmationAtATime
+NOT REPRODUCED ClockStoppedWhileAsking: turn B ended with success("답변")
+== path C: the clock runs out, then a confirmation shows inside the 5 s before the turn ends
+   75.01s card shown: false at 75.0 s after the turn began (its clock is 60 s)
+   75.02s turn ended at 75.0 s: failure(DarvisCore.DarvisError.transport("ChatGPT 응답 시간 지남 · 잠시 후 다시 보내기")); card still on screen: false
+NOT REPRODUCED NotCutOffWhileAsking (shown=false at 75.01443195343018 s, timedOut=true, stillShown=false)
+exit=0

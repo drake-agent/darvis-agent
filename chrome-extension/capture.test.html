@@ -1,0 +1,66 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>Darvis DOM extraction test</title>
+<style>body{font:16px/1.6 system-ui;max-width:700px;margin:40px auto}#fixture{border:1px solid #ddd;padding:20px}button{min-height:44px}pre{white-space:pre-wrap}.hidden{display:none}</style>
+<h1>실제 DOM 본문 추출 검사</h1><p>합성 문서와 가짜 HTTPS 주소를 사용합니다. 확장을 설치하거나 사용자 탭을 읽지 않습니다.</p>
+<button id="run">본문 검사 실행</button><pre id="result">대기 중</pre>
+<div id="fixture"></div>
+<script type="module">
+import {capturePage} from './capture.js';
+const result = document.querySelector('#result');
+const fixture = document.querySelector('#fixture');
+const capture = new Function('location', `return (${capturePage.toString()})();`);
+const url = {protocol:'https:', href:'https://example.test/fixture'};
+document.querySelector('#run').onclick = () => {
+  const passes = [];
+  const check = (value, label) => {if(!value) throw new Error(label); passes.push('PASS: '+label);};
+  try {
+    result.textContent = '';
+    fixture.innerHTML = '<h2>문서 제목</h2><p>한국어 <strong>본문입니다</strong>.</p><div class="hidden">HIDDEN_MARKER</div><div style="opacity:0"><span>OPACITY_MARKER</span></div><form>FORM_MARKER<input value="INPUT_MARKER"></form><div contenteditable="true">EDITABLE_MARKER</div><textarea>TEXTAREA_MARKER</textarea>';
+    let page = capture(url);
+    check(page.text.includes('한국어 본문입니다'), 'rendered Korean text');
+    check(!['HIDDEN_MARKER','OPACITY_MARKER','FORM_MARKER','INPUT_MARKER','EDITABLE_MARKER','TEXTAREA_MARKER'].some(value=>page.text.includes(value)), 'hidden text and form/editable values excluded');
+    fixture.innerHTML = '<input type="password" value="SYNTHETIC">';
+    check(capture(url).error === 'sensitive', 'visible password page rejected');
+    fixture.innerHTML = '<p>'+ '가'.repeat(12500) +'</p>';
+    page = capture(url);
+    check(page.truncated && page.text.length === 12000, 'long document capped and marked');
+    check(capture({protocol:'http:',href:'http://example.test'}).error === 'restricted', 'HTTP boundary rejected');
+    const productURL = {protocol:'https:', href:'https://www.keychron.com/products/fixture'};
+    const markup = `<div class="product-info__sticky">
+      <div class="product-info__title"><h1 class="product-title">Fixture keyboard</h1></div>
+      <div class="product-info__price"><span class="price__current"><span class="js-value">$84.99<span hidden>HIDDEN_PRICE</span></span></span>
+        <span class="price__was">$99.99</span></div>
+      <div class="product-options"><variant-picker><fieldset class="option-selector"><legend>Version</legend>
+        <input type="radio" class="js-option" id="white" name="version" checked value="PRIVATE_VALUE">
+        <label for="white">White Backlight<span hidden>HIDDEN_OPTION</span><input value="PRIVATE_FIELD"></label>
+        <input type="radio" class="js-option" id="rgb" name="version"><label for="rgb">RGB Backlight</label>
+      </fieldset></variant-picker></div>
+      <product-form><form><input type="hidden" value="VARIANT_SECRET"><input value="ACCOUNT_SECRET">
+        <div class="product-info__add-button"><button disabled>Sold out</button></div></form></product-form>
+    </div>`;
+    fixture.innerHTML = markup;
+    let product = capture(productURL).product;
+    check(product.title === 'Fixture keyboard' && product.displayedPrice === '$84.99' && product.availabilityText === 'Sold out', 'observed current price and purchase wording');
+    check(product.options.length === 1 && product.options[0].value === 'White Backlight', 'selected visible label only');
+    check(!/PRIVATE|SECRET|HIDDEN|99\.99|RGB/.test(JSON.stringify(product)), 'product fields exclude input values, hidden descendants, old price and unselected options');
+    fixture.querySelector('#rgb').checked = true;
+    check(capture(productURL).product.options[0].value === 'RGB Backlight', 'current selected state, not original checked attribute');
+    fixture.querySelector('.price__current').insertAdjacentHTML('beforeend','<span class="js-value">$72.00</span>');
+    fixture.querySelector('#rgb').checked = false;
+    product = capture(productURL).product;
+    check(product.displayedPrice === null && product.options[0].value === null, 'ambiguous price and absent selection stay unavailable');
+    fixture.querySelector('.product-info__add-button').hidden = true;
+    check(capture(productURL).product.availabilityText === null, 'hidden purchase state stays unavailable');
+    for(const href of ['https://keychron.com.evil.test/products/fixture','https://www.keychron.com/account','https://example.test/products/fixture']) {
+      check(capture({protocol:'https:',href}).product === null, 'unsupported source has no product snapshot: '+href);
+    }
+    fixture.innerHTML = markup + markup;
+    check(capture(productURL).product === null, 'multiple product containers fail closed');
+    fixture.innerHTML = '<p>Changed layout</p>';
+    check(capture(productURL).product === null, 'unsupported layout preserves ordinary text');
+    fixture.innerHTML = markup + '<input type="password">';
+    check(capture(productURL).error === 'sensitive', 'product adapter cannot bypass password block');
+    fixture.innerHTML = '';
+    result.textContent = passes.join('\n')+'\nDARVIS_CHROME_DOM_OK';
+  } catch(error) {result.textContent = passes.join('\n')+'\nFAIL: '+error.message;}
+};
+</script></html>

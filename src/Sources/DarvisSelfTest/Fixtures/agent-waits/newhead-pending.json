@@ -1,0 +1,57 @@
+{
+ "number": 12,
+ "url": "https://github.com/example-org/darvis/pull/12",
+ "state": "OPEN",
+ "author": {
+  "login": "example-org"
+ },
+ "headRefName": "human/darvis.t-example",
+ "headRefOid": "bbbbbbb9a8b7c6d5e4f30211a2b3c4d5e6f78901",
+ "statusCheckRollup": [
+  {
+   "__typename": "CheckRun",
+   "name": "build",
+   "status": "QUEUED",
+   "conclusion": "",
+   "detailsUrl": "https://github.com/example-org/darvis/actions/runs/91005/job/1"
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "test",
+   "status": "QUEUED",
+   "conclusion": "",
+   "detailsUrl": "https://github.com/example-org/darvis/actions/runs/91006/job/1"
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "lint",
+   "status": "QUEUED",
+   "conclusion": "",
+   "detailsUrl": "https://github.com/example-org/darvis/actions/runs/91007/job/1"
+  },
+  {
+   "__typename": "CheckRun",
+   "name": "selftest",
+   "status": "QUEUED",
+   "conclusion": "",
+   "detailsUrl": "https://github.com/example-org/darvis/actions/runs/91008/job/1"
+  }
+ ],
+ "comments": [
+  {
+   "id": "IC_kwDOold1",
+   "author": {
+    "login": "example-org"
+   },
+   "body": "PR 열었어요"
+  },
+  {
+   "id": "IC_kwDOold2",
+   "author": {
+    "login": "alice"
+   },
+   "body": "이 부분 확인 부탁"
+  }
+ ],
+ "reviews": []
+}

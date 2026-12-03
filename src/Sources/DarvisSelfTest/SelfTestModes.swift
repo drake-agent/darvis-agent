@@ -1,0 +1,372 @@
+import Foundation
+
+struct SelfTestMode {
+    enum CI: String, CaseIterable {
+        case laneB = "light-b"
+        case pinsC = "pins-c"
+        case laneD = "light-d"
+        case laneE = "light-e"
+        case traceIsolation = "trace-isolation"
+    }
+    let flag: String
+    let ci: Set<CI>
+    let run: @MainActor () async throws -> Void
+
+    init(_ flag: String, ci: Set<CI>, run: @escaping @MainActor () async throws -> Void) {
+        self.flag = flag
+        self.ci = ci
+        self.run = run
+    }
+}
+
+extension SelfTest {
+    @MainActor static func runFirstMode(slot: Int) async throws -> Bool {
+        guard let mode = modeSlots[slot].first(where: { CommandLine.arguments.contains($0.flag) }) else { return false }
+        try await mode.run()
+        return true
+    }
+
+    @MainActor static func listModes() {
+        for mode in modeSlots.joined() {
+            let tags = SelfTestMode.CI.allCases.filter(mode.ci.contains).map(\.rawValue)
+            print("\(mode.flag)\t\(tags.isEmpty ? "none" : tags.joined(separator: ","))")
+        }
+    }
+
+    @MainActor static let modeSlots: [[SelfTestMode]] = [
+        [
+            SelfTestMode("--runtime-p1", ci: [.laneE]) { try await runtimeP1Check() },
+            SelfTestMode("--task-index", ci: []) { try await taskIndexCheck() },
+        ],
+        [
+            SelfTestMode("--answer-reactions", ci: [.laneE]) { try await MainActor.run { try answerReactionsCheck() } },
+            SelfTestMode("--audio-path", ci: []) { try audioPathCheck() },
+            SelfTestMode("--bot-profiles", ci: [.laneE]) { try await botProfileCheck() },
+        ],
+        [
+            SelfTestMode("--action-ledger", ci: [.laneD]) { try await actionLedgerCheck() },
+            SelfTestMode("--approval-binding", ci: [.laneD]) { try await approvalBindingCheck() },
+        ],
+        [
+            SelfTestMode("--mission", ci: [.laneB]) { try await missionCheck() },
+            SelfTestMode("--mission-window", ci: [.laneB]) { try await missionWindowCheck() },
+            SelfTestMode("--preview-actions", ci: [.laneD]) { try await previewActionsCheck() },
+            SelfTestMode("--mission-redirect", ci: [.laneE]) { try await missionRedirectCheck() },
+            SelfTestMode("--mission-url-policy", ci: [.laneE]) { try missionURLPolicyRegressCheck(); try await missionURLPolicyCheck() },
+            SelfTestMode("--mission-child", ci: []) { try await missionChildRegressCheck(); try await missionChildCheck() },
+            SelfTestMode("--work-plan", ci: [.laneE]) { try await workPlanCheck() },
+            SelfTestMode("--bot-reference", ci: [.laneE]) { try await botReferenceCheck() },
+            SelfTestMode("--bot-conversation", ci: [.laneB]) { try await botConversationCheck() },
+            SelfTestMode("--reading-focus", ci: [.laneB]) { try await nativeReadingFocusRulesCheck() },
+        ],
+        [
+            SelfTestMode("--screen-grounding", ci: []) { try await screenGroundingCheck() },
+        ],
+        [
+            SelfTestMode("--work-draft", ci: [.laneE]) { try await workDraftCheck() },
+            SelfTestMode("--work-plan-text", ci: [.laneE]) { try await workPlanTextCheck() },
+            SelfTestMode("--phone-voice", ci: [.laneD]) { try await phoneVoiceCheck() },
+            SelfTestMode("--phone-call-wake", ci: [.laneD]) { try await phoneCallWakeCheck() },
+            SelfTestMode("--phone-addressee", ci: [.laneD]) { try await phoneAddresseeCheck() },
+            SelfTestMode("--bluey", ci: [.laneE]) { try await blueyCheck() },
+            SelfTestMode("--mac-presence", ci: [.laneB, .traceIsolation]) { try await macPresenceCheck() },
+            SelfTestMode("--capture-selection", ci: [.laneD]) { try captureSelectionModeCheck() },
+        ],
+        [
+            SelfTestMode("--point-ask", ci: [.laneD]) { try await pointAskCheck() },
+            SelfTestMode("--redline", ci: []) { try redlineCheck(); try redlineCallCheck(); try await redlinePasteCheck() },
+            SelfTestMode("--fast-intent", ci: []) { try await fastIntentCheck() },
+        ],
+        [
+            SelfTestMode("--intent", ci: [.laneE]) { try await intentCheck() },
+        ],
+        [
+            SelfTestMode("--model-choice", ci: [.laneE]) { try await modelChoiceCheck() },
+            SelfTestMode("--machine-registry", ci: [.laneD]) { try await machineRegistryCheck() },
+            SelfTestMode("--guest-profile", ci: [.laneE]) { try await guestProfileCheck() },
+            SelfTestMode("--user-profile", ci: [.laneE]) { try await userProfileCheck() },
+            SelfTestMode("--chrome-connect", ci: [.laneE]) { try await chromeConnectCheck() },
+            SelfTestMode("--chrome-interaction", ci: [.laneE]) { try await chromeInteractionCheck() },
+        ],
+        [
+            SelfTestMode("--secure-form", ci: []) { try await secureFormCheck() },
+            SelfTestMode("--agent-conversation", ci: [.laneE]) { try await agentConversationCheck() },
+            SelfTestMode("--agent-session-bridge", ci: [.laneE]) { try await agentSessionBridgeCheck() },
+            SelfTestMode("--standing-approval", ci: [.laneE]) { try await standingApprovalCheck() },
+            SelfTestMode("--claude-approval", ci: [.laneB]) { try await claudeApprovalCheck() },
+        ],
+        [
+            SelfTestMode("--credential-filter", ci: [.laneE]) { try credentialFilterCheck() },
+            SelfTestMode("--store-protection", ci: [.pinsC]) { try storeProtectionCheck(); try await sessionFileProtectionCheck() },
+            SelfTestMode("--task-store-archive-regress", ci: [.pinsC]) { try await taskStoreArchiveRegressCheck() },
+            SelfTestMode("--task-store-archive", ci: [.pinsC]) { try await taskStoreArchiveCheck() },
+            SelfTestMode("--secret-vectors", ci: []) { try await secretVectorsCheck() },
+            SelfTestMode("--secret-rule", ci: [.laneE]) { try await secretRuleCheck() },
+            SelfTestMode("--fixed-bug-properties", ci: [.laneE]) { try fixedBugPropertiesCheck() },
+            SelfTestMode("--coding-secret", ci: [.laneE]) { try await codingSecretCheck() },
+            SelfTestMode("--task-migration", ci: [.pinsC]) { try await taskMigrationCheck() },
+            SelfTestMode("--storage-startup", ci: [.laneE]) { try await storageStartupCheck() },
+        ],
+        [
+            SelfTestMode("--migration-preparation", ci: [.pinsC]) { try await migrationPreparationCheck() },
+            SelfTestMode("--migration-drain", ci: [.pinsC]) { try await migrationDrainCheck() },
+            SelfTestMode("--secret-diff", ci: [.laneE]) { try await secretDiffCheck() },
+            SelfTestMode("--phone-secret-urls", ci: [.laneE]) { try await phoneSecretURLCheck() },
+            SelfTestMode("--phone-secret", ci: [.laneE]) { try await phoneSecretCheck() },
+            SelfTestMode("--courier-relay", ci: [.laneE]) { try await courierRelayCheck() },
+            SelfTestMode("--courier-keys", ci: [.laneE]) { try await courierKeysCheck() },
+            SelfTestMode("--courier-crypto", ci: [.laneE]) { try courierCryptoCheck() },
+            SelfTestMode("--approval-race", ci: [.laneE]) { try await approvalRaceCheck() },
+            SelfTestMode("--process-log", ci: [.laneE]) { try await processLogCheck() },
+            SelfTestMode("--process-group", ci: [.laneE]) { try await processGroupCheck() },
+            SelfTestMode("--luna-stop-overlap", ci: []) { try await lunaStopOverlapCheck() },
+            SelfTestMode("--chat-env", ci: [.laneE]) { try await chatEnvCheck() },
+            SelfTestMode("--pasteboard", ci: [.laneD]) { try pasteboardCheck() },
+            SelfTestMode("--process", ci: [.laneE]) { try await processCheck() },
+            SelfTestMode("--ds4-conversation", ci: [.laneE]) { try await ds4ConversationCheck(); try await lunaFirstCheck() },
+            SelfTestMode("--text-grab-history-damage", ci: [.laneE]) { try textGrabHistoryDamageCheck() },
+            SelfTestMode("--store-read-failure", ci: [.pinsC]) { try await storeReadFailureCheck() },
+            SelfTestMode("--text-grab-clipboard", ci: [.laneD]) { try textGrabClipboardCheck() },
+            SelfTestMode("--keep-awake", ci: [.laneD]) { try await keepAwakeCheck() },
+            SelfTestMode("--text-grab", ci: [.laneE]) { try textGrabCheck() },
+            SelfTestMode("--addressee", ci: [.laneB, .traceIsolation]) { try await addresseeCheck() },
+            SelfTestMode("--hands-free-file", ci: [.laneE]) { try await handsFreeFileCheck() },
+            SelfTestMode("--call-echo", ci: [.laneB]) { try await callEchoCheck() },
+            SelfTestMode("--config-change-wait", ci: []) { try await configurationChangeWaitCheck() },
+            SelfTestMode("--hands-free", ci: [.laneB, .traceIsolation]) { try callEchoUnitCheck(); try await handsFreeCheck(); try await configurationChangeWaitCheck() },
+        ],
+        [
+            SelfTestMode("--trace-cli", ci: []) { try await traceCLICheck() },
+        ],
+        [
+            SelfTestMode("--trace", ci: [.traceIsolation]) { try await traceCheck() },
+            SelfTestMode("--call-work", ci: [.laneB, .traceIsolation]) { try await callWorkCheck() },
+            SelfTestMode("--call-lite", ci: [.laneE]) { try await callLiteCheck() },
+            SelfTestMode("--call-canvas", ci: [.laneE]) { try await callCanvasCheck() },
+            SelfTestMode("--canvas-top-bar", ci: []) { try await callCanvasTopBarCheck() },
+            SelfTestMode("--canvas-detail", ci: []) { try await canvasDetailCheck() },
+            SelfTestMode("--canvas-node-shape", ci: [.laneE]) { try await canvasNodeShapeCheck() },
+            SelfTestMode("--canvas-element-edit", ci: [.laneE]) { try canvasElementEditCheck() },
+            SelfTestMode("--canvas-ask", ci: [.laneE]) { try await canvasAskCheck() },
+            SelfTestMode("--canvas-viewport", ci: [.laneE]) { try await canvasViewportCheck() },
+            SelfTestMode("--canvas-skeleton", ci: [.laneE]) { try await canvasSkeletonCheck() },
+            SelfTestMode("--app-preview", ci: [.laneE]) { try await appPreviewCheck() },
+            SelfTestMode("--code-trace", ci: [.laneD]) { try await codeTraceCheck() },
+            SelfTestMode("--canvas-diagram", ci: []) { try await canvasDiagramCheck() },
+            SelfTestMode("--canvas-diagram-examples", ci: []) { try await canvasDiagramExamplesCheck() },
+            SelfTestMode("--canvas-mark", ci: []) { try canvasMarkCheck(); try canvasTextMarkCheck(); try await cardWorktreeCheck() },
+            SelfTestMode("--call-jobs", ci: [.laneB, .traceIsolation]) { try await callJobsCheck() },
+            SelfTestMode("--call-pool", ci: [.laneB, .traceIsolation]) { try await callPoolCheck() },
+            SelfTestMode("--swarm-persistence", ci: [.laneE]) { try await swarmPersistenceFailureCheck() },
+            SelfTestMode("--swarm", ci: []) { try await swarmCheck() },
+            SelfTestMode("--swarm-restart", ci: [.laneE]) { try await swarmRestartCheck() },
+            SelfTestMode("--swarm-commit", ci: [.laneE]) { try await swarmCommitBoundaryCheck() },
+            SelfTestMode("--call-steer", ci: [.laneB, .traceIsolation]) { try await callSteerCheck() },
+            SelfTestMode("--call-results", ci: [.laneB, .traceIsolation]) { try await callResultsCheck(); try await callUnheardRetentionCheck(); try await callSpeechCheck() },
+            SelfTestMode("--call-speech", ci: [.laneB, .traceIsolation]) { try await callSpeechCheck() },
+            SelfTestMode("--voice-state", ci: [.laneB]) { try await voiceStateCheck() },
+            SelfTestMode("--live-dictation", ci: [.laneB]) { try await liveDictationCheck() },
+        ],
+        [
+            SelfTestMode("--dictation", ci: []) { try await dictationCheck() },
+            SelfTestMode("--call-wrapup", ci: [.laneB, .traceIsolation]) { try await callWrapCheck() },
+            SelfTestMode("--call-stt", ci: [.laneE]) { try await callSttCheck() },
+            SelfTestMode("--call-visible", ci: [.laneB, .traceIsolation]) { try await callVisibleCheck() },
+            SelfTestMode("--call-intake", ci: [.laneB]) { try await callIntakeCheck() },
+            SelfTestMode("--health-check", ci: [.laneD]) { try await healthCheckCheck() },
+            SelfTestMode("--health-check-regress", ci: [.laneD]) { try await healthCheckRegressCheck() },
+            SelfTestMode("--health-login-quiet", ci: [.laneD]) { try await healthLoginQuietCheck() },
+        ],
+        [
+            SelfTestMode("--call-stop", ci: [.laneB, .traceIsolation]) { try await callStopCheck() },
+            SelfTestMode("--turn-deadline", ci: []) { try turnDeadlineCheck() },
+            SelfTestMode("--luna-confirm-lock", ci: []) { try await lunaConfirmLockCheck() },
+            SelfTestMode("--luna-timeout-card", ci: []) { try await lunaTimeoutCardCheck() },
+            SelfTestMode("--luna-stale-accept", ci: []) { try await lunaStaleAcceptCheck() },
+            SelfTestMode("--luna-tools-ran", ci: []) { try await lunaToolsRanCheck() },
+            SelfTestMode("--accessibility-grant", ci: [.laneD]) { try accessibilityGrantCheck() },
+            SelfTestMode("--vm-faults", ci: [.laneE]) { try await viewModelFaultsCheck() },
+            SelfTestMode("--front-desk", ci: [.laneB, .traceIsolation]) { try await frontDeskCheck() },
+            SelfTestMode("--composer-light", ci: [.laneE]) { try composerLightCheck() },
+            SelfTestMode("--thought-memo", ci: [.laneE]) { try await thoughtMemoCheck() },
+            SelfTestMode("--thought-transcript-render", ci: []) { try thoughtTranscriptRenderCheck() },
+            SelfTestMode("--engine-writers", ci: [.laneD]) { try await engineWritersCheck() },
+            SelfTestMode("--phone-thoughts", ci: [.laneD]) { try await phoneThoughtsCheck() },
+            SelfTestMode("--meeting-record", ci: []) { try await meetingRecordCheck() },
+            SelfTestMode("--call-recap", ci: [.laneE]) { try callRecapCheck(); try await callJobSummaryHoldCheck(); try await callRecapNamedLineCheck() },
+        ],
+        [
+        ],
+        [
+            SelfTestMode("--guest-learn", ci: [.laneE]) { try await guestLearnCheck() },
+            SelfTestMode("--voice-settings", ci: [.laneE]) { try await voiceSettingsCheck() },
+            SelfTestMode("--dasks-window", ci: [.laneE]) { try await dasksWindowCheck() },
+            SelfTestMode("--dasks-turns", ci: [.laneB]) { try await dasksTurnsCheck() },
+            SelfTestMode("--dasks-questions", ci: [.laneB]) { try await dasksQuestionsCheck() },
+            SelfTestMode("--decision-ping", ci: []) { try await decisionPingCheck() },
+            SelfTestMode("--decision-push", ci: []) { try await decisionPushCheck() },
+            SelfTestMode("--home-deck", ci: [.laneE]) { try await homeDeckCheck() },
+            SelfTestMode("--dasks-report-back", ci: [.laneE]) { try await dasksReportBackCheck() },
+        ],
+        [
+            SelfTestMode("--dispatch-coding", ci: [.laneE]) { try await dispatchCodingCheck() },
+        ],
+        [
+            SelfTestMode("--acp-worker", ci: [.laneE]) { try await acpWorkerCheck() },
+            SelfTestMode("--running-sessions", ci: []) { try await runningSessionsCheck() },
+            SelfTestMode("--claude-steer", ci: []) { try await claudeSteerCheck() },
+            SelfTestMode("--session-adopt", ci: []) { try await sessionAdoptCheck() },
+            SelfTestMode("--live-codex-sessions", ci: []) { try await liveCodexSessionsCheck() },
+            SelfTestMode("--signal-watch", ci: [.laneE]) { try await signalWatchCheck() },
+            SelfTestMode("--task-pr-follow", ci: []) { try await taskPRFollowCheck() },
+            SelfTestMode("--task-detail", ci: []) { try await taskDetailCheck() },
+            SelfTestMode("--pr-ci-cards", ci: []) { try await prCICardCheck() },
+            SelfTestMode("--pr-line-note", ci: []) { try await prLineNoteCheck() },
+            SelfTestMode("--plate-offers", ci: []) { try await plateOffersCheck() },
+            SelfTestMode("--plan-usage", ci: []) { try await planUsageCheck() },
+            SelfTestMode("--keychain", ci: []) { try await keychainCheck() },
+            SelfTestMode("--agent-connect", ci: [.laneE]) { try await agentConnectCheck() },
+            SelfTestMode("--main-convo-model", ci: [.laneE]) { try await mainConvoModelCheck() },
+            SelfTestMode("--model-pick", ci: [.laneE]) { try await modelPickCheck() },
+            SelfTestMode("--claude-project-folder", ci: []) { try await claudeProjectFolderCheck() },
+            SelfTestMode("--screen-ocr", ci: []) { try screenOCRCheck() },
+        ],
+        [
+            SelfTestMode("--memory", ci: [.laneE]) { try await memoryCheck() },
+            SelfTestMode("--child-process", ci: []) { try await childProcessCheck() },
+            SelfTestMode("--session-readers", ci: [.laneE]) { try await sessionReaderPoolCheck() },
+            SelfTestMode("--hung-child", ci: []) { try await hungChildCheck() },
+            SelfTestMode("--live-pages", ci: []) { try await livePagesCheck() },
+        ],
+        [
+            SelfTestMode("--coding-intent", ci: [.laneE]) { try codingIntentCheck() },
+            SelfTestMode("--coding-question", ci: []) { try codingQuestionCheck() },
+            SelfTestMode("--call-route-fix", ci: []) { try await callRouteFixCheck() },
+            SelfTestMode("--codex-decline", ci: []) { try await codexDeclineCheck() },
+            SelfTestMode("--canvas-board", ci: []) { try await canvasBoardCheck() },
+            SelfTestMode("--canvas-brief", ci: []) { try canvasBoardBriefCheck() },
+            SelfTestMode("--canvas-layout", ci: []) { try canvasLayoutContextCheck() },
+            SelfTestMode("--canvas-since-look", ci: [.laneD]) { try canvasSinceLookCheck() },
+            SelfTestMode("--conversation-tools", ci: [.laneE]) { try await conversationToolsCheck() },
+            SelfTestMode("--memory-tool-gate", ci: [.laneE]) { try await memoryToolGateCheck() },
+            SelfTestMode("--memory-provider", ci: [.laneE]) { try await memoryProviderCheck() },
+            SelfTestMode("--irreversible-gate", ci: [.laneE]) { try await irreversibleGateCheck() },
+            SelfTestMode("--own-window-click", ci: [.laneD]) { try await ownWindowClickCheck() },
+            SelfTestMode("--outbound-refusal", ci: [.laneB]) { try await outboundRefusalCheck() },
+            SelfTestMode("--settings-pin", ci: [.laneE]) { try await settingsPinCheck() },
+            SelfTestMode("--settings-index", ci: [.laneE]) { try settingsIndexCheck() },
+            SelfTestMode("--coding-stop-cascade", ci: [.laneB]) { try await codingStopCascadeCheck() },
+            SelfTestMode("--worker-ledger", ci: [.laneB]) { try await workerLedgerCheck() },
+            SelfTestMode("--stop-cascade", ci: [.laneE]) { try await stopCascadeCheck() },
+            SelfTestMode("--soul-file", ci: []) { try soulFileCheck() },
+            SelfTestMode("--copy-lint-write-baseline", ci: []) { try copyLintCheck(writeBaseline: true) },
+            SelfTestMode("--copy-lint", ci: []) { try copyLintCheck() },
+            SelfTestMode("--question-gate", ci: []) { try await questionGateCheck() },
+            SelfTestMode("--agent-outcome", ci: []) { try await agentOutcomeCheck() },
+        ],
+        [
+            SelfTestMode("--cross-review", ci: []) { try await crossReviewCheck() },
+            SelfTestMode("--team-run", ci: [.laneD]) { try await teamRunCheck() },
+        ],
+        [
+            SelfTestMode("--work-receipt", ci: []) { try await workReceiptCheck() },
+            SelfTestMode("--work-receipt-write", ci: []) { try await workReceiptWriteCheck() },
+            SelfTestMode("--task-outputs", ci: [.laneE]) { try await taskOutputsCheck() },
+            SelfTestMode("--attention", ci: []) { try await attentionCheck() },
+        ],
+        [
+            SelfTestMode("--coding-fan-in", ci: []) { try await codingFanInCheck() },
+            SelfTestMode("--coding-variants", ci: [.laneE]) { try await codingVariantsCheck() },
+            SelfTestMode("--compare-run", ci: []) { try await compareRunCheck() },
+            SelfTestMode("--local-ask", ci: []) { try await localAskCheck() },
+            SelfTestMode("--agent-inbox", ci: []) { try await agentInboxCheck() },
+            SelfTestMode("--phone-task-list", ci: []) { try phoneTaskListCheck() },
+            SelfTestMode("--phone-duo-split", ci: []) { try phoneDuoSplitCheck() },
+            SelfTestMode("--phone-today", ci: []) { try await phoneTodayCheck() },
+            SelfTestMode("--phone-chat-cards", ci: []) { try await phoneChatCardsCheck() },
+            SelfTestMode("--agent-permission", ci: []) { try await agentPermissionCheck() },
+            SelfTestMode("--agent-push", ci: []) { try await agentPushCheck() },
+            SelfTestMode("--task-activity-push", ci: []) { try await taskActivityPushCheck() },
+            SelfTestMode("--received-resume", ci: []) { try await receivedResumeCheck() },
+            SelfTestMode("--soul-note", ci: []) { try await soulNoteCheck() },
+            SelfTestMode("--phone-outbox", ci: []) { try await phoneOutboxCheck() },
+        ],
+        [
+            SelfTestMode("--agent-workspace", ci: []) { try await agentWorkspaceCheck() },
+            SelfTestMode("--restore-point", ci: []) { try await restorePointCheck() },
+            SelfTestMode("--terminal-handoff", ci: []) { try await terminalHandoffCheck() },
+        ],
+        [
+            SelfTestMode("--conversation", ci: [.laneE]) { try await conversationCheck() },
+            SelfTestMode("--conversation-streaming", ci: [.laneE]) { try await conversationStreamingCheck() },
+            SelfTestMode("--conversation-context", ci: []) { try await conversationContextCheck() },
+            SelfTestMode("--app-control", ci: [.laneD]) { try await appControlCheck() },
+            SelfTestMode("--window-tiling", ci: [.laneD]) { try await windowTilingCheck() },
+            SelfTestMode("--network-server-headless", ci: [.laneE]) { try networkServerHeadlessCheck() },
+            SelfTestMode("--network-server", ci: []) { try await networkServerCheck() },
+            SelfTestMode("--timing", ci: [.laneD]) { try await timingCheck() },
+            SelfTestMode("--claude", ci: [.laneB]) { try await claudeCheck() },
+            SelfTestMode("--claude-failure-reasons", ci: [.laneB]) { try await claudeFailureReasonCheck() },
+            SelfTestMode("--instruction-changes", ci: [.laneB]) { try await instructionChangesCheck() },
+            SelfTestMode("--agent-modes", ci: [.laneB]) { try await agentModesCheck() },
+            SelfTestMode("--halo-plugins", ci: []) { try await haloPluginsCheck() },
+        ],
+        [
+            SelfTestMode("--computer-actions", ci: []) { try await computerActionsCheck() },
+            SelfTestMode("--computer-lease", ci: []) { try await computerLeaseCheck() },
+            SelfTestMode("--screen-lease", ci: []) { try await screenLeaseCheck() },
+            SelfTestMode("--screen-lease-reentry", ci: []) { try await screenLeaseReentryCheck() },
+            SelfTestMode("--codex-flow", ci: [.laneB]) { try await codexFlowCheck() },
+            SelfTestMode("--research-open", ci: [.laneD]) { try await researchOpenCheck() },
+        ],
+        [
+            SelfTestMode("--research-followup", ci: []) { try await researchFollowUpCheck() },
+            SelfTestMode("--aside", ci: []) { try await asideCheck() },
+            SelfTestMode("--public-page-pin", ci: []) { try await publicPagePinCheck() },
+            SelfTestMode("--local-research", ci: []) { try await localResearchCheck() },
+            SelfTestMode("--research", ci: [.laneE]) { try await researchCheck() },
+        ],
+        [
+            SelfTestMode("--approval", ci: [.laneB]) { try await approvalCheck() },
+            SelfTestMode("--approval-rules", ci: [.traceIsolation]) { try await approvalRulesCheck() },
+        ],
+        [
+            SelfTestMode("--routines", ci: [.laneE]) { try await routinesCheck() },
+            SelfTestMode("--routine-quiet", ci: []) { try await routineQuietCheck() },
+            SelfTestMode("--goals", ci: []) { try await goalsCheck() },
+            SelfTestMode("--darvis-self", ci: []) { try await darvisSelfCheck() },
+            SelfTestMode("--playbooks", ci: []) { try await playbooksCheck() },
+            SelfTestMode("--routine-history", ci: []) { try await routineHistoryCheck() },
+            SelfTestMode("--agent-waits", ci: []) { try await agentWaitsCheck() },
+            SelfTestMode("--triggers", ci: []) { try await triggersCheck(); try await triggerReviewCheck() },
+            SelfTestMode("--gate-p1", ci: [.laneE]) { try await gateP1Check() },
+            SelfTestMode("--steer-after", ci: [.laneE]) { try await steerAfterCheck() },
+        ],
+        [
+            SelfTestMode("--keep-going", ci: [.laneD]) { try await keepGoingCheck() },
+            SelfTestMode("--steer", ci: [.laneE]) { try await steerCheck() },
+            SelfTestMode("--design-rules", ci: []) { try await designRulesCheck() },
+            SelfTestMode("--character-cpu-frame", ci: [.laneE]) { try characterCPUFrameCheck() },
+            SelfTestMode("--trace-timeline", ci: [.laneE]) { try traceTimelineCheck() },
+            SelfTestMode("--prompt-parts", ci: [.laneE]) { try promptPartsCheck(); print("DARVIS_PROMPT_PARTS_OK") },
+            SelfTestMode("--inactivity", ci: [.laneD]) { try await inactivityCheck() },
+        ],
+        [
+            SelfTestMode("--recovery", ci: [.laneD]) { try await recoveryCheck() },
+            SelfTestMode("--continue-run", ci: [.laneD]) { try await continueRunCheck() },
+            SelfTestMode("--auto-continue", ci: [.laneD]) { try await autoContinueCheck() },
+        ],
+        [
+            SelfTestMode("--codex-input", ci: [.laneB]) { try await codexInputCheck() },
+        ],
+        [
+            SelfTestMode("--chrome-tab", ci: [.laneD]) { try await chromeTabCheck() },
+            SelfTestMode("--chrome-bridge-auth", ci: []) { try await chromeBridgeAuthCheck() },
+            SelfTestMode("--reader", ci: [.laneE]) { try await readerCheck() },
+            SelfTestMode("--browser", ci: [.laneE]) { try await browserCheck() },
+            SelfTestMode("--transport", ci: [.laneD]) { try await transportCheck() },
+            SelfTestMode("--rpc", ci: [.laneD]) { try await rpcCheck() },
+            SelfTestMode("--invariants", ci: [.laneD]) { try await invariantsCheck() },
+        ],
+    ]
+}
