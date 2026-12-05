@@ -1,0 +1,36 @@
+# Darvis
+
+> Personal macOS notch agent app with a shared voice-and-pen Call Canvas, coding agent orchestration (Codex, Claude Code, ACP workers), and an optional iPhone companion.
+
+- Requirements: macOS 26+ (Apple silicon), Swift 6.2+, Homebrew `tesseract` (app bundle only), Codex CLI and/or Claude Code.
+- Build Mac app: `bash scripts/build-mac.sh` (or `DARVIS_ALLOW_ADHOC_SIGNING=1 DARVIS_SIGNING_IDENTITY=- bash scripts/build-mac.sh`).
+- Check suite: `swift run --package-path src darvis-selftest` (prints `DARVIS_SELFTEST_OK`) and `python3 scripts/check-design-rules.py`.
+- Executables in `src/Package.swift`: `darvis`, `darvis-selftest`, `darvis-ask`, `darvis-trace`, `darvis-chrome-bridge`, `darvis-agent-hook`.
+- Bundle ID: `app.darvis`; runtime files live in `~/Library/Application Support/Darvis/` (`soul.md`, `darvis.md`, `traces/`).
+
+## Tutorials
+
+- [Getting Started](docs/tutorials/getting-started.md): Build Darvis, grant macOS permissions, connect a coding agent, and run your first voice-and-pen coding session.
+
+## How-to Guides
+
+- [Use the Call Canvas and Screen Context](docs/how-to/use-canvas-and-screen-context.md): Steer nodes with the pen (`CanvasLineRoute`), mark text plans, edit live app frames, use Redline outside calls, and connect Chrome tabs.
+- [Connect Coding Agents and a Second Mac](docs/how-to/connect-coding-agents.md): Set up Codex CLI, Claude Code, ACP workers, external session hooks (`darvis-agent-hook`), Dasks boards, and SSH offloading (`mlx-whisper` + `:8093` local model).
+- [Pair the iPhone Companion](docs/how-to/pair-iphone-companion.md): Build `src/iOS/Darvis.xcodeproj`, pair via `DARVIS1:` QR over TLS 1.2 PSK, and use mobile voice, calls, and approvals.
+
+## Reference
+
+- [Reference Index](docs/reference/index.md): Global shortcuts, macOS permissions, Swift targets, CLI reference (`darvis`, `darvis-ask`, `darvis-trace`, `darvis-selftest`), build scripts, Chrome extension, and runtime paths.
+- [Documentation Hub](docs/README.md): Diátaxis index and contributor policy links.
+
+## Explanation
+
+- [Architecture](docs/explanation/architecture.md): Mac-first host design, Swift module boundaries, generational model handoff, voice/canvas routing, task lifecycle, and safety/privacy boundaries.
+
+## Optional
+
+- [README](README.md): Product overview, Quick Start, and visual Call Canvas showcase.
+- [AGENTS.md](AGENTS.md): Contributor guide, folder map, CI lanes, UI token rules, run-trace workflow, and headless screen capture map.
+- [DARVIS-SOUL.md](DARVIS-SOUL.md): Voice persona, reply structure, and `soul.md` / `darvis.md` runtime rules.
+- [UI Copy Standard](design/COPY.md): Korean UI copy v3 rules, lexicon, width limits, and `--copy-lint` checks.
+- [Full Documentation Bundle](llms-full.txt): Single-file bundle of README and the core Diátaxis documentation.
