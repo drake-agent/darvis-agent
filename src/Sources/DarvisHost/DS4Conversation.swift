@@ -386,6 +386,9 @@ public actor DS4Conversation {
 
     private func perform(_ call: ToolCall) async -> String {
         do {
+            var offered = Set(ConversationTools.names)
+            if tools.settings != nil { offered.formUnion(ConversationTools.settingsNames) }
+            guard offered.contains(call.name) else { return ConversationTools.unregisteredTool }
             let parsed = try ConversationTools.parse(call.name, arguments: call.arguments)
             return try await tools.performConfirmed(parsed, confirm: ConversationTools.confirmation)
         } catch { return error.localizedDescription }

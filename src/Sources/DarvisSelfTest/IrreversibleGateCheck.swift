@@ -5,7 +5,7 @@ import DarvisHost
 extension SelfTest {
     static let irreversibleTools: Set<String> = ["forget", "delete_routine", "delete_trigger", "change_setting", "undo_setting",
                                                  "create_event", "textedit_write", "dasks_create_card", "dasks_steer",
-                                                 "dasks_stop_card", "dasks_reprioritize", "dasks_handoff", "dispatch_coding",
+                                                 "dasks_stop_card", "dasks_reprioritize", "dasks_handoff", "dasks_triage_batch", "dispatch_coding",
                                                  "coding_followup", "coding_stop", "coding_handoff", "t3_dispatch", "grokbot_send",
                                                  "compare_agents", "compare_pick"]
     static let irreversibleWhenGated: Set<String> = ["live_page", "click", "press_element", "press_key", "type_text"]

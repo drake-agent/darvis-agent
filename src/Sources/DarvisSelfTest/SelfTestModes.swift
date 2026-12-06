@@ -388,6 +388,7 @@ extension SelfTest {
             SelfTestMode("--decision-tray", ci: [.laneE]) { try await decisionTrayCheck() },
             SelfTestMode("--canvas-deliverable", ci: [.laneE]) { try await canvasDeliverableCheck() },
             SelfTestMode("--canvas-browser", ci: [.laneE]) { try await canvasBrowserCheck() },
+            SelfTestMode("--dasks-triage", ci: [.laneE]) { try await dasksBatchTriageCheck() },
         ],
     ]
 }

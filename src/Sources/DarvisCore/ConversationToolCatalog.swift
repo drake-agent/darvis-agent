@@ -96,6 +96,7 @@ public enum ConversationToolCatalog {
 
         .init("set_plan", .own),
         .init("live_page", .own, undo: .whenGated),
+        .init(DasksBatchTriageDraft.toolName, .own, undo: .irreversible),
         .init(dispatchCoding, .own, undo: .irreversible),
         .init(CodingStatusFilter.toolName, .own, chip: searching),
         .init(CodingFollowUpDraft.toolName, .own, undo: .irreversible),

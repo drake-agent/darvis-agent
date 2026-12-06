@@ -21,7 +21,7 @@ public protocol LivePageControlling: Sendable {
 extension ConversationTools {
     public func pinned(_ call: ConversationToolCall) throws -> ConversationToolCall {
         switch call {
-        case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize:
+        case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize, .dasksHandoff, .dasksTriageBatch:
             try Self.dasksAllowed()
             guard DarvisProfile.allowsEstate("dasks board") else { throw DarvisError.unsupported("이 Darvis에서는 Dasks 보드를 쓰지 않아요.") } // copy:prompt
         default: break

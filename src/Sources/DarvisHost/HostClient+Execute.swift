@@ -133,6 +133,7 @@ extension HostClient {
                         }
                     }
                 }
+                var drainedNotes: [String] = []
                 do {
                     let reply: String = try await ConversationTurn.$momentAllowed.withValue(momentAllowed) {
                         try await ConversationTurn.$moment.withValue(snapshot) {
@@ -141,15 +142,25 @@ extension HostClient {
                             }
                         }
                     }
-                    let result = IrreversibleGate.answer(reply, adding: wholeDraftAccepted.removeValue(forKey: record.id) ?? [])
                     try Task.checkCancellation()
+                    let accepted = wholeDraftAccepted.removeValue(forKey: record.id) ?? []
+                    let resolved = IrreversibleGate.answerWithLines(reply, adding: accepted)
+                    drainedNotes = resolved.lines
                     _ = try await store.update(record.id, generation: record.generation, status: .completed,
-                                               progress: "답변했어요", result: result, message: .init(role: .assistant, text: result),
+                                               progress: "답변했어요", result: resolved.text, message: .init(role: .assistant, text: resolved.text),
                                                answeredBy: answer.source)
+                    drainedNotes = []
                     conversationStanding.removeValue(forKey: record.id)
                 } catch {
                     conversationStanding.removeValue(forKey: record.id)
-                    wholeDraftAccepted.removeValue(forKey: record.id)
+                    let accepted = wholeDraftAccepted.removeValue(forKey: record.id) ?? []
+                    let turnID = record.id
+                    let immediate = drainedNotes + IrreversibleGate.drainOrAttachLateSink(approvals: accepted) { [weak self] line in
+                        Task { await self?.recordLateIrreversibleNote(turnID, line: line) }
+                    }
+                    for line in immediate {
+                        await recordLateIrreversibleNote(turnID, line: line)
+                    }
                     throw error
                 }
                 withRunning(record.id) { $0.partialResult = nil; $0.activity = nil }
@@ -336,6 +347,67 @@ extension HostClient {
             && !scrubbed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         copy.codexPrompt?.original = usable ? scrubbed : request.prompt
         return copy
+    }
+
+    func recordLateIrreversibleNote(_ id: UUID, line: String) async {
+        let chunks = Self.splitSystemNotes(line, limit: 4_000)
+        guard !chunks.isEmpty else { return }
+        var appended = false
+        for chunk in chunks {
+            if (try? await store.appendNote(id, text: chunk)) == true {
+                appended = true
+            }
+        }
+        if appended { notifyChanged() }
+    }
+
+    static func splitSystemNotes(_ text: String, limit: Int) -> [String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return [] }
+        guard trimmed.utf8.count > limit else { return [trimmed] }
+        var chunks: [String] = []
+        var current = ""
+        var currentBytes = 0
+        func flush() {
+            guard !current.isEmpty else { return }
+            chunks.append(current)
+            current = ""
+            currentBytes = 0
+        }
+        for rawLine in trimmed.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            let lineBytes = line.utf8.count
+            if lineBytes > limit {
+                flush()
+                var part = ""
+                var partBytes = 0
+                for ch in line {
+                    let size = String(ch).utf8.count
+                    if partBytes + size > limit, !part.isEmpty {
+                        chunks.append(part)
+                        part = ""
+                        partBytes = 0
+                    }
+                    part.append(ch)
+                    partBytes += size
+                }
+                if !part.isEmpty { chunks.append(part) }
+                continue
+            }
+            let added = current.isEmpty ? lineBytes : 1 + lineBytes
+            if !current.isEmpty, currentBytes + added > limit {
+                flush()
+            }
+            if current.isEmpty {
+                current = line
+                currentBytes = lineBytes
+            } else {
+                current += "\n" + line
+                currentBytes += 1 + lineBytes
+            }
+        }
+        flush()
+        return chunks
     }
 
     static func refuseCodingSecret(prompt: String, original: String?, conversation: Bool, paths: [String]) throws {

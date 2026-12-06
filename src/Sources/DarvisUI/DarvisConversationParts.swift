@@ -390,6 +390,12 @@ package struct TaskCard: View {
             #if os(macOS)
             if task.status.isTerminal, let outputs = task.outputs, !outputs.isEmpty { TaskOutputStrip(outputs: outputs) }
             #endif
+            if task.kind == .conversation, task.status.isTerminal {
+                let extracted = ConversationStateChip.extract(from: task.conversationSteps)
+                if !extracted.chips.isEmpty {
+                    ConversationStateChipStrip(chips: extracted.chips, overflow: extracted.overflow)
+                }
+            }
             if task.kind == .conversation, task.status == .completed, let source = task.answeredBy, showsAnswerSource && !isPlainAnswer || source.billsAPIKey {
                 HStack(spacing: DarvisSpace.compact.value) {
                     Label(source.label, systemImage: source.isStandIn ? "arrow.triangle.branch" : source.billsAPIKey ? "key.fill" : "text.bubble")

@@ -143,6 +143,10 @@ struct DarvisMacApp: App {
                     return DarvisSelfMaterial(openWork: DarvisSelfMaterial.openWork(records), goals: goals, turns: DarvisSelfMaterial.turns(records))
                 })
             }()
+            let syncDasks: @Sendable (URL, [String]) async -> Void = { board, keys in
+                await DasksTurnsModel.shared.syncExternalAnswers(keys, board: board)
+            }
+            let onDasksBoardWrite: (@Sendable (URL, [String]) async -> Void)? = guest ? nil : syncDasks
             let tools = ConversationTools(memory: memory, memoryProvider: memoryProvider, recall: { query in
                 ConversationTools.recallConversations(query: query, in: await newStore.all())
             }, workRecall: { query in await estate.workRecall(query) },
@@ -150,6 +154,7 @@ struct DarvisMacApp: App {
                settings: VoiceSettings.registry(model: model, guest: guest),
                profile: profile, routines: routineScheduler, triggers: eventTriggers,
                pages: LivePagesSetup.start(directory: directory, guest: guest), waits: agentWaits, goals: goalHeartbeat, darvisSelf: darvisSelf,
+               onDasksBoardWrite: onDasksBoardWrite,
                dasksWatches: dasksReport,
                dispatcher: dispatcher, externalAgents: externalAgents, diagrams: diagrams)
             let makeCodex: (URL) -> CodexConversationServer = { executable in

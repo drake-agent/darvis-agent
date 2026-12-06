@@ -119,6 +119,7 @@ public enum ConversationWork {
         case .dasksStop(let draft): return ("Dasks 작업 \(draft.action.label)", draft.card)
         case .dasksReprioritize(let draft): return ("Dasks 우선순위 변경", "\(draft.card) → \(draft.priority.rawValue)")
         case .dasksHandoff(let draft): return ("Dasks 머신 인계", "\(draft.card) → \(draft.machine)")
+        case .dasksTriageBatch(let draft): return ("Dasks 일괄 처리", "\(draft.items.count)건")
         case .dispatchCoding(let dispatch): return ("\(dispatch.agent.title) 작업 맡기기", (dispatch.folder as NSString).lastPathComponent)
         case .codingStatus(let filter): return ("코딩 에이전트 상태 보기", filter.agent ?? "전체")
         case .codingFollowUp(let draft): return ("코딩 에이전트 추가 지시", draft.target.rawValue)
