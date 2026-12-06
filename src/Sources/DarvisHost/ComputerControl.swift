@@ -442,6 +442,7 @@ public final class ComputerControl: @unchecked Sendable {
             await presenter?.appear()
             let lease = try await takeLease(owner, checkStop: checkStop)
             if let refused = lease.refusal { return refused }
+            defer { screenLease.release(owner.id) }
             try checkStop()
             try checkLease(lease.epoch)
             let opened = try await drive(lease.epoch) { [driver] in try await driver.openApp(name) }
@@ -599,6 +600,7 @@ public final class ComputerControl: @unchecked Sendable {
             }
             let lease = try await takeLease(owner, checkStop: checkStop)
             if let refused = lease.refusal { return refused }
+            defer { screenLease.release(owner.id) }
             try checkStop()
             try checkLease(lease.epoch)
             try await presence.open(hit.path)

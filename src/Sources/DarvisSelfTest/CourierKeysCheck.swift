@@ -108,8 +108,8 @@ extension SelfTest {
 
         let store = MemoryAgentKeyStore()
         let suite = "darvis-selftest-courier-keys-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults.suite(suite)!
+        defer { ScratchDefaults.discard(suite) }
         let connector = AgentConnector(provider: .chatGPT, store: store, transport: MockPingTransport(delay: .zero), defaults: defaults)
         connector.begin()
         await connector.submit(apiKey.reveal())?.value

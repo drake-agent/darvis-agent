@@ -298,6 +298,7 @@ package final class ReplyVoiceRouter: QwenSpeechGenerating {
 
     package static func handles(_ text: String, defaults: UserDefaults = .standard) -> Bool {
         if CloudVoice.speaks(text, defaults: defaults) { return true }
+        if CortexConfig.isEnabled(defaults) { return true }
         return !DarvisProfile.isGuest && SpokenReply.voiceLanguage(for: text) == "ko-KR"
             && defaults.string(forKey: ReplyVoices.key("ko-KR")) == QwenSpeechOutput.voiceID
     }

@@ -109,8 +109,8 @@ extension SelfTest {
         setenv("HOME", home.path, 1)
         defer { if let oldHome { setenv("HOME", oldHome, 1) } else { unsetenv("HOME") } }
         let suiteName = "darvis-memory-provider-\(UUID().uuidString)"
-        let fresh = UserDefaults(suiteName: suiteName)!
-        defer { fresh.removePersistentDomain(forName: suiteName) }
+        let fresh = ScratchDefaults.suite(suiteName)!
+        defer { ScratchDefaults.discard(suiteName) }
         _ = MachineMigration.run(fresh, guest: false, usedBefore: false)
         let machines = MachineRegistry.load(fresh)
         for (name, guest) in [("guest", true), ("fresh", false)] {

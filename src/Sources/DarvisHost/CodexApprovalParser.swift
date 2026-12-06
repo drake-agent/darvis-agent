@@ -1,7 +1,7 @@
 import Foundation
 import DarvisCore
 
-enum CodexApprovalParser {
+package enum CodexApprovalParser {
     enum Outcome {
         case request(CodexApprovalRequest)
         case declined(String)
@@ -15,7 +15,7 @@ enum CodexApprovalParser {
         catch DarvisError.invalidRequest { return .declined("읽을 수 없는 내용 · 자동 거절") }
     }
     private struct DeclineReason: Error { let message: String }
-    static func parse(method: String, params: [String: Any], project: URL,
+    package static func parse(method: String, params: [String: Any], project: URL,
                       fileItem: [String: Any]?) throws -> CodexApprovalRequest {
         let reason = try optionalString(params["reason"])
         let request: CodexApprovalRequest
@@ -60,7 +60,7 @@ enum CodexApprovalParser {
         return request
     }
 
-    static func wireDecision(_ decision: CodexApprovalDecision, method: String, params: [String: Any]) -> String {
+    package static func wireDecision(_ decision: CodexApprovalDecision, method: String, params: [String: Any]) -> String {
         if decision == .acceptAlways { return "accept" }
         if decision == .acceptForSession {
             if method == "item/fileChange/requestApproval" { return "accept" }

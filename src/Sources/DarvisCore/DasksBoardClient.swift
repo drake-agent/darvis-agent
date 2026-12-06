@@ -219,6 +219,175 @@ public actor DasksBoardClient {
         throw .notLoggedIn
     }
 
+    private func signedSend(_ build: (String, String) throws(DasksBoardError) -> URLRequest) async throws(DasksBoardError) -> (Data, HTTPURLResponse) {
+        try allowed()
+        if session == nil {
+            guard let saved = passphrases.read() else { throw .notLoggedIn }
+            try await logIn(saved)
+        }
+        for attempt in 0..<2 {
+            guard let session else { throw .notLoggedIn }
+            let request = try build(session.id, session.csrf)
+            let (data, response) = try await send(request)
+            if response.statusCode == 401 {
+                self.session = nil
+                guard attempt == 0, let saved = passphrases.read() else { throw .notLoggedIn }
+                try await logIn(saved)
+                continue
+            }
+            return (data, response)
+        }
+        throw .notLoggedIn
+    }
+
+    public func captainChat(text: String) async throws(DasksBoardError) {
+        let (data, response) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+            try DasksRequests.captainChat(board, text: text, session: sid, csrf: csrf)
+        }
+        guard response.statusCode == 200 || response.statusCode == 201 else {
+            throw .refused(response.statusCode, Self.errorText(data))
+        }
+    }
+
+    private func taskMeta(card: String) async throws(DasksBoardError) -> (status: String, version: Int?, runID: String?, claimedBy: String?) {
+        try allowed()
+        let request = try DasksRequests.task(board, card: card)
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw .refused(response.statusCode, Self.errorText(data)) }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw .offline("카드 정보를 읽지 못했어요")
+        }
+        let status = (obj["status"] as? String) ?? ""
+        let version = (obj["version"] as? NSNumber)?.intValue
+        let rawRun = (obj["run_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let runID = (rawRun?.isEmpty == false) ? rawRun : nil
+        let rawClaim = (obj["claimed_by"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let claimedBy = (rawClaim?.isEmpty == false && rawClaim != "-") ? rawClaim : nil
+        return (status, version, runID, claimedBy)
+    }
+
+    private static func responseStatus(_ data: Data) -> String? {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["status"] as? String
+    }
+
+    private static func errorRule(_ data: Data) -> String? {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["rule"] as? String
+    }
+
+    public func steer(_ draft: DasksSteerDraft, requestID: String = UUID().uuidString.lowercased()) async throws(DasksBoardError) -> String {
+        switch draft.target {
+        case .captain:
+            try await captainChat(text: draft.text)
+            return "Dasks 선장에게 지시를 보냈어요."
+        case .card(let card):
+            try await message(card: card, requestID: requestID, text: "Alex (Darvis) 지시: \(draft.text)")
+            return "\(card) 카드에 지시 메시지를 등록했어요."
+        }
+    }
+
+    public func stop(_ draft: DasksStopDraft, requestID: String = UUID().uuidString.lowercased()) async throws(DasksBoardError) -> String {
+        let meta = try await taskMeta(card: draft.card)
+        let verb = draft.action == .pause ? "일시정지" : "중단"
+        let stopMessageID = String("stop-\(requestID)".prefix(64))
+        var noticeFailed = false
+        do {
+            try await message(card: draft.card, requestID: stopMessageID, text: "Alex (Darvis) \(verb): \(draft.reason)")
+        } catch {
+            noticeFailed = true
+        }
+        let liveNote = meta.claimedBy != nil ? " (실행 중 워커는 다음 체크에서 펜싱돼 종료돼요)" : ""
+        let noticeNote = noticeFailed ? " (단, 카드 알림 메시지 전송은 실패했어요)" : ""
+        switch draft.action {
+        case .pause:
+            let note = "Alex (Darvis) 일시정지: \(draft.reason)"
+            var fields: [String: Any] = [
+                "status": "blocked-on-user",
+                "needs_user": "Alex 보류: \(draft.reason)",
+                "note": note
+            ]
+            if let version = meta.version { fields["expected_version"] = version }
+            if let runID = meta.runID { fields["job_end"] = runID }
+            let (data, response) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+                try DasksRequests.updateTask(board, card: draft.card, fields: fields, session: sid, csrf: csrf)
+            }
+            guard response.statusCode == 200 else { throw .refused(response.statusCode, Self.errorText(data)) }
+            let actualStatus = Self.responseStatus(data) ?? ""
+            guard actualStatus == "blocked-on-user" else {
+                throw .changed("\(draft.card) 상태가 그사이 바뀌어 보류되지 않았어요 (현재: \(actualStatus.isEmpty ? "알 수 없음" : actualStatus)).")
+            }
+            if meta.claimedBy != nil {
+                let (relData, relResp) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+                    try DasksRequests.release(board, card: draft.card, note: note, force: true, session: sid, csrf: csrf)
+                }
+                guard relResp.statusCode == 200 else {
+                    throw .refused(relResp.statusCode, "\(draft.card) 상태는 보류로 바뀌었지만 담당 해제에 실패했어요: \(Self.errorText(relData))")
+                }
+            }
+            return "\(draft.card) 카드를 보류(blocked-on-user)로 바꿨어요.\(liveNote)\(noticeNote)"
+        case .cancel:
+            var fields: [String: Any] = [
+                "status": "cancelled",
+                "note": "Alex (Darvis) 중단: \(draft.reason)"
+            ]
+            if let version = meta.version { fields["expected_version"] = version }
+            if let runID = meta.runID { fields["job_end"] = runID }
+            let (data, response) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+                try DasksRequests.updateTask(board, card: draft.card, fields: fields, session: sid, csrf: csrf)
+            }
+            guard response.statusCode == 200 else { throw .refused(response.statusCode, Self.errorText(data)) }
+            let actualStatus = Self.responseStatus(data) ?? ""
+            guard actualStatus == "cancelled" else {
+                throw .changed("\(draft.card) 상태가 그사이 바뀌어 취소되지 않았어요 (현재: \(actualStatus.isEmpty ? "알 수 없음" : actualStatus)).")
+            }
+            return "\(draft.card) 카드를 취소(cancelled)로 바꿨어요.\(liveNote)\(noticeNote)"
+        }
+    }
+
+    public func reprioritize(_ draft: DasksPriorityDraft, requestID: String = UUID().uuidString.lowercased()) async throws(DasksBoardError) -> String {
+        var pausedNote = ""
+        if let pauseCard = draft.pauseCard {
+            _ = try await taskMeta(card: draft.card)
+            let stopDraft = try DasksStopDraft(card: pauseCard, action: "pause", reason: "우선순위 교체(\(draft.card) 먼저)")
+            _ = try await stop(stopDraft, requestID: "swap-\(requestID)")
+            pausedNote = "\(pauseCard)를 보류하고 "
+        }
+        func prefixPartial(_ err: DasksBoardError) -> DasksBoardError {
+            guard let pauseCard = draft.pauseCard else { return err }
+            let detail = "\(pauseCard)는 이미 보류됐지만, \(draft.card) 우선순위 변경에 실패했어요: \(err.message)"
+            if case .refused(let code, _) = err { return .refused(code, detail) }
+            return .offline(detail)
+        }
+        var fields: [String: Any] = ["priority": draft.priority.rawValue]
+        if let note = draft.note { fields["note"] = "Alex (Darvis) 우선순위 변경: \(note)" }
+        if draft.push { fields["push"] = true }
+        let data: Data, response: HTTPURLResponse
+        do {
+            (data, response) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+                try DasksRequests.updateTask(board, card: draft.card, fields: fields, session: sid, csrf: csrf)
+            }
+        } catch {
+            throw prefixPartial(error)
+        }
+        if response.statusCode == 200 {
+            let pushed = draft.push ? " (맨 앞으로 밀기 완료)" : ""
+            return "\(pausedNote)\(draft.card) 우선순위를 \(draft.priority.rawValue)로 바꿨어요\(pushed)."
+        }
+        if draft.push && response.statusCode == 409 && Self.errorRule(data) == "push" {
+            fields.removeValue(forKey: "push")
+            let retryData: Data, retryResp: HTTPURLResponse
+            do {
+                (retryData, retryResp) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+                    try DasksRequests.updateTask(board, card: draft.card, fields: fields, session: sid, csrf: csrf)
+                }
+            } catch {
+                throw prefixPartial(error)
+            }
+            guard retryResp.statusCode == 200 else { throw prefixPartial(.refused(retryResp.statusCode, Self.errorText(retryData))) }
+            return "\(pausedNote)\(draft.card) 우선순위를 \(draft.priority.rawValue)로 바꿨어요 (바로 밀기는 현재 보드 상태에서 건너뜀)."
+        }
+        throw prefixPartial(.refused(response.statusCode, Self.errorText(data)))
+    }
+
     static func cardID(_ value: Any?) -> String? {
         let id = (value as? String) ?? (value as? NSNumber).map { "\($0)" }
         guard let id, (1...200).contains(id.count), id.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { return nil }

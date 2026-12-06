@@ -61,6 +61,7 @@ public actor ClaudeSession {
     private var approvalDeadline: Task<Void, Never>?
     private var approvalExpiry: ContinuousClock.Instant?
     private var lapsedApproval: UUID?
+    private var expiryEvent: Task<Void, Never>?
     private var pendingSteers: [String: UUID] = [:]
     private var heldResult: String?
     private var heldRelease: Task<Void, Never>?
@@ -100,8 +101,22 @@ public actor ClaudeSession {
             if conversationOnly {
                 arguments += ["--setting-sources", "", "--system-prompt", "You are Claude, answering through Darvis. Reply concisely in the user's language. Use web search for current facts. File access, shell commands and computer actions are unavailable. Do not claim to have performed them."]
             }
-            let spawned = try ProcessGroup.spawn(executable: executable, arguments: arguments, environment: SealedEnvironment.build(for: .claude),
+            let spawned: ProcessGroup.Spawned
+            if let remote = RemoteAgentConfig.target(for: executable, expected: .claude),
+               let launch = RemoteAgentTransport.launch(target: remote, mode: "coding", arguments: arguments, cwd: project.path) {
+                spawned = try ProcessGroup.spawn(executable: launch.executable, arguments: launch.arguments,
+                                                 environment: launch.environment, directory: project, failure: "Claude Code 실행 실패")
+            } else {
+                var environment = SealedEnvironment.build(for: .claude)
+                if toolList.contains("Bash") {
+                    let ownLogin = environment["CLAUDE_CODE_OAUTH_TOKEN"] == nil ? false
+                        : await ClaudeLoginProbe.shared.ownLogin(executable: executable, environment: environment)
+                    environment = SealedEnvironment.claudeShell(ownLogin: ownLogin)
+                    guard !finished, !cancelling, pid == nil else { return }
+                }
+                spawned = try ProcessGroup.spawn(executable: executable, arguments: arguments, environment: environment,
                                                  directory: project, failure: "Claude Code 실행 실패")
+            }
             pid = spawned.pid
             worker?.spawned(spawned.pid)
             self.input = FileHandle(fileDescriptor: spawned.stdin, closeOnDealloc: true)
@@ -259,7 +274,10 @@ public actor ClaudeSession {
         do { try respond(pending.wireID, input: nil) } catch { await abort("실행 확인 시간이 지났어요.") }
         permission = nil
         armDeadline()
-        await onEvent(.approvalResolved(id))
+        let event = Task { [onEvent] in await onEvent(.approvalResolved(id)) }
+        expiryEvent = event
+        await event.value
+        if expiryEvent == event { expiryEvent = nil }
     }
 
     private func armDeadline() {
@@ -333,6 +351,10 @@ public actor ClaudeSession {
             if let trace { TraceRecorder.shared.record(.init(trace: trace, kind: .wireIn, source: "claude", text: String(decoding: line, as: UTF8.self))) }
             let notice = Self.isUINotice(line)
             if !notice { armDeadline() }
+            if let expiryEvent {
+                await expiryEvent.value
+                if finished || failure != nil || cancelling { return }
+            }
             do { try await receiveLine(line) }
             catch { rejected = true; await abort("Claude Code의 응답 형식이나 작업 번호를 확인하지 못했어요."); return }
             if finished || failure != nil || cancelling { return }

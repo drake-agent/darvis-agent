@@ -4,8 +4,8 @@ import DarvisHost
 
 func mainConvoReviewRows() async throws {
     let suite = "app.darvis.selftest.main-convo-review.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-    defer { defaults.removePersistentDomain(forName: suite) }
+    guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+    defer { ScratchDefaults.discard(suite) }
     let store = MemoryAgentKeyStore()
     try store.save(try reviewUnwrap(APIKey("sk-proj-mock-review-" + String(repeating: "0", count: 16)), "ChatGPT mock key"), for: .chatGPT)
     defaults.set("gpt-4.1-mini", forKey: AgentConnectMode.modelKey(.chatGPT))

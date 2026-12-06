@@ -97,7 +97,7 @@ extension NotchPanelController {
     static func barButtons(_ bar: BubbleBar.Bar) -> [String] {
         guard bar.phase == .asking else { return [] }
         switch bar.content {
-        case .approve: return ["거절", "허용"]
+        case .approve, .agentAsk: return ["거절", "허용"]
         case .open: return ["열기"]
         case .running: return ["■ 멈춤", "열기"]
         case .reply(_, let mode, _, _):
@@ -229,14 +229,21 @@ extension NotchPanelController {
         return runs.reduce(0, +) + 4 + liveSpacing
     }
 
+    static let liveWingTextLimit: CGFloat = 150
+
     static func liveContentWidth(_ line: AgentLiveLine.Line) -> CGFloat {
         liveGlyphSize + liveSpacing + stripMeasure(line.text) + liveCountsWidth(line) + liveTimerGap + liveTimerWidth
     }
 
+    static func liveWingTextWidth(_ line: AgentLiveLine.Line) -> CGFloat {
+        min(textWidth(line.text), liveWingTextLimit)
+    }
+
     static func liveWidth(_ line: AgentLiveLine.Line, hardwareWidth: CGFloat) -> CGFloat {
         if hardwareWidth > 0 {
-            let left = cameraFaceCenter + 12 + wingFaceGap + liveGlyphSize + liveSpacing + textWidth(line.verb) + wingGap
-            return wingedWidth(hardwareWidth: hardwareWidth, left: left, right: wingGap + liveTimerWidth + stripTrailing)
+            let left = cameraFaceCenter + 12 + wingFaceGap + liveGlyphSize + liveSpacing + liveWingTextWidth(line) + wingGap
+            let right = wingGap + liveCountsWidth(line) + liveTimerWidth + stripTrailing
+            return wingedWidth(hardwareWidth: hardwareWidth, left: left, right: right)
         }
         return max(164, stripTextLeading(width: 0, hardwareWidth: 0) + liveContentWidth(line) + stripTrailing)
     }
@@ -530,11 +537,58 @@ extension NotchPanelController {
     func bubbleClicked(_ id: UUID, side: CGFloat) {
         guard BubbleBar.enabled, isVisible, isMinimal, let model, let task = model.tasks.first(where: { $0.id == id }),
               let found = BubbleBar.bar(for: task, side: side > 0 ? 1 : -1) else { openTask(id); return }
+        var next = found
+        if next.content == .running, model.isStopping(task) { next.phase = .stopping }
+        presentBar(next, idleTimeout: nil)
+    }
+
+    func bubbleAskClicked(_ ask: AgentInbox.Ask) {
+        guard BubbleBar.enabled, isVisible, isMinimal, let found = BubbleBar.bar(for: ask) else {
+            expand()
+            return
+        }
+        presentBar(found, idleTimeout: nil)
+    }
+
+    func offerDecisionAutoPeek(now: Date = Date()) {
+        guard BubbleBar.enabled, BubbleBar.autoPeekEnabled,
+              isVisible, isMinimal, !isTuckedAway, !coveredByCall,
+              bar == nil, strip == nil, !showsSpeakRow,
+              let model, !model.isSpeaking, !model.isListening, !model.callLive else { return }
+
+        if let ask = AgentInboxModel.shared.asks.first(where: { $0.expiresAt > now }),
+           let found = BubbleBar.bar(for: ask, now: now) {
+            let key = "ask:\(ask.id):\(ask.digest)"
+            if autoPeekedKeys.insert(key).inserted {
+                presentBar(found, idleTimeout: BubbleBar.autoPeekTimeout)
+            }
+            return
+        }
+
+        if let task = model.tasks.last(where: { DecisionTray.taskNeedsHuman($0, now: now) }),
+           let found = BubbleBar.bar(for: task, side: -1) {
+            switch found.content {
+            case .approve(_, let approvalID, let digest):
+                let key = "task-approval:\(task.id.uuidString):\(approvalID.uuidString):\(digest ?? "")"
+                if autoPeekedKeys.insert(key).inserted {
+                    presentBar(found, idleTimeout: BubbleBar.autoPeekTimeout)
+                }
+            case .reply(_, _, let inputID, let questionID):
+                let key = "task-reply:\(task.id.uuidString):\(inputID.uuidString):\(questionID)"
+                if autoPeekedKeys.insert(key).inserted {
+                    presentBar(found, idleTimeout: BubbleBar.autoPeekTimeout)
+                }
+            case .open, .running, .agentAsk:
+                break
+            }
+        }
+    }
+
+    private func presentBar(_ next: BubbleBar.Bar, idleTimeout: Duration?) {
         endStrip()
         hoverExit?.cancel(); isPeeking = false
         clearBar()
-        var next = found
-        if next.content == .running, model.isStopping(task) { next.phase = .stopping }
+        barCustomIdleTimeout = idleTimeout
         bar = next
         position()
         panel?.refusesKey = true
@@ -582,6 +636,7 @@ extension NotchPanelController {
         barLeave?.cancel(); barLeave = nil
         barDone?.cancel(); barDone = nil
         barFloor = nil
+        barCustomIdleTimeout = nil
         if replyTyping { replyTyping = false }
         if !replyText.isEmpty { replyText = "" }
         if let barKeyMonitor { NSEvent.removeMonitor(barKeyMonitor); self.barKeyMonitor = nil }
@@ -604,7 +659,7 @@ extension NotchPanelController {
     func touchBar() {
         barTouchedAt = Date()
         barIdle?.cancel()
-        let timeout = replyTyping ? BubbleBar.typingIdleTimeout : BubbleBar.idleTimeout
+        let timeout = replyTyping ? BubbleBar.typingIdleTimeout : (barCustomIdleTimeout ?? BubbleBar.idleTimeout)
         barIdle = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
@@ -630,7 +685,7 @@ extension NotchPanelController {
     func syncBar() {
         guard let bar, let model else { return }
         let task = model.tasks.first(where: { $0.id == bar.taskID })
-        guard let next = BubbleBar.synced(bar, task: task, stopping: task.map(model.isStopping) ?? false) else { closeBar(); return }
+        guard let next = BubbleBar.synced(bar, task: task, asks: AgentInboxModel.shared.asks, stopping: task.map(model.isStopping) ?? false) else { closeBar(); return }
         if next != bar { self.bar = next; position(); touchBar() }
     }
 
@@ -643,6 +698,7 @@ extension NotchPanelController {
     func barPrimary() {
         guard let bar, bar.phase == .asking else { return }
         if case .approve = bar.content { return }
+        if case .agentAsk = bar.content { return }
         if case .reply = bar.content {
             if replyTyping { barSendReply() }
             return
@@ -653,14 +709,31 @@ extension NotchPanelController {
     func barOpen() {
         guard let bar else { return }
         let id = bar.taskID
+        let isAsk: Bool
+        if case .agentAsk = bar.content { isAsk = true } else { isAsk = false }
         panel?.keepsKeyAfterClick()
         clearBar()
-        openTask(id)
+        if isAsk { expand() } else { openTask(id) }
     }
 
     func barDecide(_ decision: CodexApprovalDecision) {
-        guard decision == .accept || decision == .decline, var bar, bar.phase == .asking,
-              case .approve(_, let shownID, let shownDigest) = bar.content,
+        guard decision == .accept || decision == .decline, var bar, bar.phase == .asking else { return }
+        if case .agentAsk(let ask) = bar.content {
+            let allow = decision == .accept
+            bar.phase = .done(allow ? "✓ 허용됨" : "거절됨")
+            self.bar = bar; position()
+            barIdle?.cancel(); barLeave?.cancel(); barLeave = nil
+            Task { @MainActor in
+                await AgentInboxModel.shared.answer(ask, allow ? .allow : .deny)
+            }
+            barDone = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: BubbleBar.doneDuration)
+                guard !Task.isCancelled else { return }
+                self?.closeBar()
+            }
+            return
+        }
+        guard case .approve(_, let shownID, let shownDigest) = bar.content,
               let model, let task = model.tasks.first(where: { $0.id == bar.taskID }) else { return }
         guard task.status == .awaitingApproval, let pending = task.pendingApproval, pending.id == shownID, pending.proposalDigest == shownDigest,
               BubbleBar.isSafe(pending, project: task.projectPath) else {

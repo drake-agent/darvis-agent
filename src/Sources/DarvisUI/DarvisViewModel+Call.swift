@@ -7,20 +7,52 @@ extension DarvisViewModel {
     @discardableResult
     package func bargeIn() -> UUID? {
         guard isSpeaking else { return nil }
+        let id = UUID()
+        if let output = speechOutput, output.supportsDuck {
+            if let earlier = duckedBargeIn { duckedBargeIns.remove(earlier) }
+            duckedBargeIn = id
+            duckedBargeIns.insert(id)
+            output.setDucked(true)
+            armBargeInHold(id)
+            return id
+        }
+        return cut(id) ? id : nil
+    }
+
+    package func cutBargeIn(_ id: UUID) {
+        guard duckedBargeIns.remove(id) != nil else { return }
+        if duckedBargeIn == id { duckedBargeIn = nil }
+        speechOutput?.setDucked(false)
+        _ = cut(id)
+    }
+
+    private func cut(_ id: UUID) -> Bool {
         let answers = Set(queuedLines.map(\.answer)).union([spokenNow?.answer, playingAnswer].compactMap { $0 })
         let cut = Set(tasks.filter { answers.contains($0.id) }.map(\.id))
         stopPlayback()
-        guard !cut.isEmpty else { return nil }
-        let id = UUID()
+        guard !cut.isEmpty else { return false }
         heldAnswers[id] = cut
+        armBargeInHold(id)
+        return true
+    }
+
+    private func armBargeInHold(_ id: UUID) {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.bargeInHold)
             self?.settleBargeIn(id, words: false)
         }
-        return id
     }
 
     package func settleBargeIn(_ id: UUID, words: Bool) {
+        if duckedBargeIns.contains(id) {
+            switch BargeInDuck.decide(voiced: 0, ended: true, words: words) {
+            case .cut: cutBargeIn(id)
+            case .resume, .duck:
+                duckedBargeIns.remove(id)
+                if duckedBargeIn == id { duckedBargeIn = nil; speechOutput?.setDucked(false) }
+                return
+            }
+        }
         guard let cut = heldAnswers.removeValue(forKey: id) else { return }
         if words {
             for task in tasks where cut.contains(task.id) {
@@ -227,6 +259,17 @@ extension DarvisViewModel {
         releaseNextJob()
         return true
     }
+
+    @discardableResult
+    package func amendHeldCallIntake(_ text: String) -> Bool {
+        guard let id = heldCallIntakeID, callJobs.amendHeld(id, text: text) else {
+            if let error = callJobs.persistenceError { showCallNotice(error) }
+            return false
+        }
+        return true
+    }
+
+    package var heldCallIntake: String? { heldCallIntakeID }
 
     package func dropHeldCallIntake() {
         guard let id = heldCallIntakeID else { return }
@@ -511,7 +554,14 @@ extension DarvisViewModel {
     private func submitFreshCall(_ handoff: SwarmHandoff) async -> Bool {
         let id = handoff.jobID
         guard callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
-        guard isConnected, let client, !isDemo, let job = callJobs.job(id), job.state == .running else { return false }
+        guard !isDemo, callJobs.job(id)?.state == .running else { return false }
+        guard client != nil else { return false }
+        if !isConnected {
+            guard await waitForCallConnection(id, opening: handoff.openingID) else {
+                return !callJobs.isCurrentOpening(id, handoff.openingID) || callJobs.job(id)?.state != .running
+            }
+        }
+        guard isConnected, let client, let job = callJobs.job(id), job.state == .running else { return false }
         let requestID = UUID()
         guard callJobs.prepareRequest(id: id, openingID: handoff.openingID, requestID: requestID) else { return false }
         CanvasDiagramBoard.shared.noteSent(requestID)
@@ -523,46 +573,25 @@ extension DarvisViewModel {
         defer { timing.finish(.abandoned) }
         let request = Self.conversationRequest(for: job, text: steered.isEmpty ? job.text : steered, requestID: requestID,
                                                namespace: callJobs.namespace)
-        do {
-            let record: TaskRecord
-            if case .followUpResearch(let parent) = handoff.plan {
-                record = try await client.followUp(parent, text: prompt, requestID: requestID, spoken: true)
-            } else {
-                record = try await client.submit(request)
-            }
-            timing.finish(.succeeded)
-            guard callJobs.isCurrentOpening(id, handoff.openingID) else {
-                _ = try? await client.cancel(record.id)
-                return true
-            }
-            guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
-            if callJobs.job(id)?.state == .cancelled {
-                _ = try? await client.cancel(record.id)
-                refresh()
-                return true
-            }
-            callJobs.bind(id: id, taskID: record.id, requestID: record.requestID, openingID: handoff.openingID)
-            upsertTask(record)
-            refresh()
-            return true
-        } catch is CancellationError {
-            timing.finish(.cancelled)
-            voiceTiming.end(requestID, .cancelled)
-            guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
-            if callJobs.job(id)?.state.isTerminal != true {
-                callJobs.markCancelled(id)
-                persistCallJob(id, phase: "cancelled")
-            }
-            releaseNextJob()
-            return true
-        } catch {
-            timing.finish(.failed)
-            voiceTiming.end(requestID, .failed)
-            if generation == connectionGeneration,
-               let record = try? await client.listTasks().first(where: { $0.requestID == requestID }) {
-                guard generation == connectionGeneration else { return true }
-                guard callJobs.isCurrentOpening(id, handoff.openingID), callJobs.job(id)?.state != .cancelled else {
-                    if !record.status.isTerminal { _ = try? await client.cancel(record.id) }
+        var attempt = 0
+        var lastError: Error?
+        while true {
+            attempt += 1
+            do {
+                let record: TaskRecord
+                if case .followUpResearch(let parent) = handoff.plan {
+                    record = try await client.followUp(parent, text: prompt, requestID: requestID, spoken: true)
+                } else {
+                    record = try await client.submit(request)
+                }
+                timing.finish(.succeeded)
+                guard callJobs.isCurrentOpening(id, handoff.openingID) else {
+                    _ = try? await client.cancel(record.id)
+                    return true
+                }
+                guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
+                if callJobs.job(id)?.state == .cancelled {
+                    _ = try? await client.cancel(record.id)
                     refresh()
                     return true
                 }
@@ -570,19 +599,83 @@ extension DarvisViewModel {
                 upsertTask(record)
                 refresh()
                 return true
-            }
-            guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
-            if callJobs.job(id)?.state == .cancelled {
+            } catch is CancellationError {
+                timing.finish(.cancelled)
+                voiceTiming.end(requestID, .cancelled)
+                guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
+                if callJobs.job(id)?.state.isTerminal != true {
+                    callJobs.markCancelled(id)
+                    persistCallJob(id, phase: "cancelled")
+                }
                 releaseNextJob()
                 return true
+            } catch {
+                lastError = error
+                if generation == connectionGeneration,
+                   let record = try? await client.listTasks().first(where: { $0.requestID == requestID }) {
+                    timing.finish(.failed)
+                    voiceTiming.end(requestID, .failed)
+                    guard generation == connectionGeneration else { return true }
+                    guard callJobs.isCurrentOpening(id, handoff.openingID), callJobs.job(id)?.state != .cancelled else {
+                        if !record.status.isTerminal { _ = try? await client.cancel(record.id) }
+                        refresh()
+                        return true
+                    }
+                    callJobs.bind(id: id, taskID: record.id, requestID: record.requestID, openingID: handoff.openingID)
+                    upsertTask(record)
+                    refresh()
+                    return true
+                }
+                guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID) else { return true }
+                if callJobs.job(id)?.state == .cancelled {
+                    timing.finish(.failed)
+                    voiceTiming.end(requestID, .failed)
+                    releaseNextJob()
+                    return true
+                }
             }
-            callJobs.fail(id, error.localizedDescription)
+            switch CallSubmitRetry.next(afterAttempt: attempt, connected: isConnected) {
+            case .retry(let delay):
+                callSubmitLog?("retry", "\(id) \(attempt)")
+                try? await Task.sleep(for: .milliseconds(Int(delay * 1000 * callSubmitDelayScale)))
+                guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID),
+                      callJobs.job(id)?.state == .running else { voiceTiming.end(requestID, .cancelled); return true }
+                continue
+            case .park:
+                callSubmitLog?("park", id)
+                if await waitForCallConnection(id, opening: handoff.openingID), generation == connectionGeneration {
+                    attempt = CallSubmitRetry.delays.count
+                    continue
+                }
+                guard generation == connectionGeneration, callJobs.isCurrentOpening(id, handoff.openingID),
+                      callJobs.job(id)?.state == .running else { voiceTiming.end(requestID, .cancelled); return true }
+            case .fail:
+                break
+            }
+            timing.finish(.failed)
+            voiceTiming.end(requestID, .failed)
+            callJobs.fail(id, lastError?.localizedDescription ?? Self.offlineNotice)
             persistCallJob(id, phase: "failed")
             deliverCallResult(id)
             releaseNextJob()
             return true
         }
     }
+
+    private func waitForCallConnection(_ id: String, opening: UUID) async -> Bool {
+        if isConnected, client != nil { return true }
+        showCallNotice(Self.offlineNotice)
+        let deadline = Deadline(seconds: callParkLimit)
+        while !deadline.expired {
+            try? await Task.sleep(for: .milliseconds(Int(500 * callSubmitDelayScale)))
+            if Task.isCancelled { return false }
+            guard callJobs.isCurrentOpening(id, opening), callJobs.job(id)?.state == .running else { return false }
+            if isConnected, client != nil { return true }
+        }
+        return false
+    }
+
+    package static let offlineNotice = "끊김 · 연결되면 보냄"
 
     package static func botPrompt(for job: CallJob, text: String) -> String {
         guard let assignment = job.botAssignment, assignment.hasUserContext, FastIntent.match(text) == nil else { return text }
@@ -689,11 +782,12 @@ extension DarvisViewModel {
             return
         }
         let kind = CallJobDelivery.kind(for: job.state) ?? .progress
+        let voiceOn = voiceRepliesEnabled || phoneCallOpen
         let channel = CallSpeakRouter.route(
             kind: kind,
             live: callLive,
             listening: isListening,
-            voiceOn: voiceRepliesEnabled
+            voiceOn: voiceOn
         )
         let source = job.result ?? job.summary ?? job.text
         let report = CallJobReport.make(id: job.id, text: source, artifact: job.detailArtifact)
@@ -714,7 +808,7 @@ extension DarvisViewModel {
             pinCallChat(job, text: source)
             let line = report.notchLines.joined(separator: " · ")
             if !line.isEmpty { showCallNotice(line) }
-            if CallSpeakRouter.speaksAfterRelease(kind: kind, live: callLive, listening: isListening, voiceOn: voiceRepliesEnabled) {
+            if CallSpeakRouter.speaksAfterRelease(kind: kind, live: callLive, listening: isListening, voiceOn: voiceOn) {
                 speakNotice(Self.callSpokenOpening(job: job, source: source, kind: kind), answer: job.taskID, call: true)
             }
         }

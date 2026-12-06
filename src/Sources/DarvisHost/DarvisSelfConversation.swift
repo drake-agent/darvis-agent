@@ -186,6 +186,17 @@ public actor DarvisSelfCore: DarvisSelfControlling {
         return formatter.string(from: date)
     }
 
+    public func contextResetAt() async -> Date? { await store.current().contextResetAt }
+
+    public func noteExternalTurn(turnID: UUID, engine: ModelPreferences.Conversation? = .local) async {
+        guard let key = await store.current().generation?.key else { return }
+        if let engine {
+            ledger.answeredWithoutSession(chain: key, engine: engine, turnID: turnID)
+        } else {
+            ledger.answeredOutsideSessions(chain: key, turnID: turnID)
+        }
+    }
+
     public func statusText() async -> String {
         let state = await store.current()
         let snapshot = usage(), at = now()

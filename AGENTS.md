@@ -103,6 +103,7 @@ Shoot a screen headless: `build/Darvis.app/Contents/MacOS/darvis --render-<name>
 |---|---|---|
 | Notch, folded / open panel | `DarvisMac/NotchPanelController.swift`, `DarvisUI/DarvisNotchWorkspace.swift`, `DarvisUI/DarvisPanelHeader.swift` | `--render-panel`, `--render-panel-motion` |
 | Conversation (empty, turns, composer) | `DarvisUI/DarvisConversationView.swift`, `DarvisUI/DarvisConversationParts.swift` | `--render`, `--render-main-convo` |
+| Torn-off conversation window (header dragged down, 떼어내기) | `DarvisUI/DetachedConversation.swift`, `DarvisMac/DetachedConversationController.swift`, `DarvisMac/NotchPanelController+Detach.swift` | `--render-detached` |
 | Approval card | `DarvisUI/CodexApprovalForm.swift` | `--render-approval` |
 | Run outputs (strip under the answer, result card thumbnails) | `DarvisUI/TaskOutputStrip.swift`, `DarvisUI/ResultCard.swift`, `DarvisMac/ResultCardController.swift` | `--render-result-strip` |
 | Codex question | `DarvisUI/CodexQuestionForm.swift` | `--render-question` |
@@ -121,4 +122,4 @@ Screen words vs code names: 노치 옆 방울 = `satellites` / `NotchSatellites.
 
 ## No spec, design or status docs
 
-The code is the source of truth. Do not add ADRs, specs, design notes, plans, impact maps, feature docs or status/deploy logs to this repo; they drift and mislead agents. Put the why in the PR text or a short code comment, and live state in your issue tracker. `design/COPY.md` and `DARVIS-SOUL.md` stay.
+The code is the source of truth. Do not add ADRs, specs, design notes, plans, impact maps, feature docs or status/deploy logs to this repo; they drift and mislead agents. Put the why in the PR text or a short code comment, and live state in your issue tracker. `design/COPY.md`, `design/DESIGN.md` and `DARVIS-SOUL.md` stay.

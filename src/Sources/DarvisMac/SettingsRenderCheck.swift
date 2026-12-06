@@ -8,8 +8,8 @@ import DarvisUI
     do {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let suite = "app.darvis.settings-render.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults.suite(suite)!
+        defer { ScratchDefaults.discard(suite) }
         let originalPreferences = UserDefaults.standard.dictionaryRepresentation().filter { $0.key.hasPrefix("darvis.") }
         defaults.set(ModelPreferences.Speech.mac.rawValue, forKey: ModelPreferences.speechKey)
         SpeechLanguages.save(["ko", "en"], to: defaults)
@@ -69,8 +69,8 @@ import DarvisUI
             .codex: .init(state: .missing, detail: "Codex CLI를 찾지 못했어요."),  // copy:fixture
             .claude: .init(state: .missing, detail: "Claude Code CLI를 찾지 못했어요.")]  // copy:fixture
         let machineSuite = "app.darvis.settings-render.machines.\(UUID().uuidString)"
-        let machineDefaults = UserDefaults(suiteName: machineSuite)!
-        defer { machineDefaults.removePersistentDomain(forName: machineSuite) }
+        let machineDefaults = ScratchDefaults.suite(machineSuite)!
+        defer { ScratchDefaults.discard(machineSuite) }
         let shownMachines = [Machine(name: "Mac mini", sshHost: "me@mac-mini", roles: [.localModel]),  // copy:fixture
                              Machine(name: "MacBook", sshHost: "macbook.local", roles: []),  // copy:fixture
                              Machine(name: "사무실 Mac", sshHost: "office", roles: []),  // copy:fixture

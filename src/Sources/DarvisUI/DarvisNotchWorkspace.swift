@@ -6,7 +6,13 @@ public struct DarvisNotchWorkspace: View {
     let expanded: Bool
     let presentsPrompts: Bool
     let onContentHeightChange: ((CGFloat) -> Void)?
+    let onTrayHeightChange: ((CGFloat) -> Void)?
     @Bindable private var inbox: AgentInboxModel
+    private let dasks: DasksTurnsModel?
+    private let goals: [Goal]
+    private let offers: PlateOfferDesk?
+    private let onOpenDasks: ((String) -> Void)?
+    private let onOpenGoal: ((UUID) -> Void)?
     @Binding private var selectedTaskID: UUID?
     @AppStorage(WorkerChips.setting) private var showsWorkerChips: Bool
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -14,13 +20,21 @@ public struct DarvisNotchWorkspace: View {
     private var reduceMotion: Bool { systemReduceMotion || forcedReduceMotion }
 
     public init(model: DarvisViewModel, expanded: Bool, presentsPrompts: Bool, selectedTaskID: Binding<UUID?>,
-                onContentHeightChange: ((CGFloat) -> Void)? = nil, inbox: AgentInboxModel = .shared) {
+                onContentHeightChange: ((CGFloat) -> Void)? = nil, onTrayHeightChange: ((CGFloat) -> Void)? = nil,
+                inbox: AgentInboxModel = .shared, dasks: DasksTurnsModel? = nil, goals: [Goal] = [],
+                offers: PlateOfferDesk? = nil, onOpenDasks: ((String) -> Void)? = nil, onOpenGoal: ((UUID) -> Void)? = nil) {
         self.model = model
         self.inbox = inbox
+        self.dasks = dasks
+        self.goals = goals
+        self.offers = offers
+        self.onOpenDasks = onOpenDasks
+        self.onOpenGoal = onOpenGoal
         self.expanded = expanded
         self.presentsPrompts = presentsPrompts
         self._selectedTaskID = selectedTaskID
         self.onContentHeightChange = onContentHeightChange
+        self.onTrayHeightChange = onTrayHeightChange
     }
 
     private var currentID: UUID? { Self.currentTaskID(model: model, selected: selectedTaskID) }
@@ -33,7 +47,10 @@ public struct DarvisNotchWorkspace: View {
 
     private var attentionTaskID: UUID? { Self.attentionTaskID(model) }
     private static func attentionTaskID(_ model: DarvisViewModel) -> UUID? {
-        model.lastTask(where: { $0.showsApproval || $0.showsInput })?.id
+        if let id = model.lastTask(where: { $0.showsApproval || $0.showsInput })?.id { return id }
+        return model.tasks.last(where: {
+            !$0.status.isTerminal && !($0.mission?.needsPerson?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        })?.id
     }
 
     @State private var contentHeight: CGFloat?
@@ -52,8 +69,23 @@ public struct DarvisNotchWorkspace: View {
 
     private var chips: [WorkerChips.Chip] { showsWorkerChips ? WorkerChips.chips(in: model.tasks) : [] }
     private var showsChips: Bool { !chips.isEmpty }
-    private var showsInbox: Bool { inbox.summary.line != nil }
-    private var showsAsk: Bool { !inbox.asks.isEmpty }
+    private var traySnapshot: DecisionTray.Snapshot {
+        let activeOffer = offers.flatMap { $0.alreadyStarted ? nil : $0.current }
+        return DecisionTray.snapshot(.init(
+            tasks: model.tasks,
+            asks: inbox.asks,
+            sessions: inbox.summary.waiting,
+            dasks: dasks?.enabled == true ? (dasks?.turns ?? []) : [],
+            goals: goals,
+            offer: activeOffer,
+            now: usageTick
+        ))
+    }
+    private var showsTray: Bool {
+        let snap = traySnapshot
+        return snap.hasWaiting || (snap.offer != nil && snap.offer?.needsAlex == false && offers != nil)
+    }
+    @State private var trayHeight: CGFloat = 0
 
     @State private var usageTick = Date()
     @State private var prLineHeight: CGFloat = 0
@@ -61,24 +93,30 @@ public struct DarvisNotchWorkspace: View {
     @State private var quietRowHeight: CGFloat = 0
 
     package static func chipsBand(model: DarvisViewModel, chipsOn: Bool, inboxShown: Bool = false, askHeight: CGFloat = 0,
-                                  now: Date = Date()) -> Range<CGFloat>? {
+                                  trayHeight: CGFloat = 0, now: Date = Date()) -> Range<CGFloat>? {
         guard chipsOn, !WorkerChips.chips(in: model.tasks, now: now).isEmpty else { return nil }
         let row = notchRow(speaking: model.isSpeaking, isDemo: model.isDemo)
-        let top = (row.showsControls ? row.height : 0) + (inboxShown ? NotchAgentInboxRow.height : 0)
-            + askHeight
+        let top = (row.showsControls ? row.height : 0) + (trayHeight > 0 ? trayHeight : (inboxShown ? NotchAgentInboxRow.height : 0) + askHeight)
         return top..<(top + NotchWorkerChipsRow.height)
     }
 
+    private var topTrayAndReceiptHeight: CGFloat {
+        (showsTray ? trayHeight : 0) + (inbox.receipt == nil ? 0 : AgentDecisionReceiptRow.height)
+    }
+
     private func reportHeight() {
+        let topBand = topTrayAndReceiptHeight
+        onTrayHeightChange?(topBand)
         guard let contentHeight else { return }
         onContentHeightChange?(contentHeight + (showsControls ? row.height : 0) + (showsChips ? NotchWorkerChipsRow.height : 0)
-                               + (showsInbox ? NotchAgentInboxRow.height : 0)
                                + (model.prLineOffer != nil ? prLineHeight : 0)
-                               + inbox.askRowHeight
+                               + topBand
                                + (quietToday.isEmpty ? 0 : quietRowHeight))
     }
 
     public var body: some View {
+        let tray = traySnapshot
+        let trayVisible = tray.hasWaiting || (tray.offer != nil && tray.offer?.needsAlex == false && offers != nil)
         VStack(spacing: 0) {
             if showsControls {
                 HStack {
@@ -95,16 +133,23 @@ public struct DarvisNotchWorkspace: View {
                 }
                 .padding(.horizontal, DarvisTheme.notchInset)
             }
-            if showsAsk {
-                AgentAskRow(inbox: inbox)
-                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { inbox.measuredAskHeight = $0 }
-                    .transition(.opacity)
-            } else if let receipt = inbox.receipt {
-                AgentDecisionReceiptRow(receipt: receipt).transition(.opacity)
+            if trayVisible {
+                NotchDecisionTray(
+                    snapshot: tray,
+                    model: model,
+                    inbox: inbox,
+                    offers: offers,
+                    selectedTaskID: currentID,
+                    onSelectTask: { selectedTaskID = $0 },
+                    onOpenDasks: onOpenDasks,
+                    onOpenGoal: onOpenGoal,
+                    onOpenSession: { session in inbox.open?(session) }
+                )
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { trayHeight = $0; reportHeight() }
+                .transition(.opacity)
             }
-            if showsInbox {
-                NotchAgentInboxRow(summary: inbox.summary) { inbox.openFirst() }
-                    .transition(.opacity)
+            if let receipt = inbox.receipt {
+                AgentDecisionReceiptRow(receipt: receipt).transition(.opacity)
             }
             if showsChips {
                 NotchWorkerChipsRow(chips: chips, selectedID: currentID, reduceMotion: reduceMotion) { selectedTaskID = $0 }
@@ -116,6 +161,7 @@ public struct DarvisNotchWorkspace: View {
                     .transition(.opacity)
             }
                 DarvisConversationView(model: model, showsHeader: false, presentsPrompts: presentsPrompts,
+                                       showsStarterChips: !trayVisible,
                                        focusedTaskID: currentID,
                                        freshSince: currentID == nil ? model.freshConversationSince : nil,
                                        onContentHeightChange: { contentHeight = $0; reportHeight() })
@@ -129,16 +175,28 @@ public struct DarvisNotchWorkspace: View {
         }
         .onChange(of: showsControls) { _, _ in reportHeight() }
         .onChange(of: showsChips) { _, _ in reportHeight() }
-        .task {
+        .task(id: tray.nextExpiry) {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
+                let now = Date()
+                let wait: TimeInterval
+                if let expiry = tray.nextExpiry {
+                    wait = min(60, max(0.2, expiry.timeIntervalSince(now) + 0.05))
+                } else {
+                    wait = 60
+                }
+                try? await Task.sleep(for: .seconds(wait))
                 usageTick = Date()
             }
         }
-        .onChange(of: showsInbox) { _, _ in reportHeight() }
+        .onChange(of: showsTray) { _, active in
+            if !active { trayHeight = 0 }
+            reportHeight()
+        }
         .onChange(of: model.prLineOffer == nil) { _, _ in reportHeight() }
-        .onChange(of: inbox.askRowHeight) { _, _ in reportHeight() }
+        .onChange(of: inbox.receipt == nil) { _, _ in reportHeight() }
         .onChange(of: quietToday.isEmpty) { _, _ in reportHeight() }
+        .onChange(of: model.taskFlags) { _, _ in usageTick = Date() }
+        .onChange(of: inbox.asks.count) { _, _ in usageTick = Date() }
         .onChange(of: selectedTaskID, initial: true) { _, id in model.panelSelectedTaskID = id }
         .onChange(of: model.followUpTaskID) { _, id in
             if let id { selectedTaskID = id }

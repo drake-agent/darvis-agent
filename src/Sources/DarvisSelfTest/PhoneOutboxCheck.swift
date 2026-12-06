@@ -24,8 +24,8 @@ extension SelfTest {
     @MainActor static func phoneOutboxCheck() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("darvis-outbox-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
-        let suite = "darvis.selftest.outbox.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let suite = ScratchDefaults.path("darvis.selftest.outbox.\(UUID().uuidString)")
+        defer { ScratchDefaults.discard(suite) }
         let store = try TaskStore(directory: root)
         let heard = OutboxHeard()
         let host = HostClient(store: store, codexExecutable: nil, allowedProjects: [],
@@ -101,6 +101,13 @@ extension SelfTest {
                     "an edit over the limit is refused and the line stays held")
         try require(saved.setHeld(first, false) && saved.markAttempted(first) && !saved.setHeld(first, true),
                     "a line sent once can no longer be edited")
+        let modeSuite = "darvis.selftest.outbox.mode.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: modeSuite) }
+        let modeBox = PhoneOutbox(endpoint: endpoint, suiteName: modeSuite)
+        let workItem = PhoneOutboxItem(text: "테스트 추가해 줘", followUpTaskID: nil, composerMode: .work)
+        try require(modeBox.append(workItem) && modeBox.items.first?.composerMode == .work, "outbox keeps composerMode on disk")
+        try require(modeBox.saveEdit(workItem.id, text: "테스트 두 개 추가해 줘") && modeBox.items.first?.composerMode == .work,
+                    "editing an outbox line preserves composerMode")
         print("PHONE_OUTBOX_OK")
     }
 }

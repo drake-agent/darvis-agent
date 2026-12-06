@@ -36,11 +36,11 @@ extension RemoteClient: TaskActivityTarget {}
         current = saved; self.target = target
     }
 
-    public func seen(_ records: [TaskRecord], mac: UUID, target: any TaskActivityTarget) async {
+    public func seen(_ records: [TaskRecord], mac: UUID, target: any TaskActivityTarget, waitingCount: Int? = nil) async {
         if let running = current {
             guard running.mac == mac else { return }
             if let record = records.first(where: { $0.id == running.taskID }), !record.status.isTerminal {
-                let state = TaskActivity.state(record, keeping: running.state)
+                let state = TaskActivity.state(record, keeping: running.state, waitingCount: waitingCount)
                 if state != running.state {
                     update(running.activity, state)
                     current?.state = state
@@ -53,7 +53,7 @@ extension RemoteClient: TaskActivityTarget {}
             current = nil; token = nil; self.target = nil
         }
         guard isEnabled(), let record = TaskActivity.newest(records) else { return }
-        let state = TaskActivity.state(record)
+        let state = TaskActivity.state(record, waitingCount: waitingCount)
         guard let activity = start(state) else { return }
         current = Current(activity: activity, taskID: record.id, mac: mac, state: state)
         self.target = target

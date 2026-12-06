@@ -43,6 +43,8 @@ public actor CodexSession {
     private let interruptGrace: Int
     private let log: ProcessLog
     private var pid: pid_t?
+    private var remoteTarget: RemoteAgentConfig.Target?
+    private var remoteCwd: String?
     private var worker: WorkerTag?
     private var input: FileHandle?
     private var buffer = Data()
@@ -67,6 +69,10 @@ public actor CodexSession {
     private var cancellationRequested = false
     private var interruptSent = false
     private var deadline: Task<Void, Never>?
+    private var receivedLines: UInt64 = 0
+    private var dispatches: UInt64 = 0
+    private var deadlineToken = 0
+    private let clock: SessionClock
     private var reader: Task<Void, Never>?
     private var errorReader: Task<Void, Never>?
     private struct PendingApproval {
@@ -89,10 +95,18 @@ public actor CodexSession {
     private var resumesAfterDecline = false
     private var resumedAfterDecline = false
 
+    private var approvalWindow: TimeInterval = 600
+    public func setApprovalWindow(_ window: Duration) {
+        let (seconds, attoseconds) = window.components
+        approvalWindow = Double(seconds) + Double(attoseconds) / 1e18
+    }
+
     public init(executable: URL, project: URL, prompt: String, existingThread: String? = nil, requireIdle: Bool = false,
                 inactivityTimeout: Int = 600, interruptGrace: Int = 10, conversationOnly: Bool = false, mode: AgentMode = .build, images: [String] = [], logDirectory: URL = DarvisProfile.supportDirectory,
-                trace: UUID? = nil, modeInstruction: String? = nil, onEvent: @escaping @Sendable (CodexEvent) async -> Void) {
+                trace: UUID? = nil, modeInstruction: String? = nil, clock: SessionClock = .live,
+                onEvent: @escaping @Sendable (CodexEvent) async -> Void) {
         self.trace = trace
+        self.clock = clock
         self.executable = executable; self.project = project; self.prompt = prompt
         self.existingThread = existingThread; self.requireIdle = requireIdle; self.onEvent = onEvent
         self.conversationOnly = conversationOnly
@@ -112,10 +126,18 @@ public actor CodexSession {
     public func start() async {
         guard !finished, !cancellationRequested else { return }
         guard !SecretText.refusesCodingSend(prompt, paths: images) else { await fail(SecretText.codingRefusal); return }
+        if let trace {
+            let launch = CodexLaunch(cwd: project.path, mode: mode, conversation: conversationOnly, thread: existingThread,
+                                     requireIdle: requireIdle, images: images, prompt: prompt, instruction: .init(modeInstruction),
+                                     instructionDigest: TraceRecorder.contentDigest(conversationOnly ? Self.conversationInstructions : developerInstructions))
+            TraceRecorder.shared.record(.init(trace: trace, kind: .launch, source: "codex", project: project.path, name: mode.rawValue,
+                                              text: launch.traceText))
+        }
         do {
             try await connect(timeout: inactivityTimeout)
             if requireIdle, let existingThread { _ = try await inspectStoredSession(existingThread) }
-            var parameters: [String: Any] = ["cwd": project.path, "sandbox": "read-only", "approvalPolicy": "on-request"]
+            var parameters: [String: Any] = ["cwd": remoteCwd ?? project.path, "approvalPolicy": "on-request"]
+            if conversationOnly { parameters["sandbox"] = "read-only" } else { parameters["permissions"] = CodexReadGuard.profile }
             if conversationOnly || mode.isReadOnly {
                 let response = try await call("config/read", params: [:])
                 guard let config = response["config"] as? [String: Any] else { throw DarvisError.invalidRequest }
@@ -127,10 +149,10 @@ public actor CodexSession {
                 parameters["environments"] = [Any]()
                 parameters["runtimeWorkspaceRoots"] = [Any]()
                 parameters["selectedCapabilityRoots"] = [Any]()
-                parameters["baseInstructions"] = "You are Codex, answering through Darvis. Reply concisely in the user's language. Use web search for current facts. File access, shell commands and computer actions are unavailable. Do not claim to have performed them."
+                parameters["baseInstructions"] = Self.conversationInstructions
             }
             if !conversationOnly {
-                parameters["developerInstructions"] = AgentNarration.instruction + "\n\n" + AgentOutcome.instruction + ((modeInstruction ?? mode.instruction(for: .codex)).map { "\n\n" + $0 } ?? "")
+                parameters["developerInstructions"] = developerInstructions
             }
             let method: String
             if let existingThread { parameters["threadId"] = existingThread; method = "thread/resume" }
@@ -138,6 +160,9 @@ public actor CodexSession {
             let threadResult = try await call(method, params: parameters)
             guard !cancellationRequested, let thread = threadResult["thread"] as? [String: Any], let id = thread["id"] as? String else {
                 throw DarvisError.transport("Codex 작업 접수 확인 실패")
+            }
+            guard conversationOnly || CodexReadGuard.confirmed(threadResult) else {
+                throw DarvisError.transport("Codex 읽기 제한 적용 실패")
             }
             threadID = id
             reportedModel = threadResult["model"] as? String
@@ -147,7 +172,14 @@ public actor CodexSession {
                 guard let servers = status["data"] as? [[String: Any]], status["nextCursor"] == nil || status["nextCursor"] is NSNull,
                       servers.allSatisfy({ ($0["tools"] as? [String: Any] ?? [:]).isEmpty && ($0["resources"] as? [Any] ?? []).isEmpty }) else { throw DarvisError.invalidRequest }
             }
-            let turnParams: [String: Any] = ["threadId": id, "input": [["type": "text", "text": prompt]] + images.map { ["type": "localImage", "path": $0] }]
+            let imagePaths: [String]
+            if let remote = remoteTarget, !images.isEmpty {
+                let staged = await RemoteAgentTransport.stageFiles(images, host: remote.host)
+                imagePaths = images.map { staged[$0] ?? $0 }
+            } else {
+                imagePaths = images
+            }
+            let turnParams: [String: Any] = ["threadId": id, "input": [["type": "text", "text": prompt]] + imagePaths.map { ["type": "localImage", "path": $0] }]
             turnRequested = true
             let turnResult = try await call("turn/start", params: turnParams)
             guard let turn = turnResult["turn"] as? [String: Any], let turnID = turn["id"] as? String else {
@@ -158,10 +190,33 @@ public actor CodexSession {
         } catch { await fail(withLastLog(error.localizedDescription)) }
     }
 
+    private static let conversationInstructions = "You are Codex, answering through Darvis. Reply concisely in the user's language. Use web search for current facts. File access, shell commands and computer actions are unavailable. Do not claim to have performed them."
+    private var developerInstructions: String {
+        AgentNarration.instruction + "\n\n" + AgentOutcome.instruction + ((modeInstruction ?? mode.instruction(for: .codex)).map { "\n\n" + $0 } ?? "")
+    }
+
     private func connect(timeout: Int) async throws {
-            let spawned = try ProcessGroup.spawn(executable: AgentExecutables.direct(executable),
-                                                 arguments: conversationOnly ? CodexConversationServer.arguments : ["app-server", "--stdio", "--enable", "default_mode_request_user_input"],
+            let remote = RemoteAgentConfig.target(for: executable, expected: .codex)
+            self.remoteTarget = remote
+            let spawned: ProcessGroup.Spawned
+            if let remote {
+                let resolvedCwd = await RemoteAgentTransport.resolveCwd(project.path, target: remote)
+                self.remoteCwd = resolvedCwd
+                let remoteArgs = conversationOnly ? CodexConversationServer.arguments
+                    : ["app-server", "--stdio", "--enable", "default_mode_request_user_input"]
+                      + CodexReadGuard.arguments(project: URL(fileURLWithPath: resolvedCwd))
+                guard let launch = RemoteAgentTransport.launch(target: remote, mode: "coding", arguments: remoteArgs, cwd: resolvedCwd) else {
+                    throw DarvisError.transport("Codex 원격 실행 준비 실패")
+                }
+                spawned = try ProcessGroup.spawn(executable: launch.executable, arguments: launch.arguments,
+                                                 environment: launch.environment, directory: project, failure: "Codex 실행 시작 실패")
+            } else {
+                self.remoteCwd = nil
+                spawned = try ProcessGroup.spawn(executable: AgentExecutables.direct(executable),
+                                                 arguments: conversationOnly ? CodexConversationServer.arguments
+                                                    : ["app-server", "--stdio", "--enable", "default_mode_request_user_input"] + CodexReadGuard.arguments(project: project),
                                                  environment: ProcessInfo.processInfo.environment, directory: project, failure: "Codex 실행 시작 실패")
+            }
             pid = spawned.pid
             worker?.spawned(spawned.pid)
             input = FileHandle(fileDescriptor: spawned.stdin, closeOnDealloc: true)
@@ -174,7 +229,10 @@ public actor CodexSession {
                     if chunk.isEmpty { break }
                     await self?.receive(chunk)
                 }
-                if let trace { TraceRecorder.shared.record(.init(trace: trace, kind: .wireIn, source: "codex", text: "[eof]")) }
+                if let trace {
+                    let ours = await self?.isFinished ?? true
+                    TraceRecorder.shared.record(.init(trace: trace, kind: .wireIn, source: "codex", name: ours ? "self" : "peer", text: "[eof]"))
+                }
                 await self?.streamEnded()
             }
             let log = self.log
@@ -313,10 +371,8 @@ public actor CodexSession {
         if let threadID, let turnID {
             guard !interruptSent else { return }
             interruptSent = true
-            Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(3.5)) } catch { return }
-                await self?.fail("멈추기 보냄 · 실행 종료 확인 실패")
-            }
+            clock.after("cancel-fallback", seconds: 3.5) { [weak self] in await self?.cancelFallback() }
+            if let trace { TraceRecorder.shared.record(.init(trace: trace, kind: .cancel, source: "codex", name: "session")) }
             do { _ = try await call("turn/interrupt", params: ["threadId": threadID, "turnId": turnID]) }
             catch { await fail("멈추기 응답 없음 · Codex 실행 상태 확인"); return }
         } else {
@@ -343,17 +399,14 @@ public actor CodexSession {
                 pending.removeValue(forKey: id)?.continuation.resume(throwing: sendError ?? DarvisError.unsupported("멈추기로 취소됨"))
                 return
             }
-            Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                await self?.timeout(id)
-            }
+            clock.after("call \(id)", seconds: 20) { [weak self] in await self?.timeout(id) }
         }
     }
 
     public func answer(_ submission: CodexInputSubmission, gate: AppLaunchGate) async throws {
-        guard !finished, !cancellationRequested, case .input(let wireID, let request) = pendingInteraction,
-              request.id == submission.inputID, request.expiresAt > Date() else {
-            throw DarvisError.unsupported("이미 끝난 질문 · 최신 작업 상태 확인")
+        guard !finished, !cancellationRequested else { throw DarvisError.staleGeneration }
+        guard case .input(let wireID, let request) = pendingInteraction, request.id == submission.inputID else {
+            throw DarvisError.approvalLapsed
         }
         try request.validate(answers: submission.answers)
         let answers = submission.answers.mapValues { ["answers": [$0]] }
@@ -372,10 +425,11 @@ public actor CodexSession {
     }
 
     public func decideApproval(_ submission: CodexApprovalSubmission, gate: AppLaunchGate) async throws {
-        guard !finished, !cancellationRequested, case .approval(let pending) = pendingInteraction,
-              pending.request.id == submission.approvalID, pending.request.expiresAt > Date() else {
-            throw DarvisError.unsupported("실행 확인 끝남 · 자동으로 다시 안 보냄")
+        guard !finished, !cancellationRequested else { throw DarvisError.staleGeneration }
+        guard case .approval(let pending) = pendingInteraction, pending.request.id == submission.approvalID else {
+            throw DarvisError.approvalLapsed
         }
+        try refuseExpired(pending.request)
         if submission.decision != .decline {
             var fresh = try CodexApprovalParser.parse(method: pending.method, params: pending.params,
                                                      project: project, fileItem: fileItems[pending.itemID])
@@ -384,7 +438,10 @@ public actor CodexSession {
             guard fresh == pending.request else { throw DarvisError.unsupported("확인 중인 실행 경로 바뀜 · 새 작업에서 확인") }
         }
         let decision = CodexApprovalParser.wireDecision(submission.decision, method: pending.method, params: pending.params)
-        if let delay = TimingFaults.shared.delay("codex.dispatch") { try? await Task.sleep(for: delay) }
+        defer { dispatches += 1 }
+        if let delay = TimingFaults.shared.delay("codex.dispatch", ordinal: dispatches) { try? await Task.sleep(for: delay) }
+        if let hold = TimingFaults.shared.hold("codex.dispatch.ready") { await hold(submission.approvalID) }
+        try refuseExpired(pending.request)
         var sendError: Error?
         let sent = gate.dispatch {
             if let trace {
@@ -434,16 +491,34 @@ public actor CodexSession {
         } catch { await fail(withLastLog(error.localizedDescription)) }
     }
 
-    private func armDeadline(seconds: Int) {
-        deadline?.cancel()
-        deadline = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            await self?.deadlineExpired()
-        }
+    private var isFinished: Bool { finished }
+
+    private func timerFired(_ name: String) {
+        if let trace { TraceRecorder.shared.record(.init(trace: trace, kind: .timerFired, source: "codex", name: name)) }
     }
 
-    private func deadlineExpired() async {
+    private func refuseExpired(_ request: CodexApprovalRequest) throws {
+        guard request.expiresAt.addingTimeInterval(ApprovalDecide.claimGrace) <= clock.now() else { return }
+        timerFired("approval-expiry")
+        throw DarvisError.unsupported(ApprovalDecide.pastWaitRefusal)
+    }
+
+    private func cancelFallback() async {
         guard !finished else { return }
+        timerFired("cancel-fallback")
+        await fail("멈추기 보냄 · 실행 종료 확인 실패")
+    }
+
+    private func armDeadline(seconds: Int) {
+        deadline?.cancel()
+        deadlineToken += 1
+        let token = deadlineToken
+        deadline = clock.after("inactivity", seconds: Double(seconds)) { [weak self] in await self?.deadlineExpired(token) }
+    }
+
+    private func deadlineExpired(_ token: Int) async {
+        guard !finished, token == deadlineToken else { return }
+        timerFired("inactivity")
         if inspecting {
             await fail("Codex 대화 읽기 시간 지남 · 다시 불러오기")
             return
@@ -457,11 +532,15 @@ public actor CodexSession {
             do { try send(CodexRPC.interrupt(id: nextID, thread: threadID, turn: turnID)) }
             catch { }
             guard !finished else { return }
-            deadline = Task { [weak self, interruptGrace] in
-                try? await Task.sleep(for: .seconds(interruptGrace))
-                await self?.finishInactivity()
-            }
+            deadlineToken += 1
+            let token = deadlineToken
+            deadline = clock.after("interrupt-grace", seconds: Double(interruptGrace)) { [weak self] in await self?.graceExpired(token) }
         } else { await finishInactivity() }
+    }
+    private func graceExpired(_ token: Int) async {
+        guard !finished, token == deadlineToken else { return }
+        timerFired("interrupt-grace")
+        await finishInactivity()
     }
     private var inactivityMessage: String { "Codex가 \(max(1, inactivityTimeout / 60))분 동안 응답이 없어 중단했어요. 진행 상황을 확인해 주세요." }
     private func finishInactivity() async { await fail(withLastLog(inactivityMessage)) }
@@ -478,15 +557,13 @@ public actor CodexSession {
             pending[id] = PendingCall(method: method, continuation: continuation)
             do { try send(CodexRPC.request(id: id, method: method, params: params)) }
             catch { pending.removeValue(forKey: id)?.continuation.resume(throwing: error) }
-            Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                await self?.timeout(id)
-            }
+            clock.after("call \(id)", seconds: 20) { [weak self] in await self?.timeout(id) }
         }
     }
 
     private func timeout(_ id: Int) {
         guard let call = pending.removeValue(forKey: id) else { return }
+        timerFired("call \(id)")
         if inspecting { log.append("history timeout: \(call.method)") }
         call.continuation.resume(throwing: DarvisError.transport("Codex 접수 확인 시간 지남"))
     }
@@ -497,12 +574,16 @@ public actor CodexSession {
     }
 
     private func receive(_ data: Data) async {
-        if let delay = TimingFaults.shared.delay("codex.receive") { try? await Task.sleep(for: delay) }
         guard !finished else { return }
         buffer.append(data)
         guard buffer.count <= 2_000_000 else { await fail(withLastLog("Codex 응답 크기 초과")); return }
         while let line = CodexRPC.nextLine(&buffer) {
             guard !line.isEmpty else { continue }
+            defer { receivedLines += 1 }
+            if let delay = TimingFaults.shared.delay("codex.receive", ordinal: receivedLines) {
+                try? await Task.sleep(for: delay)
+                guard !finished else { return }
+            }
             if let trace { TraceRecorder.shared.record(.init(trace: trace, kind: .wireIn, source: "codex", text: String(decoding: line, as: UTF8.self))) }
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
                 log.append(String(decoding: line, as: UTF8.self)); continue
@@ -559,9 +640,10 @@ public actor CodexSession {
                           let itemID = params["itemId"] as? String, !itemID.isEmpty, itemID.utf8.count <= 1024 else { throw DarvisError.invalidRequest }
                     let wireID = try JSONDecoder().decode(InputWireID.self, from: JSONSerialization.data(withJSONObject: requestID, options: .fragmentsAllowed))
                     switch try CodexApprovalParser.outcome(method: method, params: params, project: project, fileItem: fileItems[itemID]) {
-                    case .request(let approval):
+                    case .request(var approval):
+                        approval.expiresAt = Date().addingTimeInterval(approvalWindow) // pattern-ok:
                         pendingInteraction = .approval(PendingApproval(wireID: wireID, itemID: itemID, request: approval, method: method, params: params))
-                        armDeadline(seconds: 600)
+                        armDeadline(seconds: ApprovalDecide.sessionWait(expiresAt: approval.expiresAt, now: Date()))
                         await onEvent(.needsApproval(approval))
                     case .declined(let reason):
                         guard CodexApprovalParser.canDecline(params) else { throw DarvisError.invalidRequest }

@@ -226,10 +226,17 @@ public actor MissionAgent {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         self.directory = directory
         Self.liveFolders.insert(directory.path)
-        var environment = Self.childEnvironment(ProcessInfo.processInfo.environment)
-        environment["PATH"] = AgentExecutables.childPath()
-        let spawned = try ProcessGroup.spawn(executable: AgentExecutables.direct(executable), arguments: CodexConversationServer.arguments,
+        let spawned: ProcessGroup.Spawned
+        if let remote = RemoteAgentConfig.target(for: executable, expected: .codex),
+           let launch = RemoteAgentTransport.launch(target: remote, mode: "mission", arguments: CodexConversationServer.arguments) {
+            spawned = try ProcessGroup.spawn(executable: launch.executable, arguments: launch.arguments,
+                                             environment: launch.environment, directory: directory, failure: "Codex 임무 실행 실패")
+        } else {
+            var environment = Self.childEnvironment(ProcessInfo.processInfo.environment)
+            environment["PATH"] = AgentExecutables.childPath()
+            spawned = try ProcessGroup.spawn(executable: AgentExecutables.direct(executable), arguments: CodexConversationServer.arguments,
                                              environment: environment, directory: directory, failure: "Codex 임무 실행 실패")
+        }
         pid = spawned.pid
         input = FileHandle(fileDescriptor: spawned.stdin, closeOnDealloc: true)
         let stdout = FileHandle(fileDescriptor: spawned.stdout, closeOnDealloc: true)
@@ -281,9 +288,10 @@ public actor MissionAgent {
         let configResponse = try await call("config/read", [:])
         guard let config = configResponse["config"] as? [String: Any] else { throw Self.isolationFailure }
         let disabled = (config["mcp_servers"] as? [String: Any] ?? [:]).mapValues { _ in ["enabled": false] }
+        let missionCwd = RemoteAgentConfig.target(for: executable, expected: .codex) != nil ? "/tmp" : directory.path
         let response = try await call("thread/start", [
             "model": model, "modelProvider": "openai", "allowProviderModelFallback": false,
-            "cwd": directory.path, "environments": [], "runtimeWorkspaceRoots": [],
+            "cwd": missionCwd, "environments": [], "runtimeWorkspaceRoots": [],
             "selectedCapabilityRoots": [], "dynamicTools": Self.definitions, "ephemeral": true,
             "sandbox": "read-only", "approvalPolicy": "never", "config": ["mcp_servers": disabled],
             "baseInstructions": DarvisProfile.addressed(Self.instructions), "developerInstructions": DarvisProfile.addressed(Self.developerInstructions)

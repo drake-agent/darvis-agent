@@ -66,7 +66,8 @@ extension HostClient {
         var launch = (executable: executable, arguments: worker.arguments)
         var folder = directory
         var copy: ACPReadOnlyCopy?
-        if mode.isReadOnly {
+        let isRemoteACP = RemoteAgentConfig.target(for: executable, expected: .antigravity) != nil
+        if mode.isReadOnly && !isRemoteACP {
             guard let wrapped = ACPSandbox.wrap(executable: executable, arguments: worker.arguments,
                                                 denying: ACPSandbox.protectedFolders(project: directory)) else {
                 throw DarvisError.unsupported(ACPSandbox.missing)
@@ -75,6 +76,8 @@ extension HostClient {
             copy = made
             launch = wrapped
             folder = made.work
+            prompt = (mode.instruction(for: .acp).map { $0 + "\n" } ?? "") + ACPWorker.readOnlyNotice + "\n\n" + prompt
+        } else if mode.isReadOnly {
             prompt = (mode.instruction(for: .acp).map { $0 + "\n" } ?? "") + ACPWorker.readOnlyNotice + "\n\n" + prompt
         } else {
             try await recordBuildStart(record, directory: directory)
@@ -175,8 +178,13 @@ extension HostClient {
             case .models(let names): if let id = record.acpWorker?.id { ACPWorkerModels.remember(names, for: id) }
             case .narration(let sentence): setNarration(sentence, for: record.id)
             case .needsApproval(let approval):
-                withRunning(record.id) { $0.approvalGate = (approval.id, AppLaunchGate()) }
-                try await store.awaitApproval(record.id, generation: record.generation, approval: approval)
+                let gate = AppLaunchGate(trace: record.id)
+                withRunning(record.id) { $0.approvalGate = (approval.id, gate) }
+                do { try await store.awaitApproval(record.id, generation: record.generation, approval: approval) }
+                catch DarvisError.invalidTransition {
+                    guard let session = running[record.id]?.acp else { dropGate(\.approvalGate, for: record.id, ifStill: approval.id); return }
+                    try await denyUnshown(approval, record: record, gate: gate) { try await session.decideApproval($0, gate: $1) }
+                }
             case .approvalResolved(let approvalID):
                 _ = dropGate(\.approvalGate, for: record.id, ifStill: approvalID)?.cancel()
                 try await store.resolveApproval(record.id, approvalID: approvalID)

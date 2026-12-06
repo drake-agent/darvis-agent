@@ -132,6 +132,38 @@ extension SelfTest {
         try require(!codeLine.contains(fake) && codeLine.contains("--token " + SecretText.mark), "a flag in inline code is cut too (\(codeLine))")
         print("PASS: canvas-layout a value after a credential flag (--token, --password=, quoted flag) never reaches the block or the panel")
 
+        let spanPage = LivePage(title: "배포 메모", kind: .note,
+                                blocks: [LiveBlock(key: "s", content: .markdown("`kubectl --token` `\(fake)` get pods"))], created: now, updated: now)
+        let spanLine = spanPage.canvasPreview(scrub: CanvasLayoutContext.scrub)
+        let spanned = [draft, node("page-span", .page, "배포 메모", line: spanLine, x: 90, y: 180),
+                       node("box-span", .box, "`--password` `\(password)`", line: "`docker login --password` `\(password)` ok", x: 360, y: 180)]
+        guard let spanContext = CanvasLayoutContext.pick(marked: ["page-landing"], nodes: spanned, now: now),
+              let spanBlock = spanContext.block(now: now) else {
+            throw CheckError.failed("a flag in an inline code span beside the mark: the block is still sent")
+        }
+        try require(spanContext.near.map(\.node.id) == ["page-span", "box-span"], "both planted nodes ride 근처 (\(spanContext.near.map(\.node.id)))")
+        try require(!spanBlock.contains(fake) && !spanBlock.contains(password), "no value split from its flag by backticks reaches the block:\n\(spanBlock)")
+        try require(spanBlock.contains("--token " + SecretText.mark) && spanBlock.contains("--password " + SecretText.mark),
+                    "the flags stay, each value is the mark:\n\(spanBlock)")
+        let spanPanel = spanContext.panel(now: now)
+        try require(spanPanel.rows.contains { $0.items.contains("--password") }, "the panel lists the flagged title (\(spanPanel.rows))")
+        try require(!spanPanel.rows.contains { $0.items.contains(password) || $0.items.contains(fake) }, "nor the panel rows (\(spanPanel.rows))")
+        for flag in ["--token", "--password", "--PASSWORD"] {
+            for value in [fake, password] {
+                let shapes = ["`kubectl \(flag)` `\(value)`", "`\(flag)` `\(value)`", "\(flag) `\(value)`", "``kubectl \(flag)`` ``\(value)``",
+                              "`kubectl \(flag)`\t `\(value)` get pods", "`kubectl \(flag)``\(value)`",
+                              "`kubectl \(flag)`\u{00A0}`\(value)` get pods", "`kubectl \(flag)`\u{2003}\u{00A0}`\(value)`", "\(flag)\u{00A0}\(value)"]
+                for (index, shape) in shapes.enumerated() {
+                    let cut = CanvasLayoutContext.scrub(shape)
+                    try require(!cut.contains(value) && cut.contains(flag + " " + SecretText.mark), "\(flag) inline-code shape \(index + 1) is cut")
+                }
+            }
+        }
+        try require(CanvasLayoutContext.scrub("`kubectl --verbose` `pods`") == "`kubectl --verbose` `pods`", "a plain flag in inline code is left as it is")
+        try require(CanvasLayoutContext.scrub("`kubectl --token`") == "`kubectl --token`", "a flag with no value after it is left as it is")
+        try require(CanvasLayoutContext.scrub("`kubectl --token-file` `a.txt`") == "`kubectl --token-file` `a.txt`", "a longer flag name is not a credential flag")
+        print("PASS: canvas-layout a value split from its flag by inline-code backticks never reaches the block or the panel")
+
         try require(CanvasLayoutContext.pick(marked: [], nodes: board, now: now) == nil, "no mark: no context")
         try require(CanvasLayoutContext.pick(marked: ["page-gone"], nodes: board, now: now) == nil, "a mark on no node here: no context")
         try require(CanvasLayoutContext.trailing("버튼 더 크게", block: nil) == "버튼 더 크게", "no block: the text as it is")

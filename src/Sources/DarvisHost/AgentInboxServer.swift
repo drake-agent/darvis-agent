@@ -399,7 +399,8 @@ public final class AgentInboxServer: @unchecked Sendable {
         if decision == .allow {
             apply(AgentInbox.Event(agent: request.agent, sessionID: request.sessionID, cwd: request.cwd, state: .working, hook: "PermissionRequest"))
         }
-        return (200, (try? JSONEncoder().encode(AgentInbox.AskReply(decision: decision))) ?? Data())
+        let reply = AgentInbox.AskReply(decision: decision, inputSHA256: ask.input.map(AgentInbox.inputSHA256))
+        return (200, (try? JSONEncoder().encode(reply)) ?? Data())
     }
 
     private func holdDecision(_ request: AgentInbox.AskRequest, now start: Date, wait: TimeInterval, connection: Int32,
@@ -413,12 +414,19 @@ public final class AgentInboxServer: @unchecked Sendable {
             delivery = handedOut
             return reply(decision, handedOut)
         case .waiting(let ask)?:
-            let held = sync { await $0.hold(request.event, now: start) }
+            let store = self.store, event = request.event
+            let marking = Task.detached { await store.hold(event, now: start) }
+            _ = sync { _ in await marking.value }
             let taken = desk.waitForAnswer(ask.id, deadline: Date().addingTimeInterval(wait), alive: { Self.peerOpen(connection) }) // pattern-ok:
             if taken?.0 == .allow {
-                apply(AgentInbox.Event(agent: request.agent, sessionID: request.sessionID, cwd: request.cwd, state: .working, hook: "PermissionRequest"))
-            } else if let held {
-                _ = sync { await $0.endHold(held) }
+                let working = AgentInbox.Event(agent: request.agent, sessionID: request.sessionID, cwd: request.cwd, state: .working, hook: "PermissionRequest")
+                let at = now()
+                _ = sync { store in
+                    _ = await marking.value
+                    return await store.apply(working, now: at)
+                }
+            } else {
+                _ = sync { await $0.endHold(await marking.value) }
             }
             guard let taken else { return (202, Data()) }
             delivery = taken.1

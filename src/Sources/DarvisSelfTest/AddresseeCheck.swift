@@ -95,8 +95,8 @@ func addresseeCheck() async throws {
     try require(AddresseeRouting.route("근처 파스타집 찾아줘", gateOn: true, approvalPending: true) == .gate, "other words during an approval are judged")
     try require(AddresseeRouting.route("응 해줘", gateOn: true, approvalPending: false) == .gate, "without an approval, 응 해줘 is judged")
     try require(AddresseeRouting.route("여보 저녁 뭐 먹을까?", gateOn: false, approvalPending: false) == .direct, "gate off = today's behaviour")
-    try require(AddresseeSettings.isEnabled(UserDefaults(suiteName: "darvis-addressee-\(UUID())")!), "말 가려듣기 is on by default")
-    try require(AddresseeSettings.unsure(UserDefaults(suiteName: "darvis-addressee-\(UUID())")!) == .send, "애매할 때 = 보내기 by default (2026-10-09)")
+    try require(AddresseeSettings.isEnabled(ScratchDefaults.suite("darvis-addressee-\(UUID())")!), "말 가려듣기 is on by default")
+    try require(AddresseeSettings.unsure(ScratchDefaults.suite("darvis-addressee-\(UUID())")!) == .send, "애매할 때 = 보내기 by default (2026-10-09)")
 
     do {
         let harness = Harness(judge: { line, _ in

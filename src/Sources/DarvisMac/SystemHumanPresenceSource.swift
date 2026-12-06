@@ -35,7 +35,7 @@ final class SystemHumanPresenceSource: HumanPresenceSource {
                   MainActor.assumeIsolated { self?.seen(signal, event: event) }
               }),
               let local = NSEvent.addLocalMonitorForEvents(matching: Self.events, handler: { [weak self] event in
-                  self?.seen(Self.signal(event), event: event)
+                  if event.type != .mouseMoved { self?.seen(Self.signal(event), event: event) }
                   return event
               }) else {
             for monitor in monitors { NSEvent.removeMonitor(monitor) }

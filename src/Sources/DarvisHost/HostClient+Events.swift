@@ -29,17 +29,33 @@ extension HostClient {
         let answer = StandingApproval.answer(for: approval, ruleMatches: ruleMatches, standingRulesOff: rulesOff,
                                              taskGrant: sessionFileGrants[record.id] == live.id)
         if let recorded = answer.recorded {
-            let gate = AppLaunchGate()
+            let gate = AppLaunchGate(trace: record.id)
             withRunning(record.id) { $0.approvalGate = (approval.id, gate) }
             defer { dropGate(\.approvalGate, for: record.id, ifStill: approval.id) }
-            try await live.decide(.init(approvalID: approval.id, decision: .accept), gate)
+            let submission = CodexApprovalSubmission(approval: approval, decision: .accept)
+            try await live.decide(submission, gate)
             try await store.recordAutomaticApproval(record.id, generation: record.generation, approval: approval,
-                decision: recorded.decision, note: recorded.note)
+                dispatched: submission, note: recorded.note, basis: recorded.basis)
             notifyChanged(); return
         }
-        withRunning(record.id) { $0.approvalGate = (approval.id, AppLaunchGate()) }
-        try await store.awaitApproval(record.id, generation: record.generation, approval: approval)
+        let gate = AppLaunchGate(trace: record.id)
+        withRunning(record.id) { $0.approvalGate = (approval.id, gate) }
+        do { try await store.awaitApproval(record.id, generation: record.generation, approval: approval) }
+        catch DarvisError.invalidTransition { try await denyUnshown(approval, record: record, gate: gate, decide: live.decide) }
     }
+
+    func denyUnshown(_ approval: CodexApprovalRequest, record: TaskRecord, gate: AppLaunchGate,
+                     decide: (CodexApprovalSubmission, AppLaunchGate) async throws -> Void) async throws {
+        defer { dropGate(\.approvalGate, for: record.id, ifStill: approval.id) }
+        TimingFaults.shared.note("host.approval.unshown", approval.id)
+        let submission = CodexApprovalSubmission(approval: approval, decision: .decline)
+        try await decide(submission, gate)
+        try? await store.recordAutomaticApproval(record.id, generation: record.generation, approval: approval,
+                                                 dispatched: submission, note: Self.unshownDenied, basis: nil)
+        notifyChanged()
+    }
+    static let unshownDenied = "확인 카드를 띄우지 못해 거절했어요."
+
     @discardableResult
     func withRunning<Result>(_ id: UUID, _ change: (inout RunningTask) -> Result) -> Result {
         var task = running[id] ?? RunningTask()
@@ -62,7 +78,7 @@ extension HostClient {
         do {
             switch event {
             case .needsApproval(let approval):
-                withRunning(record.id) { $0.approvalGate = (approval.id, AppLaunchGate()) }
+                withRunning(record.id) { $0.approvalGate = (approval.id, AppLaunchGate(trace: record.id)) }
                 try await store.awaitApproval(record.id, generation: record.generation, approval: approval)
             case .waitingOnMac(let host):
                 _ = try await store.update(record.id, generation: record.generation, status: .running, progress: SecureForm.waitingProgress(host: host))
@@ -141,6 +157,7 @@ extension HostClient {
                 }
             case .approvalResolved(let approvalID):
                 _ = dropGate(\.approvalGate, for: record.id, ifStill: approvalID)?.cancel()
+                if let hold = TimingFaults.shared.hold("host.approval.resolve") { await hold(approvalID) }
                 try await store.resolveApproval(record.id, approvalID: approvalID)
             case .completed(let raw):
                 let (text, outcome) = Self.readOutcome(raw, record: record)
@@ -218,16 +235,19 @@ extension HostClient {
             case .narration(let sentence): setNarration(sentence, for: record.id)
             case .automaticApproval(let approval, let note):
                 try await store.recordAutomaticApproval(record.id, generation: record.generation, approval: approval,
-                    decision: .decline, note: note)
+                    decision: .decline, note: note, basis: .agent)
                 notifyChanged()
             case .needsApproval(let approval):
+                if let delay = TimingFaults.shared.delay("host.approval.await", task: record.id) { try? await Task.sleep(for: delay) }
                 try await answerAgentApproval(approval, record: record) {
                     guard let session = running[record.id]?.codex else { return nil }
                     return (ObjectIdentifier(session), { try await session.decideApproval($0, gate: $1) })
                 }
             case .approvalResolved(let approvalID):
+                if let delay = TimingFaults.shared.delay("host.approval.resolve", task: record.id) { try? await Task.sleep(for: delay) }
                 _ = dropGate(\.approvalGate, for: record.id, ifStill: approvalID)?.cancel()
                 try await store.resolveApproval(record.id, approvalID: approvalID)
+                TimingFaults.shared.note("host.approval.resolved", approvalID)
             case .needsInput(let input):
                 withRunning(record.id) { $0.inputGate = (input.id, AppLaunchGate()) }
                 try await store.awaitInput(record.id, generation: record.generation, input: input)

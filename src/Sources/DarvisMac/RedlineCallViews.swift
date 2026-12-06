@@ -5,18 +5,19 @@ import DarvisUI
 
 enum RedlineCallLayout {
     static let wing: CGFloat = 150  // design-ok:
-    static let pillSize = CGSize(width: 340, height: 30)  // design-ok:
+    static let barSize = CGSize(width: 540, height: 46)  // design-ok:
+    static let pillSize = barSize
     static let columnSize = CGSize(width: 260, height: 230)  // design-ok:
     static let inset: CGFloat = 16  // design-ok:
 
-    static func pillFrame(screen: CGRect, visible: CGRect, notch: CGSize?) -> CGRect {
-        if let notch {
-            let width = notch.width + 2 * wing
-            return CGRect(x: (screen.midX - width / 2).rounded(), y: screen.maxY - notch.height, width: width, height: notch.height)
-        }
-        let menuBar = max(24, screen.maxY - visible.maxY)
-        return CGRect(x: (screen.midX - pillSize.width / 2).rounded(), y: screen.maxY - menuBar - 6 - pillSize.height,
-                      width: pillSize.width, height: pillSize.height)
+    static func barFrame(visible: CGRect) -> CGRect {
+        let width = min(barSize.width, max(280, visible.width - 2 * inset))
+        return CGRect(x: (visible.midX - width / 2).rounded(), y: visible.minY + inset,
+                      width: width, height: barSize.height)
+    }
+
+    static func pillFrame(screen _: CGRect, visible: CGRect, notch _: CGSize?) -> CGRect {
+        barFrame(visible: visible)
     }
 
     static func columnFrame(visible: CGRect) -> CGRect {
@@ -28,35 +29,143 @@ struct RedlinePillView: View {
     var state: RedlineState
     let controller: RedlineController
 
-    var body: some View {
-        HStack(spacing: DarvisSpace.compact.value) {
-            HStack(spacing: DarvisSpace.tight.value) {
-                Circle().fill(DarvisTheme.redline).frame(width: 8, height: 8)  // design-ok:
-                Text("리드라인").font(.callout.weight(.medium)).foregroundStyle(.white)
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: state.notch.map { $0.width + DarvisSpace.regular.value } ?? DarvisSpace.compact.value)
-            if state.waiting > 0 {
-                Text(verbatim: "사진 \(state.waiting)").font(.caption).monospacedDigit().foregroundStyle(DarvisTheme.redlineSoft)
-                    .accessibilityLabel("다음 말에 갈 사진 \(state.waiting)장")
-            }
-            button(state.mode == .pen ? "pencil" : "cursorarrow", label: state.mode == .pen ? "펜 · 누르면 커서" : "커서 · 누르면 펜") {
-                controller.setMode(state.mode == .pen ? .cursor : .pen)
-            }
-            button("xmark", label: "리드라인 끝내기") { controller.endCall(notice: nil) }
-        }
-        .darvisPadding(.horizontal, .regular)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: DarvisRadius.field.value,
-                                                        bottomTrailingRadius: DarvisRadius.field.value, style: .continuous))
+    private var activeCardSay: String? {
+        guard let card = state.card, !card.isEmpty else { return nil }
+        return card
     }
 
-    private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.callout.weight(.medium)).foregroundStyle(.white)
-                .frame(width: 24, height: 22)  // design-ok:
+    private var activeCountdown: String? {
+        guard let countdown = state.cardCountdown, !countdown.isEmpty else { return nil }
+        return countdown
+    }
+
+    private var liveLine: String {
+        if let say = activeCardSay { return say }
+        if let notice = state.notice, !notice.isEmpty { return notice }
+        if let last = state.column.last {
+            if let detail = last.detail, !detail.isEmpty { return "\(last.words) · \(detail)" }
+            return last.words
         }
-        .buttonStyle(.plain).help(label).accessibilityLabel(label)
+        return state.mode == .pen ? "표시하면서 말하기" : "뒤 화면 클릭 가능 · 말하면 바로 전달"
+    }
+
+    private var chipText: String {
+        if state.waiting > 0 { return "사진 \(state.waiting)" }
+        if state.screenCaptureDenied { return "권한 없음" }
+        return state.mode == .pen ? "펜" : "커서"
+    }
+
+    var body: some View {
+        let penOn = state.mode == .pen
+        HStack(spacing: DarvisSpace.compact.value) {
+            CallFaceIcon(diameter: 26) // design-ok:
+                .accessibilityHidden(true)
+
+            HStack(spacing: DarvisSpace.tight.value) {
+                Circle()
+                    .fill(state.screenCaptureDenied && state.waiting == 0
+                          ? DarvisTheme.attention(for: .dark)
+                          : (penOn ? DarvisTheme.redline : Color.white.opacity(DarvisOpacity.secondary.value)))
+                    .frame(width: 6, height: 6) // design-ok:
+                Text(verbatim: chipText)
+                    .darvisFont(.caption, weight: .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(state.screenCaptureDenied && state.waiting == 0
+                                     ? DarvisTheme.attention(for: .dark)
+                                     : (penOn ? DarvisTheme.redlineSoft : .white))
+            }
+            .darvisPadding(.horizontal, .compact)
+            .darvisPadding(.vertical, .tight)
+            .background(Capsule().fill(penOn ? DarvisTheme.redline.opacity(DarvisOpacity.line.value) : .white.opacity(DarvisOpacity.edge.value)))
+            .fixedSize()
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(state.waiting > 0 ? "다음 말에 갈 사진 \(state.waiting)장"
+                                : (state.screenCaptureDenied ? "화면 기록 권한 없음 · 말만 전달" : chipText))
+
+            HStack(spacing: DarvisSpace.compact.value) {
+                Text(verbatim: liveLine)
+                    .darvisFont(.callout)
+                    .foregroundStyle(activeCardSay != nil ? .white : .white.opacity(DarvisOpacity.secondary.value))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if activeCardSay != nil {
+                    Text(verbatim: activeCountdown.map { "\($0) · 취소" } ?? "취소")
+                        .darvisFont(.caption, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(DarvisTheme.redlineSoft)
+                        .darvisPadding(.horizontal, .compact)
+                        .darvisPadding(.vertical, .hairline)
+                        .background(Capsule().fill(DarvisTheme.redline.opacity(DarvisOpacity.line.value)))
+                        .fixedSize()
+                        .layoutPriority(1)
+                        .accessibilityLabel(activeCountdown.map { "\($0) · 취소라고 하면 멈춤" } ?? "취소라고 하면 멈춤")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: DarvisSpace.hairline.value) {
+                modeSegment(.pen, symbol: "pencil", label: "펜 · 그리기")
+                modeSegment(.cursor, symbol: "cursorarrow", label: "커서 · 뒤 화면 클릭")
+            }
+            .darvisPadding(.hairline)
+            .background(Capsule().fill(.white.opacity(DarvisOpacity.wash.value)))
+            .fixedSize()
+
+            Button("통화로") { controller.endCall(notice: nil) }
+                .buttonStyle(.plain)
+                .darvisFont(.caption, weight: .medium)
+                .foregroundStyle(.white)
+                .darvisPadding(.horizontal, .compact)
+                .frame(height: 28) // design-ok:
+                .background(Capsule().fill(.white.opacity(DarvisOpacity.wash.value)))
+                .overlay(Capsule().strokeBorder(.white.opacity(DarvisOpacity.edge.value), lineWidth: 1))
+                .fixedSize()
+                .help("리드라인 끝내고 통화로 돌아가기 · ⌃⌥L")
+                .accessibilityLabel("리드라인 끝내고 통화로 돌아가기")
+
+            Button { CallWindowController.shared.close() } label: {
+                Image(systemName: "phone.down.fill")
+                    .darvisFont(.caption, weight: .semibold)
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28) // design-ok:
+                    .background(Circle().fill(DarvisTheme.redline))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("통화 끝내기")
+            .accessibilityLabel("통화 끝내기")
+        }
+        .darvisPadding(.horizontal, .compact)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DarvisTheme.notchCanvas, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(
+                penOn ? DarvisTheme.redline.opacity(DarvisOpacity.half.value) : .white.opacity(DarvisOpacity.edge.value),
+                lineWidth: 1
+            )
+        )
+    }
+
+    private func modeSegment(_ mode: RedlineController.Mode, symbol: String, label: String) -> some View {
+        let active = state.mode == mode
+        let fill: Color = active
+            ? (mode == .pen ? DarvisTheme.redline.opacity(DarvisOpacity.disabled.value) : .white.opacity(DarvisOpacity.line.value * 2))
+            : .clear
+        let ink: Color = active
+            ? (mode == .pen ? DarvisTheme.redlineSoft : .white)
+            : .white.opacity(DarvisOpacity.half.value)
+        return Button { controller.setMode(mode) } label: {
+            Image(systemName: symbol)
+                .darvisFont(.caption, weight: .medium)
+                .foregroundStyle(ink)
+                .frame(width: 26, height: 24) // design-ok:
+                .background(Capsule().fill(fill))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -113,20 +222,18 @@ func renderRedlineCall(to directory: URL) throws {
     column.add("지금 몇 시야", outcome: .kept(pictures: [2]))
     column.add("여기 줄 간격 너무 넓어", outcome: .sent(job: "2", pictures: [2, 3]))
     state.column = column.lines
+    state.card = "2번 작업(UI 정리)에 보낼게요"  // copy:voice
+    state.cardCountdown = "2초 뒤 보내요"  // copy:voice
     let screen = CGRect(x: 0, y: 0, width: 1100, height: 640)
     let visible = CGRect(x: 0, y: 0, width: 1100, height: 608)
-    let pill = RedlineCallLayout.pillFrame(screen: screen, visible: visible, notch: state.notch)
-    let columnFrame = RedlineCallLayout.columnFrame(visible: visible)
+    let bar = RedlineCallLayout.barFrame(visible: visible)
     let scene = ZStack(alignment: .topLeading) {
         Color(white: 0.82)  // design-ok:
         RoundedRectangle(cornerRadius: DarvisRadius.control.value).fill(Color.white)
-            .frame(width: 640, height: 400).offset(x: 120, y: 120)  // design-ok:
+            .frame(width: 640, height: 400).offset(x: 120, y: 100)  // design-ok:
         RedlinePillView(state: state, controller: RedlineController.shared)
-            .frame(width: pill.width, height: pill.height)
-            .offset(x: pill.minX, y: screen.maxY - pill.maxY)
-        RedlineColumnView(state: state)
-            .frame(width: columnFrame.width, height: columnFrame.height)
-            .offset(x: columnFrame.minX, y: screen.maxY - columnFrame.maxY)
+            .frame(width: bar.width, height: bar.height)
+            .offset(x: bar.minX, y: screen.maxY - bar.maxY)
     }
     .frame(width: screen.width, height: screen.height)
     .environment(\.colorScheme, .dark)

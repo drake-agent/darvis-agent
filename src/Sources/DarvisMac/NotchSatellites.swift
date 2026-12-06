@@ -4,7 +4,7 @@ import DarvisUI
 
 struct NotchSatellites: View {
     static let storageKey = "darvis.notch.satellites"
-    static let setting = Setting(storageKey, default: true)
+    static let setting = Setting(storageKey, default: false)
     @AppStorage(NotchSatellites.setting) private var enabled: Bool
     var model: DarvisViewModel
     var controller: NotchPanelController
@@ -13,9 +13,11 @@ struct NotchSatellites: View {
     @State private var shownRight: Satellite?
     @State private var leftProgress = 0.0
     @State private var rightProgress = 0.0
+    @State private var clockTick = Date()
 
     struct Satellite: Equatable {
-        var taskID: UUID
+        var taskID: UUID?
+        var ask: AgentInbox.Ask? = nil
         var count: Int
         var label: String
     }
@@ -23,12 +25,29 @@ struct NotchSatellites: View {
     private var active: Bool { enabled && controller.isVisible && !controller.isExpanded && controller.strip == nil && controller.bar == nil
         && !controller.showsSpeakRow }
 
+    private var traySnapshot: DecisionTray.Snapshot {
+        DecisionTray.snapshot(.init(
+            tasks: model.tasks,
+            asks: AgentInboxModel.shared.asks,
+            sessions: AgentInboxModel.shared.summary.waiting,
+            dasks: LaunchMode.isPlain && DasksTurnsModel.shared.enabled ? DasksTurnsModel.shared.turns : [],
+            goals: LaunchMode.isPlain ? GoalCenter.shared.waitingGoals : [],
+            now: clockTick
+        ))
+    }
+
     private var wantedLeft: Satellite? {
         guard active else { return nil }
-        let waiting = model.tasks(where: { !$0.isDisjoint(with: [.awaitingApproval, .awaitingInput]) })
-        guard let last = waiting.last else { return nil }
-        return Satellite(taskID: last.id, count: waiting.count,
-                         label: last.status == .awaitingApproval ? "\(last.title) \(StatusWord.awaitingApproval)" : "\(last.title) \(StatusWord.awaitingAnswer)")
+        let tray = traySnapshot
+        guard let front = tray.front else { return nil }
+        let taskID: UUID?
+        let ask: AgentInbox.Ask?
+        switch front.source {
+        case .taskApproval(let id), .taskInput(let id), .missionPerson(let id): taskID = id; ask = nil
+        case .agentAsk(let openAsk): taskID = nil; ask = openAsk
+        default: taskID = nil; ask = nil
+        }
+        return Satellite(taskID: taskID, ask: ask, count: tray.count, label: "\(front.title) \(front.badge)")
     }
 
     private var wantedRight: Satellite? {
@@ -71,12 +90,28 @@ struct NotchSatellites: View {
         .onDisappear { controller.setSatellitesFollowShell(false) }
         .onChange(of: wantedLeft) { _, _ in sync(animated: true) }
         .onChange(of: wantedRight) { _, _ in sync(animated: true) }
+        .task(id: traySnapshot.nextExpiry) {
+            guard let expiry = traySnapshot.nextExpiry else { return }
+            let delay = max(0.05, expiry.timeIntervalSinceNow + 0.05) // pattern-ok:
+            try? await Task.sleep(for: .seconds(delay))
+            clockTick = Date()
+        }
+        .onChange(of: model.taskFlags) { _, _ in clockTick = Date() }
+        .onChange(of: AgentInboxModel.shared.asks.count) { _, _ in clockTick = Date() }
     }
 
     private func bubble<Content: View>(_ satellite: Satellite?, progress: Double, side: CGFloat, notch: CGRect, diameter: CGFloat,
                                        @ViewBuilder content: () -> Content) -> some View {
         Button {
-            if let satellite { controller.bubbleClicked(satellite.taskID, side: side) }
+            if let satellite {
+                if let taskID = satellite.taskID {
+                    controller.bubbleClicked(taskID, side: side)
+                } else if let ask = satellite.ask {
+                    controller.bubbleAskClicked(ask)
+                } else {
+                    controller.expand()
+                }
+            }
         } label: {
             content()
                 .frame(width: diameter, height: diameter)

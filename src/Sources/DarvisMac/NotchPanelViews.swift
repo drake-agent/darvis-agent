@@ -15,12 +15,18 @@ struct NotchCharacter: View {
     var body: some View {
         let center = self.center
         let state = controller.isMinimal ? controller.heldCharacterState ?? model.characterState : model.characterState
-        DarvisCharacter(state: state, diameter: diameter, color: DarvisCharacterColor.body(colorHex),
-                        animates: controller.characterAnimates, pokedAt: [pressedAt, colorChangedAt].compactMap { $0 }.max(),
-                        pointerMovedAt: DarvisCharacterMotion.isContinuous(state) ? nil : controller.pointerMovedAt,
-                        gaze: { controller.gaze(fromShellPoint: center) }, canvasDiameter: Self.openDiameter)
-            .position(center)
-            .opacity(controller.isPulling || (controller.isMinimal && controller.isBreathing) ? 0 : 1)
+        let hidden = controller.isPulling || (controller.isMinimal && controller.isBreathing)
+        ZStack(alignment: .topLeading) {
+            DarvisCharacter(state: state, diameter: diameter, color: DarvisCharacterColor.body(colorHex),
+                            animates: controller.characterAnimates, pokedAt: [pressedAt, colorChangedAt].compactMap { $0 }.max(),
+                            pointerMovedAt: DarvisCharacterMotion.isContinuous(state) ? nil : controller.pointerMovedAt,
+                            gaze: { controller.gaze(fromShellPoint: center) }, canvasDiameter: Self.openDiameter)
+                .position(center)
+            if controller.isMinimal {
+                NotchFoldedWaitingDot(model: model, center: center, diameter: diameter)
+            }
+        }
+            .opacity(hidden ? 0 : 1)
             .animation(.easeOut(duration: 0.1), value: controller.isBreathing)
             .allowsHitTesting(false)
             .onChange(of: colorHex) { _, _ in colorChangedAt = Date() }
@@ -44,15 +50,81 @@ struct NotchCharacter: View {
 struct NotchActivityTrack: View {
     var model: DarvisViewModel
     var topInset: CGFloat
-    private var attention: Bool { model.tasks.contains { $0.status == .awaitingInput || $0.status == .awaitingApproval } }
+    @State private var clockTick = Date()
+
+    private var tray: DecisionTray.Snapshot {
+        DecisionTray.snapshot(.init(
+            tasks: model.tasks,
+            asks: AgentInboxModel.shared.asks,
+            sessions: AgentInboxModel.shared.summary.waiting,
+            dasks: LaunchMode.isPlain && DasksTurnsModel.shared.enabled ? DasksTurnsModel.shared.turns : [],
+            goals: LaunchMode.isPlain ? GoalCenter.shared.waitingGoals : [],
+            now: clockTick
+        ))
+    }
 
     var body: some View {
-        if attention {
-            DarvisNotchTrack(topInset: topInset)
-                .stroke(DarvisTheme.attention(for: .dark),
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                .allowsHitTesting(false).accessibilityHidden(true)
+        let current = tray
+        Group {
+            if current.hasWaiting {
+                DarvisNotchTrack(topInset: topInset)
+                    .stroke(DarvisTheme.attention(for: .dark),
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
+        .task(id: current.nextExpiry) {
+            guard let expiry = current.nextExpiry else { return }
+            let delay = max(0.05, expiry.timeIntervalSinceNow + 0.05) // pattern-ok:
+            try? await Task.sleep(for: .seconds(delay))
+            clockTick = Date()
+        }
+        .onChange(of: model.taskFlags) { _, _ in clockTick = Date() }
+        .onChange(of: AgentInboxModel.shared.asks.count) { _, _ in clockTick = Date() }
+    }
+}
+
+struct NotchFoldedWaitingDot: View {
+    var model: DarvisViewModel
+    var center: CGPoint
+    var diameter: CGFloat
+    @State private var clockTick = Date()
+
+    static func snapshot(model: DarvisViewModel, now: Date = Date()) -> DecisionTray.Snapshot {
+        DecisionTray.snapshot(.init(
+            tasks: model.tasks,
+            asks: AgentInboxModel.shared.asks,
+            sessions: AgentInboxModel.shared.summary.waiting,
+            dasks: LaunchMode.isPlain && DasksTurnsModel.shared.enabled ? DasksTurnsModel.shared.turns : [],
+            goals: LaunchMode.isPlain ? GoalCenter.shared.waitingGoals : [],
+            now: now
+        ))
+    }
+
+    private var tray: DecisionTray.Snapshot { Self.snapshot(model: model, now: clockTick) }
+
+    var body: some View {
+        let current = tray
+        Group {
+            if current.hasWaiting {
+                let offset = diameter * 0.36
+                Circle()
+                    .fill(DarvisTheme.attention(for: .dark))
+                    .frame(width: 7, height: 7) // design-ok:
+                    .overlay(Circle().strokeBorder(.black, lineWidth: 1.5)) // design-ok:
+                    .position(x: center.x + offset, y: center.y - offset)
+                    .accessibilityHidden(true)
+            }
+        }
+        .allowsHitTesting(false)
+        .task(id: current.nextExpiry) {
+            guard let expiry = current.nextExpiry else { return }
+            let delay = max(0.05, expiry.timeIntervalSinceNow + 0.05) // pattern-ok:
+            try? await Task.sleep(for: .seconds(delay))
+            clockTick = Date()
+        }
+        .onChange(of: model.taskFlags) { _, _ in clockTick = Date() }
+        .onChange(of: AgentInboxModel.shared.asks.count) { _, _ in clockTick = Date() }
     }
 }
 
@@ -83,9 +155,14 @@ struct NotchLiveLine: View {
                 .padding(.trailing, NotchPanelController.wingGap)
                 .frame(width: width, alignment: .trailing)
             Color.clear.frame(width: hardwareWidth)
-            timer
-                .padding(.leading, NotchPanelController.wingGap)
-                .frame(width: width, alignment: .leading)
+            HStack(spacing: NotchPanelController.liveSpacing) {
+                if let added = line.added, let removed = line.removed {
+                    diffCounts(added: added, removed: removed)
+                }
+                timer
+            }
+            .padding(.leading, NotchPanelController.wingGap)
+            .frame(width: width, alignment: .leading)
         }
         .accessibilityHidden(true)
     }
@@ -117,25 +194,29 @@ struct NotchLiveLine: View {
 
     private var stepContent: some View {
         HStack(spacing: NotchPanelController.liveSpacing) {
-            Text(verbatim: stepText)
+            Text(verbatim: line.text)
                 .font(Font(NotchPanelController.stripFont))
                 .foregroundStyle(.white)
                 .lineLimit(1).truncationMode(.tail)
                 .frame(width: stepTextWidth, alignment: .leading)
             if hardwareWidth == 0, let added = line.added, let removed = line.removed {
-                HStack(spacing: DarvisSpace.tight.value) {
-                    Text(verbatim: "+\(added)").foregroundStyle(DarvisTheme.success(for: .dark))
-                    Text(verbatim: "−\(removed)").foregroundStyle(DarvisTheme.error(for: .dark))
-                }
-                .font(Font(NotchPanelController.liveTimerFont))
-                .fixedSize()
+                diffCounts(added: added, removed: removed)
             }
         }
     }
 
-    private var stepText: String { hardwareWidth > 0 ? line.verb : line.text }
+    private func diffCounts(added: Int, removed: Int) -> some View {
+        HStack(spacing: DarvisSpace.tight.value) {
+            Text(verbatim: "+\(added)").foregroundStyle(DarvisTheme.success(for: .dark))
+            Text(verbatim: "−\(removed)").foregroundStyle(DarvisTheme.error(for: .dark))
+        }
+        .font(Font(NotchPanelController.liveTimerFont))
+        .monospacedDigit()
+        .fixedSize()
+    }
+
     private var stepTextWidth: CGFloat {
-        hardwareWidth > 0 ? NotchPanelController.textWidth(line.verb) : NotchPanelController.stripMeasure(line.text)
+        hardwareWidth > 0 ? NotchPanelController.liveWingTextWidth(line) : NotchPanelController.stripMeasure(line.text)
     }
 
     @ViewBuilder private var timer: some View {

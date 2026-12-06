@@ -101,7 +101,7 @@ extension SelfTest {
         let planChain = try await keepGoingChain(store, root: planTask.id, length: 2, through: 1)
         let resume = try keepGoingCalls(project, "thread/resume").last.flatMap { $0.data(using: .utf8) }
             .flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["params"] as? [String: Any] ?? [:]
-        try require(planChain[1].agentMode == .plan && resume["sandbox"] as? String == "read-only" && resume["approvalPolicy"] as? String == "never"
+        try require(planChain[1].agentMode == .plan && resume["permissions"] as? String == "darvis" && resume["sandbox"] == nil && resume["approvalPolicy"] as? String == "never"
                     && (resume["developerInstructions"] as? String)?.contains(AgentMode.plan.instruction(for: .codex)!) == true,
                     "K5 the continuation runs in 계획 (read-only): \(resume)")
         print("PASS: K5 a 계획-mode Codex run continues in 계획 mode (read-only sandbox)")

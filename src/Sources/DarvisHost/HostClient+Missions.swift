@@ -212,7 +212,7 @@ extension HostClient {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 conversationApprovals[record.id] = (approval.id, continuation)
-                withRunning(record.id) { $0.approvalGate = (approval.id, AppLaunchGate()) }
+                withRunning(record.id) { $0.approvalGate = (approval.id, AppLaunchGate(trace: record.id)) }
                 Task { await publishConversationApproval(approval, record: record) }
             }
         } onCancel: {
@@ -233,29 +233,32 @@ extension HostClient {
     private func expireConversationApproval(_ id: UUID, approvalID: UUID) async {
         guard conversationApprovals[id]?.id == approvalID, let gate = running[id]?.approvalGate, gate.id == approvalID, gate.gate.dispatch({}) else { return }
         if let recorded = await recordedConfirmation(id, approvalID: approvalID) {
-            handOffConversationDecision(id, approvalID: approvalID, recorded)
+            handOffConversationDecision(id, approvalID: approvalID, recorded, gate: gate.gate)
             return
         }
         do { try await store.resolveApproval(id, approvalID: approvalID); notifyChanged() }
         catch { persistenceFaults[id] = error.localizedDescription }
         if let recorded = await recordedConfirmation(id, approvalID: approvalID) {
-            handOffConversationDecision(id, approvalID: approvalID, recorded)
+            handOffConversationDecision(id, approvalID: approvalID, recorded, gate: gate.gate)
             return
         }
         settleConversationApproval(id, approvalID: approvalID, .success(.expired))
     }
-    private func recordedConfirmation(_ id: UUID, approvalID: UUID) async -> ConversationConfirmation? {
-        guard let exchange = await store.get(id)?.approvalHistory?.last(where: {
-            $0.submission.approvalID == approvalID && $0.automatic != true
-        }) else { return nil }
-        return exchange.submission.decision == .decline ? .declined : .accepted
+    private func recordedConfirmation(_ id: UUID, approvalID: UUID) async -> CodexApprovalSubmission? {
+        await store.get(id)?.approvalHistory?.last(where: { $0.submission.approvalID == approvalID && $0.automatic != true })?.submission
     }
-    private func handOffConversationDecision(_ id: UUID, approvalID: UUID, _ confirmation: ConversationConfirmation) {
-        conversationDecisionHandedOff[id] = approvalID
-        settleConversationApproval(id, approvalID: approvalID, .success(confirmation))
+    private func handOffConversationDecision(_ id: UUID, approvalID: UUID, _ submission: CodexApprovalSubmission, gate: AppLaunchGate) {
+        guard !gate.isCancelled else {
+            settleConversationApproval(id, approvalID: approvalID, .failure(CancellationError())); return
+        }
+        guard conversationApprovals[id]?.id == approvalID else { return }
+        handedOffDecisions.insert(HandedOffDecision(task: id, approval: approvalID))
+        gate.recordDispatch(submission, source: "conversation")
+        settleConversationApproval(id, approvalID: approvalID, .success(submission.decision == .decline ? .declined : .accepted))
     }
     func noteConversationDecision(_ current: TaskRecord, submission: CodexApprovalSubmission) {
-        if submission.decision == .acceptForSession, let approval = current.pendingApproval, let key = CallApproval.standingKey(approval) {
+        if submission.decision == .acceptForSession, conversations[current.id] != nil,
+           let approval = current.pendingApproval, let key = CallApproval.standingKey(approval) {
             conversationStanding[current.id, default: []].insert(key)
         }
         if let approval = current.pendingApproval { workDecision(approval, decision: submission.decision, record: current.id) }
@@ -264,7 +267,7 @@ extension HostClient {
         let confirmation: ConversationConfirmation = submission.decision == .decline ? .declined : .accepted
         guard let pending = conversationApprovals[id], pending.id == submission.approvalID else { return true }
         guard let gate = running[id]?.approvalGate, gate.id == submission.approvalID else { return false }
-        switch gate.gate.claim() {
+        switch gate.gate.claim(recording: submission, source: "conversation") {
         case .cancelled: return false
         case .won, .alreadyDispatched:
             conversationSpokenDecision[id] = submission.spoken == true
@@ -275,6 +278,11 @@ extension HostClient {
     package func setAfterApprovalClaimed(_ hook: (@Sendable () async -> Void)?) { afterApprovalClaimed = hook }
     package func expireConversationApprovalForTesting(_ id: UUID, approvalID: UUID) async {
         await expireConversationApproval(id, approvalID: approvalID)
+    }
+    package func conversationTaskLiveForTesting(_ id: UUID) -> Bool { running[id] != nil || conversations[id] != nil || reads[id] != nil }
+    package func conversationStandingForTesting(_ id: UUID) -> Set<String> { conversationStanding[id] ?? [] }
+    package func noteConversationDecisionForTesting(_ record: TaskRecord, submission: CodexApprovalSubmission) {
+        noteConversationDecision(record, submission: submission)
     }
     package func approvalGateCountForTesting() -> Int { running.values.filter { $0.approvalGate != nil }.count }
     package func handleChromeForTesting(_ event: ChromeInteractionEvent, record: TaskRecord) async {

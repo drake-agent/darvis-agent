@@ -64,6 +64,10 @@ public actor GoalHeartbeat: GoalControlling {
         self.store = store; self.now = now; self.timeZone = timeZone; self.skip = skip; self.runner = run; self.deliver = deliver
     }
 
+    public func setOnChange(_ handler: (@Sendable () -> Void)?) async {
+        await store.setOnChange(handler)
+    }
+
     public func launch() async {
         guard await store.health() == .ok, await store.state().goals.contains(where: { $0.checkStartedAt != nil }) else { return }
         let at = now()
@@ -207,7 +211,7 @@ public actor GoalHeartbeat: GoalControlling {
         switch conversation {
         case .gpt: agent = .codex
         case .claude: agent = .claude
-        case .local: agent = nil
+        case .antigravity, .local: agent = nil
         }
         return agent.flatMap { UsageGauge.skipReason(snapshot, agent: $0, now: now) }
     }

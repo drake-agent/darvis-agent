@@ -76,7 +76,7 @@ public struct LivePageBlocksView: View {
     }
 
     static func attributed(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        AnswerText.attributed(text)
     }
 }
 
@@ -150,10 +150,16 @@ struct LivePageCellField: View {
 }
 
 public enum LivePageLines {
-    public static func time(_ date: Date) -> String {
+    private static let timeLock = NSLock()
+    nonisolated(unsafe) private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "ko_KR"); f.dateFormat = "M월 d일 HH:mm"
-        return f.string(from: date)
+        f.locale = Locale(identifier: "ko_KR")
+        f.dateFormat = "M월 d일 HH:mm"
+        return f
+    }()
+
+    public static func time(_ date: Date) -> String {
+        timeLock.withLock { timeFormatter.string(from: date) }
     }
 
     public static func status(_ page: LivePage) -> [String] {

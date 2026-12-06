@@ -20,6 +20,7 @@ extension RemoteClient: PageSource {}
     @ObservationIgnored private var source: (any PageSource)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var detailRequest: UUID?
+    @ObservationIgnored private var cachedPages: [String: LivePage] = [:]
 
     public init() {}
 
@@ -28,6 +29,7 @@ extension RemoteClient: PageSource {}
         detailRequest = nil
         self.source = source
         supports = false; summaries = []; open = nil; notice = nil; readFailure = nil
+        cachedPages = [:]
         guard source != nil, !DarvisProfile.isGuest else { return }
         Task { await checkSupport() }
     }
@@ -49,6 +51,8 @@ extension RemoteClient: PageSource {}
             let list = try await source.pageList()
             guard mine == generation else { return }
             summaries = list; notice = nil
+            let liveIDs = Set(list.map(\.id))
+            cachedPages = cachedPages.filter { liveIDs.contains($0.key) }
         } catch {
             guard mine == generation else { return }
             notice = error.localizedDescription
@@ -59,11 +63,18 @@ extension RemoteClient: PageSource {}
         guard let source, !Task.isCancelled else { return }
         let request = UUID()
         detailRequest = request
-        open = nil
         readFailure = nil
+        if let cached = cachedPages[id],
+           let summary = summaries.first(where: { $0.id == id }),
+           summary.updated == cached.updated {
+            open = cached
+            return
+        }
+        open = nil
         do {
             let page = try await source.pageRead(id: id)
             guard detailRequest == request, !Task.isCancelled else { return }
+            cachedPages[id] = page
             open = page
         } catch {
             guard detailRequest == request, !Task.isCancelled else { return }

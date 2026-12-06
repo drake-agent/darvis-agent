@@ -10,6 +10,8 @@ enum ConversationEngineText {
     static let openAgentConnectEnglish = "Open Agent Connect"
     static let connectMore = "모델 더 연결하기"
     static let autoDetail = "Darvis가 고름"
+    static let cortexAutoTitle = "자동"
+    static let cortexAutoDetail = "Cortex · 본체"
     static let defaultModelDetail = "Darvis 기본"
     static let noDepth = "깊이 조절 없음"
     static let depthTitle = "생각 깊이"
@@ -61,6 +63,19 @@ extension DarvisViewModel {
         conversationEngineRevision += 1
     }
 
+    public func isConversationAutoRouted(defaults: UserDefaults = .standard) -> Bool {
+        _ = conversationEngineRevision
+        guard CortexConfig.autoRouteAvailableOnDevice(defaults) else { return false }
+        let settingsChoice = ModelPreferences(defaults: defaults).conversation
+        if settingsChoice == .local || settingsChoice == .antigravity { return false }
+        return !conversationEngines.isManuallyPicked(chain: conversationEngineRoot)
+    }
+
+    public func chooseConversationAuto() {
+        conversationEngines.clearPick(for: conversationEngineRoot)
+        conversationEngineRevision += 1
+    }
+
     public func openAgentConnect() { openSettings(page: .models) }
 }
 
@@ -95,29 +110,30 @@ struct ConversationEngineChip: View {
         let _ = settingsConversation
         let _ = pickRevision
         let engine = model.currentConversationEngine
+        let autoRouted = model.isConversationAutoRouted()
         let foreground = notch ? DarvisNotchStyle.accent : Color.primary
         Button { showsMenu.toggle() } label: {
             HStack(spacing: DarvisSpace.compact.value) {
-                Image(systemName: engine.billsAPIKey ? "key.fill" : "cpu")
+                Image(systemName: autoRouted ? "sparkles" : (engine.billsAPIKey ? "key.fill" : "cpu"))
                     .font(.caption2.weight(.semibold))
-                Text(verbatim: Self.chipTitle(engine))
+                Text(verbatim: autoRouted ? ConversationEngineText.cortexAutoTitle : Self.chipTitle(engine))
                     .font(.captionFloor.weight(.medium))
                     .lineLimit(1)
                     .contentTransition(.identity)
-                if engine.billsAPIKey { BillingBadge() }
+                if !autoRouted, engine.billsAPIKey { BillingBadge() }
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(foreground.opacity(0.55))
             }
             .foregroundStyle(foreground)
             .darvisPadding(.horizontal, .compact).frame(minHeight: 28)
-            .background(Capsule().fill(foreground.opacity(0.08)))
+            .background(Capsule().fill(notch ? Color.clear : foreground.opacity(DarvisOpacity.edge.value)))
             .contentShape(Capsule())
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.accessibilityLabel(engine))
+            .accessibilityLabel(autoRouted ? "\(ConversationEngineText.menuTitle): \(ConversationEngineText.cortexAutoTitle) (\(ConversationEngineText.cortexAutoDetail))" : Self.accessibilityLabel(engine))
         }
         .buttonStyle(.plain)
         .fixedSize()
         .disabled(!model.canChangeFollowUpTarget && !model.isDemo)
-        .accessibilityLabel(Self.accessibilityLabel(engine))
+        .accessibilityLabel(autoRouted ? "\(ConversationEngineText.menuTitle): \(ConversationEngineText.cortexAutoTitle) (\(ConversationEngineText.cortexAutoDetail))" : Self.accessibilityLabel(engine))
         .accessibilityHint(Self.hasDepth(engine) ? "이 대화의 답 모델, 생각 깊이 바꾸기" : "이 대화의 답 모델 바꾸기")
         .popover(isPresented: $showsMenu, arrowEdge: Self.menuEdge) {
             ConversationModelMenu(model: model) { showsMenu = false }
@@ -169,19 +185,37 @@ package struct ConversationModelMenu: View {
     package var body: some View {
         let _ = revision
         let engine = model.currentConversationEngine
+        let cortexAutoAvailable = CortexConfig.autoRouteAvailableOnDevice(defaults)
+        let autoActive = model.isConversationAutoRouted(defaults: defaults)
         let choices = model.conversationEngineChoices.filter(model.isConversationEngineReady)
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: DarvisSpace.hairline.value) {
                 ConversationMenuHeader(text: ConversationEngineText.menuTitle)
+                if cortexAutoAvailable {
+                    ConversationMenuRow(
+                        title: ConversationEngineText.cortexAutoTitle,
+                        detail: Self.showsModelID ? ConversationEngineText.cortexAutoDetail : nil,
+                        selected: autoActive,
+                        systemImage: "sparkles"
+                    ) {
+                        model.chooseConversationAuto()
+                        revision += 1
+                        onDone()
+                    }
+                    .accessibilityHint("Cortex 자동 라우팅과 영속 본체 사용")
+                    Divider().darvisPadding(.vertical, .tight)
+                }
                 ForEach(choices) { choice in
                     if ConversationModelPick.hasPicks(choice) {
                         ConversationMenuHeader(text: ConversationEngineChip.rowTitle(choice))
-                        modelRow(choice, id: nil, current: engine)
+                        if !cortexAutoAvailable {
+                            modelRow(choice, id: nil, current: engine, autoActive: autoActive)
+                        }
                         ForEach(ConversationModelPick.models(for: choice)) { option in
-                            modelRow(choice, id: option.id, current: engine)
+                            modelRow(choice, id: option.id, current: engine, autoActive: autoActive)
                         }
                     } else {
-                        ConversationMenuRow(title: ConversationEngineChip.rowTitle(choice), detail: nil, selected: choice == engine) {
+                        ConversationMenuRow(title: ConversationEngineChip.rowTitle(choice), detail: nil, selected: !autoActive && choice == engine) {
                             model.chooseConversationEngine(choice)
                             onDone()
                         }
@@ -204,7 +238,7 @@ package struct ConversationModelMenu: View {
                 ConversationMenuHeader(text: "\(ConversationEngineText.depthTitle) · \(engine.title)")
                 if ConversationModelPick.hasPicks(engine) {
                     let picked = ConversationModelPick.effort(for: engine, defaults: defaults)
-                    ForEach([String?.none] + ConversationModelPick.efforts.map(Optional.some), id: \.self) { effort in
+                    ForEach([String?.none] + ConversationModelPick.efforts(for: engine).map(Optional.some), id: \.self) { effort in
                         ConversationMenuRow(title: ConversationModelPick.effortTitle(effort), detail: effort ?? ConversationEngineText.autoDetail,
                                             selected: effort == picked) {
                             ConversationModelPick.setEffort(effort, for: engine, defaults: defaults)
@@ -236,8 +270,8 @@ package struct ConversationModelMenu: View {
     static let showsModelID = true
     #endif
 
-    private func modelRow(_ choice: ConversationEngine, id: String?, current: ConversationEngine) -> some View {
-        let selected = choice == current && ConversationModelPick.model(for: choice, defaults: defaults) == id
+    private func modelRow(_ choice: ConversationEngine, id: String?, current: ConversationEngine, autoActive: Bool) -> some View {
+        let selected = !autoActive && choice == current && ConversationModelPick.model(for: choice, defaults: defaults) == id
         return ConversationMenuRow(title: ConversationModelPick.modelTitle(id, engine: choice),
                                    detail: Self.showsModelID ? (id ?? ConversationEngineText.defaultModelDetail) : nil,
                                    selected: selected) {

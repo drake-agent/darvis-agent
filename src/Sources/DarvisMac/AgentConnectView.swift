@@ -27,7 +27,7 @@ import DarvisUI
         self.mock = mock
         let suite = mock && defaults == nil ? "app.darvis.agent-connect-mock.\(UUID().uuidString)" : nil
         mockSuite = suite
-        self.defaults = defaults ?? suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
+        self.defaults = defaults ?? suite.flatMap(ScratchDefaults.suite) ?? .standard
         let store = store ?? (mock ? MemoryAgentKeyStore() : KeychainAgentKeyStore())
         let transport = transport ?? (mock ? MockPingTransport() : URLSessionPingTransport())
         self.store = store
@@ -43,7 +43,7 @@ import DarvisUI
     }
 
     deinit {
-        if let mockSuite { defaults.removePersistentDomain(forName: mockSuite) }
+        if let mockSuite { ScratchDefaults.discard(mockSuite) }
     }
 
     func phase(_ provider: AgentProvider) -> AgentConnectPhase { phases[provider] ?? .idle }

@@ -9,11 +9,14 @@ public struct PhoneOutboxItem: Codable, Equatable, Sendable {
     public var held: Bool?
     public var editText: String?
     public var attempted: Bool?
-    public init(id: UUID = UUID(), text: String, followUpTaskID: UUID?, createdAt: Date = Date()) {
+    public var composerMode: ComposerMode?
+    public init(id: UUID = UUID(), text: String, followUpTaskID: UUID?, createdAt: Date = Date(),
+                composerMode: ComposerMode? = nil) {
         self.id = id; self.text = text; self.followUpTaskID = followUpTaskID; self.createdAt = createdAt
+        self.composerMode = composerMode
     }
     func edited(_ words: String) -> PhoneOutboxItem {
-        PhoneOutboxItem(id: id, text: words, followUpTaskID: followUpTaskID, createdAt: createdAt)
+        PhoneOutboxItem(id: id, text: words, followUpTaskID: followUpTaskID, createdAt: createdAt, composerMode: composerMode)
     }
 }
 
@@ -116,7 +119,8 @@ extension DarvisViewModel {
 
     func queueWhileDisconnected(_ text: String) -> Bool {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, !isDemo, let outbox, outbox.append(PhoneOutboxItem(text: words, followUpTaskID: followUpTaskID)) else { return false }
+        guard !words.isEmpty, !isDemo, let outbox,
+              outbox.append(PhoneOutboxItem(text: words, followUpTaskID: followUpTaskID, composerMode: composerMode)) else { return false }
         draft = ""
         followUpTaskID = nil
         errorMessage = Self.outboxNotice(outbox.items.count)

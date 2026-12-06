@@ -56,7 +56,7 @@ extension SelfTest {
             let body: Any = path.hasSuffix("/api/asks") ? ["items": []] as Any : path.hasSuffix("/api/tasks") ? cards as Any : cards[0] as Any
             return (try JSONSerialization.data(withJSONObject: body), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
-        let defaults = UserDefaults(suiteName: "darvis-live-pages-\(UUID().uuidString)")!
+        let defaults = ScratchDefaults.suite("darvis-live-pages-\(UUID().uuidString)")!
         defaults.set("http://127.0.0.1:47999", forKey: DasksBoardClient.boardKey)
         let board = LivePageBoard(board: { DasksBoardClient.savedBoard(defaults) }, transport: transport)
         for kind in [LivePageKind.dasksBoard, .dasksWaiting, .dasksCard("darvis.t-one")] { _ = try await board.build(kind, now: Date(), zone: .current) }

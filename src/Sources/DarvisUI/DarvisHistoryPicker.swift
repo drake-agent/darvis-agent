@@ -3,6 +3,8 @@ import DarvisCore
 
 struct DarvisHistoryPicker: View {
     @Bindable var model: DarvisViewModel
+    var inline: Bool = false
+    var onDismiss: (() -> Void)? = nil
     @State private var query = ""
     @State private var showsOlder = false
     @FocusState private var searchFocused: Bool
@@ -11,11 +13,11 @@ struct DarvisHistoryPicker: View {
     private enum Source: Hashable { case darvis, codex, claude }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+        let content = VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
             #if !os(macOS)
             HStack {
                 Spacer()
-                Button { model.showTaskPicker = false } label: {
+                Button { model.showTaskPicker = false; onDismiss?() } label: {
                     Image(systemName: "xmark.circle.fill").font(.title2)
                         .symbolRenderingMode(.hierarchical).foregroundStyle(.darvisSecondary)
                 }
@@ -46,7 +48,10 @@ struct DarvisHistoryPicker: View {
             }.frame(maxHeight: .infinity).scrollIndicators(.visible)
             Divider()
             Button {
-                if model.startNewConversation() { query = "" }
+                if model.startNewConversation() {
+                    query = ""
+                    onDismiss?()
+                }
             } label: {
                 Label("새 대화", systemImage: "plus")
                     .font(.callout.weight(.medium))
@@ -56,13 +61,27 @@ struct DarvisHistoryPicker: View {
             .buttonStyle(.darvisPress).disabled(!model.canChangeFollowUpTarget)
             .accessibilityHint("현재 글은 유지하고 이전 대화와의 연결을 해제합니다")
         }
-        .padding(DarvisTheme.horizontalPadding)
-        .frame(minWidth: 300, idealWidth: 360, maxWidth: 420)
-        .frame(minHeight: 320, idealHeight: 440, maxHeight: 520)
-        .darvisCanvas()
+
+        Group {
+            if inline {
+                content
+                    .padding(.horizontal, DarvisTheme.notchInset)
+                    .darvisPadding(.bottom, .regular)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                content
+                    .padding(DarvisTheme.horizontalPadding)
+                    .frame(minWidth: 300, idealWidth: 360, maxWidth: 420)
+                    .frame(minHeight: 320, idealHeight: 440, maxHeight: 520)
+                    .darvisCanvas()
+            }
+        }
         .onAppear { query = ""; showsOlder = false; searchFocused = true }
         #if os(macOS)
-        .onExitCommand { model.showTaskPicker = false }
+        .onExitCommand {
+            model.showTaskPicker = false
+            onDismiss?()
+        }
         #endif
     }
 
@@ -145,6 +164,7 @@ struct DarvisHistoryPicker: View {
         }
         model.viewTask(task.id)
         query = ""
+        onDismiss?()
     }
 
     private func detail(_ task: TaskRecord) -> String? {
@@ -207,7 +227,10 @@ struct DarvisHistoryPicker: View {
     }
 
     private func sessionRow(_ session: AgentSession) -> some View {
-        Button { model.selectAgentSession(session) } label: {
+        Button {
+            model.selectAgentSession(session)
+            onDismiss?()
+        } label: {
             HStack(spacing: DarvisSpace.regular.value) {
                 Image(systemName: DarvisTheme.kindSymbol(session.kind)).font(.caption).foregroundStyle(.darvisSecondary).frame(width: 18)
                 VStack(alignment: .leading, spacing: DarvisSpace.hairline.value) {

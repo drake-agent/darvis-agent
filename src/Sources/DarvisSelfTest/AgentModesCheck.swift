@@ -7,7 +7,7 @@ extension SelfTest {
     static let agentModesBaseNarration = "작업 중에는 다음에 할 일을 한국어 한 문장으로 먼저 말하고, 여러 단계면 계획(할 일 목록)을 먼저 세워 주세요."
         + "\n\n" + AgentOutcome.instruction
     static let agentModesBaseCodexParams: [String: Any] = [
-        "cwd": "<project>", "sandbox": "read-only", "approvalPolicy": "on-request", "developerInstructions": agentModesBaseNarration
+        "cwd": "<project>", "permissions": "darvis", "approvalPolicy": "on-request", "developerInstructions": agentModesBaseNarration
     ]
     static let agentModesBaseClaudeArguments: [String] = [
         "--print", "--verbose", "--output-format", "stream-json", "--safe-mode", "--restricted",
@@ -302,7 +302,7 @@ extension SelfTest {
 
     static func agentModesRequireReadOnly(_ params: [String: Any], instruction: String, method: String, expected: String) throws {
         try require(method == expected, "\(expected) expected, got \(method)")
-        try require(params["sandbox"] as? String == "read-only" && params["approvalPolicy"] as? String == "never", "read-only and never: \(params)")
+        try require(params["permissions"] as? String == "darvis" && params["sandbox"] == nil && params["approvalPolicy"] as? String == "never", "read-only profile and never: \(params)")
         let servers = ((params["config"] as? [String: Any])?["mcp_servers"] as? [String: Any]) ?? [:]
         try require(Set(servers.keys) == ["alpha", "beta"]
                     && servers.values.allSatisfy { NSDictionary(dictionary: $0 as? [String: Any] ?? [:]).isEqual(to: ["enabled": false]) },

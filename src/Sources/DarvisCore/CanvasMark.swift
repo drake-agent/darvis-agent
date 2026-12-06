@@ -63,6 +63,48 @@ public struct CanvasMark: Sendable, Equatable, Identifiable {
         return best.node
     }
 
+    public static func targets(points: [CGPoint], nodes: [CanvasNodeFrame]) -> [CanvasNodeFrame] {
+        guard let box = Self.box(points), !nodes.isEmpty else { return [] }
+        var seen: Set<String> = []
+        var ordered: [CanvasNodeFrame] = []
+
+        func hit(at point: CGPoint) {
+            guard let node = nodes.filter({ $0.frame.contains(point) }).min(by: { area($0.frame) < area($1.frame) }) else { return }
+            if seen.insert(node.id).inserted { ordered.append(node) }
+        }
+
+        if let first = points.first { hit(at: first) }
+        for index in 1..<points.count {
+            let a = points[index - 1], b = points[index]
+            let dist = hypot(b.x - a.x, b.y - a.y)
+            let steps = max(1, Int((dist / 8).rounded(.up)))
+            for s in 1...steps {
+                let t = CGFloat(s) / CGFloat(steps)
+                hit(at: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            }
+        }
+
+        let diag = hypot(box.width, box.height)
+        if points.count >= 4, diag > 0, let first = points.first, let last = points.last,
+           hypot(last.x - first.x, last.y - first.y) <= diag * 0.35 {
+            let enclosed = nodes.filter { node in
+                let center = CGPoint(x: node.frame.midX, y: node.frame.midY)
+                if box.contains(center) { return true }
+                let nodeArea = area(node.frame)
+                return nodeArea > 0 && area(node.frame.intersection(box)) / nodeArea >= 0.5
+            }.sorted { lhs, rhs in
+                if abs(lhs.frame.minY - rhs.frame.minY) > 12 { return lhs.frame.minY < rhs.frame.minY }
+                return lhs.frame.minX < rhs.frame.minX
+            }
+            for node in enclosed where seen.insert(node.id).inserted {
+                ordered.append(node)
+            }
+        }
+
+        if ordered.count >= 2 { return ordered }
+        return target(box, nodes: nodes).map { [$0] } ?? []
+    }
+
     public static func box(_ points: [CGPoint]) -> CGRect? {
         guard let first = points.first else { return nil }
         var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y

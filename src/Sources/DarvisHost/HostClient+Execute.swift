@@ -9,7 +9,7 @@ extension HostClient {
             launchGates.removeValue(forKey: record.id)
             reads.removeValue(forKey: record.id)
             conversations.removeValue(forKey: record.id)
-            conversationDecisionHandedOff.removeValue(forKey: record.id)
+            conversationStanding.removeValue(forKey: record.id)
             if record.kind == .mission, missionAgents[record.id] == nil { endMission(record) }
             if [.conversation, .workPlan, .readChromeTab].contains(record.kind) {
                 if let pending = conversationApprovals[record.id] { settleConversationApproval(record.id, approvalID: pending.id, .failure(CancellationError())) }
@@ -65,7 +65,8 @@ extension HostClient {
                                            error: state.isComplete ? nil : "끝내지 못한 작업이 있어요. 각 작업의 이유와 보존된 결과를 확인해 주세요.")
                 notifyChanged()
             } else if record.kind == .conversation {
-                if !withoutStandingRules.contains(record.id) { irreversible.newMessage() }
+                let interactive = !withoutStandingRules.contains(record.id)
+                if interactive { irreversible.newMessage() }
                 let context = try await conversationContext(for: record)
                 let chain = try await conversationRoot(for: record)
                 let waiting = await store.all().contains { $0.id != record.id && [.awaitingApproval, .awaitingInput].contains($0.status) }
@@ -83,6 +84,7 @@ extension HostClient {
                 }
                 let answer = ConversationAnswer()
                 let spoken = spokenRequests.remove(record.requestID) != nil
+                let submittedInstant = submittedAt.removeValue(forKey: record.requestID)
                 let startEngine = startEngines.removeValue(forKey: record.requestID)
                 let turnPick = turnPicks.removeValue(forKey: record.requestID)
                 let activity: @Sendable (String) async -> Void = { [weak self] tool in await self?.conversationActivity(tool, record: record) }
@@ -94,32 +96,51 @@ extension HostClient {
                 let snapshot = await moment?.capture()
                 let momentAllowed = moment?.enabled ?? { MomentContext.isEnabled() }
                 let progress: @Sendable (String) async -> Void = { [weak self] text in await self?.conversationProgress(text, record: record) }
-                let reply: @Sendable () async throws -> String = {
-                    try await ConversationTurn.$turnEngine.withValue(turnEngine) { try await ConversationTurn.$pick.withValue(turnPick) {
-                        try await conversation.reply(to: record.prompt, context: context, chain: chain, progress: progress)
-                    } }
+                let replyWithRoute: @Sendable () async throws -> String = {
+                    try await ConversationTurn.$turnEngine.withValue(turnEngine) {
+                        try await ConversationTurn.$pick.withValue(turnPick) {
+                            try await ConversationTurn.$startEngine.withValue(startEngine) {
+                                try await ConversationTurn.$botContext.withValue(record.botContext) {
+                                    try await conversation.reply(to: record.prompt, context: context, chain: chain, progress: progress)
+                                }
+                            }
+                        }
+                    }
                 }
-                do {
-                    let reply = try await ConversationTurn.$momentAllowed.withValue(momentAllowed) { try await ConversationTurn.$moment.withValue(snapshot) {
-                      try await ConversationAnswer.$current.withValue(answer) {
-                        try await ConversationTools.$confirmation.withValue(confirm) { try await ConversationTools.$work.withValue(work) {
+                let replyWithTurn: @Sendable () async throws -> String = {
+                    try await ConversationTurn.$id.withValue(record.id) {
+                        try await ConversationTurn.$chain.withValue(chain) {
+                            try await ConversationTurn.$interactive.withValue(interactive) {
+                                try await ConversationTurn.$submittedAt.withValue(submittedInstant) {
+                                    try await replyWithRoute()
+                                }
+                            }
+                        }
+                    }
+                }
+                let replyWithTools: @Sendable () async throws -> String = {
+                    try await ConversationTools.$confirmation.withValue(confirm) {
+                        try await ConversationTools.$work.withValue(work) {
                             try await ConversationTools.$activity.withValue(activity) {
                                 try await ConversationTurn.$spoken.withValue(spoken) {
                                     try await ConversationTurn.$attachments.withValue(record.attachments ?? []) {
                                         try await ConversationTurn.$decisionPending.withValue(decisionPending) {
-                                            try await ConversationTurn.$id.withValue(record.id) {
-                                                try await ConversationTurn.$startEngine.withValue(startEngine) {
-                                                  try await ConversationTurn.$botContext.withValue(record.botContext) {
-                                                    try await reply()
-                                                  }
-                                                }
-                                            }
+                                            try await replyWithTurn()
                                         }
                                     }
                                 }
                             }
-                        } }
-                    } } }
+                        }
+                    }
+                }
+                do {
+                    let reply: String = try await ConversationTurn.$momentAllowed.withValue(momentAllowed) {
+                        try await ConversationTurn.$moment.withValue(snapshot) {
+                            try await ConversationAnswer.$current.withValue(answer) {
+                                try await replyWithTools()
+                            }
+                        }
+                    }
                     let result = IrreversibleGate.answer(reply, adding: wholeDraftAccepted.removeValue(forKey: record.id) ?? [])
                     try Task.checkCancellation()
                     _ = try await store.update(record.id, generation: record.generation, status: .completed,
@@ -254,13 +275,20 @@ extension HostClient {
                 try refuseTerminalHeld(existingThread)
                 let afterFall = existingThread != nil ? await resumesFallenThread(record) : false
                 try await store.clearLaunchPending(record.id, generation: record.generation)
-                let session = CodexSession(executable: codexExecutable, project: directory, prompt: prompt,
-                                           existingThread: existingThread, requireIdle: record.externalAgentSession != nil || afterFall, inactivityTimeout: codexInactivityTimeout,
-                                           interruptGrace: codexInterruptGrace, conversationOnly: record.agentConversation == true,
-                                           mode: record.agentMode ?? .build, images: (record.attachments ?? []).map(\.path), logDirectory: logDirectory, trace: record.id,
-                                           modeInstruction: record.traceOf != nil ? CodeTrace.instruction : record.teamOf?.step == .attack ? TeamRun.attackInstruction : nil) { [weak self] event in
+                let modeInstruction = record.traceOf != nil ? CodeTrace.instruction : record.teamOf?.step == .attack ? TeamRun.attackInstruction : nil
+                let launch = codexLaunchOverride ?? CodexLaunch(
+                    cwd: directory.path, mode: record.agentMode ?? .build, conversation: record.agentConversation == true,
+                    thread: existingThread, requireIdle: record.externalAgentSession != nil || afterFall,
+                    images: (record.attachments ?? []).map(\.path), prompt: prompt, instruction: .init(modeInstruction), instructionDigest: "")
+                let session = CodexSession(executable: codexExecutable, project: codexLaunchOverride.map { URL(fileURLWithPath: $0.cwd) } ?? directory, prompt: launch.prompt,
+                                           existingThread: launch.thread, requireIdle: launch.requireIdle, inactivityTimeout: codexInactivityTimeout,
+                                           interruptGrace: codexInterruptGrace, conversationOnly: launch.conversation,
+                                           mode: launch.mode, images: launch.images, logDirectory: logDirectory, trace: record.id,
+                                           modeInstruction: codexLaunchOverride == nil ? modeInstruction : launch.instruction.text,
+                                           clock: sessionClock) { [weak self] event in
                     await self?.handle(event, record: record)
                 }
+                await session.setApprovalWindow(claudeApprovalWindow)
                 await session.setWorker(workerTag(record))
                 withRunning(record.id) { $0.codex = session }
                 guard let current = await store.get(record.id), current.generation == record.generation else {
@@ -277,6 +305,7 @@ extension HostClient {
                 _ = try await store.update(record.id, generation: record.generation, status: .failed, progress: "실행하지 못했어요", error: error.localizedDescription)
                 if [.conversation, .workPlan].contains(record.kind) { notifyChanged() }
             } catch { persistenceFaults[record.id] = error.localizedDescription }
+            if let hold = TimingFaults.shared.hold("host.execute.failed") { await hold(record.id) }
             if record.kind.isCodingAgent { await recordWorkReceiptAfterEnd(record.id) }
             if record.teamOf != nil { await crossReviewAfter(record.id) }
         }

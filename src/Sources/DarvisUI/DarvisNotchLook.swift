@@ -152,10 +152,10 @@ private struct NotchLookScreen: View {
                     .init(color: .black, location: DarvisNotchStyle.blackFadeEnd(glassIntensity)),
                     .init(color: .clear, location: 1)
                 ], startPoint: .top, endPoint: .bottom)
-                .frame(height: height * 0.42)
+                .frame(height: height * 0.72) // design-ok:
                 .frame(maxHeight: .infinity, alignment: .top)
                 .mask(DarvisNotchShape())
-                DarvisNotchShape.edge.stroke(.white.opacity(0.28), lineWidth: 0.5)
+                DarvisNotchShape.edge.stroke(.white.opacity(0.22), lineWidth: 0.5) // design-ok:
             }
             Capsule().fill(.white.opacity(0.7)).frame(width: width * 0.3, height: max(2, height * 0.05))
                 .padding(.top, height * 0.12)

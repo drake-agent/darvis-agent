@@ -11,7 +11,7 @@ public enum DarvisSelfEngine: String, Codable, Sendable, CaseIterable {
         switch conversation {
         case .gpt: self = .gpt
         case .claude: self = .claude
-        case .local: return nil
+        case .antigravity, .local: return nil
         }
     }
 

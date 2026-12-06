@@ -12,6 +12,7 @@ build/
 **/project.xcworkspace/
 /design/*
 !/design/COPY.md
+!/design/DESIGN.md
 !/design/statecharts/
 !/design/copy-baseline.tsv
 /research/*

@@ -87,6 +87,14 @@ public struct VoiceActivityDetector: Sendable, Equatable {
     private var silence: Double = 0
     private var voiced: Double = 0
     private var total: Double = 0
+    public private(set) var bargeInSegment = false
+    private var sustainedReported = false
+
+    public mutating func takeSustained(threshold: Double = BargeInDuck.cutVoiced) -> Bool {
+        guard inSpeech, bargeInSegment, !sustainedReported, voiced >= threshold else { return false }
+        sustainedReported = true
+        return true
+    }
 
     public init(config: Config = Config()) {
         self.config = config
@@ -97,7 +105,10 @@ public struct VoiceActivityDetector: Sendable, Equatable {
 
     public mutating func reset() {
         inSpeech = false; above = 0; silence = 0; voiced = 0; total = 0
+        bargeInSegment = false; sustainedReported = false
     }
+
+    public var isRising: Bool { !inSpeech && above > 0 }
 
     public mutating func feed(level: Double, duration: Double, speaking: Bool) -> Event {
         let margin = speaking ? config.speakingMargin : config.startMargin
@@ -108,6 +119,7 @@ public struct VoiceActivityDetector: Sendable, Equatable {
                     inSpeech = true
                     onsetLead = above
                     silence = 0; voiced = above; total = above; above = 0
+                    bargeInSegment = speaking; sustainedReported = false
                     return .started(bargeIn: speaking)
                 }
             } else {

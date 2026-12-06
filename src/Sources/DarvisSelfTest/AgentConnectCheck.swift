@@ -76,8 +76,8 @@ import DarvisUI
                 "bad key needs a new key; network and rate limit can retry")
 
     let suite = "app.darvis.selftest.agent-connect.\(UUID().uuidString)"
-    let defaults = try unwrapOrFail(UserDefaults(suiteName: suite), "defaults suite")
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = try unwrapOrFail(ScratchDefaults.suite(suite), "defaults suite")
+    defer { ScratchDefaults.discard(suite) }
     let transport = ScriptedPing()
     let store = MemoryAgentKeyStore()
     let claude = AgentConnector(provider: .claude, store: store, transport: transport, defaults: defaults)
@@ -365,8 +365,8 @@ import DarvisUI
         let voiceKeychain = FakeKeychain()
         let items = CloudVoiceKeychain.providerItems(switch: voiceKeychain.toggle, calls: voiceKeychain.calls)
         let suite = "darvis.selftest.cloud-voice-keys.\(UUID().uuidString)"
-        let voiceDefaults = try unwrapOrFail(UserDefaults(suiteName: suite), "defaults")
-        defer { voiceDefaults.removePersistentDomain(forName: suite) }
+        let voiceDefaults = try unwrapOrFail(ScratchDefaults.suite(suite), "defaults")
+        defer { ScratchDefaults.discard(suite) }
         let first = "xai-voice-A-" + UUID().uuidString
         let second = "xai-voice-B-" + UUID().uuidString
         try CloudVoiceKeychain.save(first, for: .xAI, defaults: voiceDefaults, items: items)
@@ -393,8 +393,8 @@ import DarvisUI
     await runtimeRow("R9") {
         for disconnects in [true, false] {
             let suite = "darvis.selftest.runtime-p1.\(UUID().uuidString)"
-            let rowDefaults = try unwrapOrFail(UserDefaults(suiteName: suite), "defaults")
-            defer { rowDefaults.removePersistentDomain(forName: suite) }
+            let rowDefaults = try unwrapOrFail(ScratchDefaults.suite(suite), "defaults")
+            defer { ScratchDefaults.discard(suite) }
             let ping = ScriptedPing()
             let rowStore = MemoryAgentKeyStore()
             let asking = AgentConnector(provider: .chatGPT, store: rowStore, transport: ping, defaults: rowDefaults)
@@ -432,7 +432,7 @@ import DarvisUI
     func connectedChat(_ label: String, pause: @escaping @Sendable (APIKeyConversation.TurnPoint) async -> Void = { _ in })
         async throws -> (chat: SettingsTestChat, ping: ScriptedPing, defaults: UserDefaults, suite: String) {
         let suite = "darvis.selftest.test-chat-fence.\(UUID().uuidString)"
-        let rowDefaults = try unwrapOrFail(UserDefaults(suiteName: suite), "defaults")
+        let rowDefaults = try unwrapOrFail(ScratchDefaults.suite(suite), "defaults")
         let ping = ScriptedPing()
         let rowStore = MemoryAgentKeyStore()
         let connector = AgentConnector(provider: .chatGPT, store: rowStore, transport: ping, defaults: rowDefaults)
@@ -449,7 +449,7 @@ import DarvisUI
     await runtimeRow("test-chat (a)") {
         let pause = TurnPause(.beforeModelSave)
         let (chat, ping, rowDefaults, suite) = try await connectedChat("test-chat (a)", pause: pause.hook)
-        defer { rowDefaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.discard(suite) }
         rowDefaults.removeObject(forKey: AgentConnectMode.modelKey(.chatGPT))
         ping.bodies = [models, AgentChat.mockBody(.chatGPT, reply: "안녕")]
         let sentBefore = ping.sent.count
@@ -478,7 +478,7 @@ import DarvisUI
     }
     await runtimeRow("test-chat (b)") {
         let (chat, ping, rowDefaults, suite) = try await connectedChat("test-chat (b)")
-        defer { rowDefaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.discard(suite) }
         ping.bodies = [AgentChat.mockBody(.chatGPT, reply: "늦은 답")]
         ping.holdChat()
         let asked = chat.ask("x")
@@ -502,7 +502,7 @@ import DarvisUI
     await runtimeRow("test-chat (c)") {
         let pause = TurnPause(.beforeChatSend)
         let (chat, ping, rowDefaults, suite) = try await connectedChat("test-chat (c)", pause: pause.hook)
-        defer { rowDefaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.discard(suite) }
         ping.bodies = [AgentChat.mockBody(.chatGPT, reply: "안녕")]
         let sentBefore = ping.sent.count
         pause.parking.arm()
@@ -523,7 +523,7 @@ import DarvisUI
     }
     await runtimeRow("test-chat (d)") {
         let (chat, ping, rowDefaults, suite) = try await connectedChat("test-chat (d)")
-        defer { rowDefaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.discard(suite) }
         ping.bodies = [AgentChat.mockBody(.chatGPT, reply: "안녕")]
         let sentBefore = ping.sent.count
         ping.holdBeforeGate()
@@ -544,7 +544,7 @@ import DarvisUI
     }
     await runtimeRow("test-chat control") {
         let (chat, ping, rowDefaults, suite) = try await connectedChat("test-chat control")
-        defer { rowDefaults.removePersistentDomain(forName: suite) }
+        defer { ScratchDefaults.discard(suite) }
         rowDefaults.removeObject(forKey: AgentConnectMode.modelKey(.chatGPT))
         ping.bodies = [models, AgentChat.mockBody(.chatGPT, reply: "안녕")]
         let sentBefore = ping.sent.count

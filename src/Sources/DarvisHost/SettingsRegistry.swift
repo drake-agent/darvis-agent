@@ -173,6 +173,24 @@ public final class SettingsRegistry: SettingsChanging, @unchecked Sendable {
         await MainActor.run { performOnMain(call) }
     }
 
+    public static let followActiveConversationEngine: @Sendable (String, SettingsStore) -> [(key: String, value: Any?)] = { value, store in
+        guard let chain = ConversationTurn.chain, let engine = ConversationEngine(rawValue: value) else { return [] }
+        var writes: [(key: String, value: Any?)] = [
+            (ConversationModelChoice.key(chain), engine.rawValue),
+            (ConversationModelChoice.pickedKey(chain), true),
+            (ConversationModelChoice.pickedAtKey(chain), 0.0)
+        ]
+        var superseded = (store.read(ConversationModelChoice.supersededPhoneKey(chain)) as? String ?? "")
+            .split(separator: ",").map(String.init)
+        if let prior = store.read(ConversationModelChoice.key(chain)) as? String, !prior.isEmpty, prior != engine.rawValue,
+           !superseded.contains(prior) {
+            superseded.append(prior)
+        }
+        superseded.removeAll { $0 == engine.rawValue }
+        writes.append((ConversationModelChoice.supersededPhoneKey(chain), superseded.isEmpty ? nil : superseded.joined(separator: ",")))
+        return writes
+    }
+
     public func perform(_ pin: SettingsPin) async -> String {
         await MainActor.run { applyOnMain(pin) }
     }
@@ -189,12 +207,20 @@ public final class SettingsRegistry: SettingsChanging, @unchecked Sendable {
             guard spec.key() == key, oneLanguage.map({ $0 == self.oneLanguage() }) ?? true,
                   snapshot.allSatisfy({ isSame(store.read($0.key), $0.value) }) else { return ConversationTools.changedMeanwhile }
             let previous = writes.map { write in (key: write.key, value: snapshot.first { $0.key == write.key }?.value) }
-            if zip(writes, previous).allSatisfy({ isSame($1.value, $0.value) }) || (writes.count == 1 && after == before) {
+            let meaningful = zip(writes, previous).filter { !$0.0.key.hasPrefix("darvis.conversation.engine.pickedAt.") }
+            if meaningful.allSatisfy({ isSame($1.value, $0.value) }) || (writes.count == 1 && after == before) {
                 return "\(spec.label): 이미 \(before)(으)로 되어 있어요. 바꾸지 않았어요."
             }
-            for write in writes { store.write(write.key, write.value) }
+            let appliedWrites: [(key: String, value: Any?)] = writes.map { write in
+                let value: Any? = write.key.hasPrefix("darvis.conversation.engine.pickedAt.") ? Date().timeIntervalSince1970 : write.value
+                store.write(write.key, value)
+                return (write.key, value)
+            }
+            if appliedWrites.contains(where: { $0.key.hasPrefix("darvis.conversation.engine.") }) {
+                NotificationCenter.default.post(name: ConversationModelChoice.changed, object: nil)
+            }
             lock.withLock {
-                undoStack.append(UndoEntry(spec: spec, previous: previous, applied: writes, before: before, after: after))
+                undoStack.append(UndoEntry(spec: spec, previous: previous, applied: appliedWrites, before: before, after: after))
                 if undoStack.count > Self.maximumUndo { undoStack.removeFirst() }
             }
             return "\(spec.label): \(before) → \(after)"
@@ -219,7 +245,14 @@ public final class SettingsRegistry: SettingsChanging, @unchecked Sendable {
         var writes: [(key: String, value: Any?)] = [(key, parsed.stored)]
         if let followUp = spec.followUp { writes += followUp(parsed.stored.map { "\($0)" } ?? "", snapshot.store) }
         for write in writes { _ = snapshot.read(write.key) }
-        let before = storedTitle(spec, snapshot.read(key)), after = title(spec, parsed.stored)
+        let beforeValue: Any?
+        if spec.id == "conversation_model", let chain = ConversationTurn.chain,
+           let chainEngine = snapshot.read(ConversationModelChoice.key(chain)) as? String, !chainEngine.isEmpty {
+            beforeValue = chainEngine
+        } else {
+            beforeValue = snapshot.read(key)
+        }
+        let before = storedTitle(spec, beforeValue), after = title(spec, parsed.stored)
         return SettingsPin(line: "설정 바꾸기: \(spec.label) → \(after)", asks: spec.risk == .confirm || after != before,
                            action: .change(spec: spec, key: key, writes: writes, snapshot: snapshot.values,
                                            oneLanguage: snapshot.oneLanguageRead, before: before, after: after))

@@ -93,9 +93,12 @@ struct CallRenderScene {
 
     static func state(_ layout: CallLayout, seconds: Double, face: DarvisCharacterState? = nil, speaking: Bool = false) -> CallWindowState {
         let state = CallWindowState()
+        state.canvasViewMode = .engine
+        state.onAgentMode = {}
         state.onRedline = {}
         state.onMoveCall = { _ in }
         state.onCanvas = { _ in }
+        state.onCanvasPen = { _ in }
         state.layout = layout
         state.startedAt = start
         state.since = start
@@ -132,7 +135,7 @@ struct CallRenderScene {
 
     static var all: [CallRenderScene] { [call, workStart, column, approval, done, morph(0.0, "6-morph-start"), morph(0.35, "7-morph-mid"),
                                     morph(0.7, "8-morph-late"), morph(1.0, "9-morph-end"), heldCard, canvasTurns, canvasApproval, canvasAskOpen, canvasBadge, canvasAgents, canvasDiagram, canvasSkeleton(filled: false), canvasSkeleton(filled: true), canvasPen, canvasEdges, canvasDetailAgent, canvasDetailPage, canvasPenText, chatCanvas, canvasApp, canvasLiveApp, canvasCode, canvasVariants(picked: false), canvasVariants(picked: true), canvasCompare, canvasBoards, canvasBoardsReopened, canvasRouteChips, canvasLayoutContext, canvasBrief,
-                                    canvasDrawnArchitecture, canvasDrawnMockups, canvasTopBarIdle, canvasSinceLook] + canvasGrids }
+                                    canvasDrawnArchitecture, canvasDrawnMockups, canvasTopBarIdle, canvasSinceLook, canvasDeliverables] + canvasGrids }
 
     static let heldCard = CallRenderScene(name: "61-held-card") {
         let send = CallVisible.makeSend(kind: .steer(jobID: "1", text: "그 PR 머지해줘"), jobs: [], nextID: "1", say: "1번에 머지하라고 할게요")

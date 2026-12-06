@@ -82,6 +82,34 @@ extension SelfTest {
                     && !(insteadOfCancel.replayed["approval"] ?? []).contains("cancel"),
                     "a run that was cancelled can be branched into a decline instead")
 
+        let local = root.appendingPathComponent("local.jsonl")
+        try await recordCodexRun(mode: "local-command", to: local)
+        let localEvents = try TraceRecorder.read(local).events
+        let localAt = (localEvents.filter(\.isReplayStep).firstIndex { ($0.text ?? "").contains("requestApproval") } ?? -1) + 1
+        let asCancel = try await branchTrace(localEvents, at: localAt, change: .decline, writingTo: root.appendingPathComponent("local-decline.jsonl"))
+        let starts = asCancel.replayedEvents.filter { $0.kind == .wireOut && $0.name == "turn/start" }
+        try require(asCancel.fake.contains("DONE") && !asCancel.fake.contains("FAIL") && asCancel.violations.isEmpty
+                    && starts.count == 2 && (starts.last?.text ?? "").contains("거절")
+                    && asCancel.replayed["status"]?.last?.hasPrefix("completed") == true,
+                    "a decline sent as cancel goes on with the decline note as a new turn (\(starts.count) turn/start, \(asCancel.fake.split(separator: "\n").last ?? ""))")
+
+        let twice = root.appendingPathComponent("twice.jsonl")
+        try await recordScriptedRun(twoCardsFixture, request: .init(kind: .codex, prompt: "two", target: "Codex", projectPath: ""), inactivity: 600, to: twice,
+                                    during: { host, store, task in
+            for decision in [CodexApprovalDecision.decline, .accept] {
+                let card = try await inputRecord(store, id: task) { $0.pendingApproval != nil || $0.status.isTerminal }
+                guard let approval = card.pendingApproval else { throw CheckError.failed("no card: \(card.error ?? "")") }
+                _ = try await host.decideApproval(task, submission: .init(approval: approval, decision: decision))
+                _ = try await inputRecord(store, id: task) { $0.pendingApproval?.id != approval.id || $0.status.isTerminal }
+            }
+        }) { try require($0.status == .completed, "recorded two-card run ended \($0.status.rawValue): \($0.error ?? "")") }
+        let twiceEvents = try TraceRecorder.read(twice).events
+        let secondCard = (twiceEvents.filter(\.isReplayStep).lastIndex { ($0.text ?? "").contains("requestApproval") } ?? -1) + 1
+        let again = try await branchTrace(twiceEvents, at: secondCard, change: .decline, writingTo: root.appendingPathComponent("twice-decline.jsonl"))
+        let againStarts = again.replayedEvents.filter { $0.kind == .wireOut && $0.name == "turn/start" }.count
+        try require(again.fake.contains("DONE") && !again.fake.contains("FAIL") && again.violations.isEmpty && againStarts == 2,
+                    "a second decline sent as cancel ends the task instead of going on again (\(againStarts) turn/start, \(again.fake.split(separator: "\n").last ?? ""))")
+
         for wrong in [0, steps.count + 1] {
             do {
                 _ = try await branchTrace(recorded, at: wrong, change: .decline, writingTo: root.appendingPathComponent("wrong.jsonl"))
@@ -94,4 +122,28 @@ extension SelfTest {
         try require(try Data(contentsOf: copy) == before, "the recording is left byte for byte as it was")
         print("DARVIS_TRACE_BRANCH_OK")
     }
+
+    static let twoCardsFixture = #"""
+    #!/usr/bin/python3
+    import json,sys,pathlib,time
+    def emit(v): print(json.dumps(v),flush=True)
+    def card(wire,turn,item):
+        emit({'id':wire,'method':'item/commandExecution/requestApproval','params':{'threadId':'thread','turnId':turn,'itemId':item,
+              'startedAtMs':int(time.time()*1000),'reason':'합성 실행 확인 검사입니다.','command':'swift test','cwd':str(pathlib.Path.cwd()),
+              'kind':'command','environmentId':'local','availableDecisions':['accept','cancel']}})
+    for line in sys.stdin:
+        v=json.loads(line); m=v.get('method')
+        if m=='initialize': emit({'id':v['id'],'result':{}})
+        elif m=='thread/start': emit({'id':v['id'],'result':{'thread':{'id':'thread'}}})
+        elif m=='turn/start' and v['params']['input'][0]['text']=='two':
+            emit({'id':v['id'],'result':{'turn':{'id':'turn'}}}); card(701,'turn','item-1')
+        elif m=='turn/start':
+            emit({'id':v['id'],'result':{'turn':{'id':'turn-2'}}}); card(702,'turn-2','item-2')
+        elif m is None and v.get('id')==701:
+            emit({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'turn','status':'interrupted'}}})
+        elif m is None and v.get('id')==702:
+            ok=v['result']['decision']=='accept'
+            if ok: emit({'method':'item/completed','params':{'threadId':'thread','turnId':'turn-2','item':{'id':'m','type':'agentMessage','text':'다른 방법으로 했어요.'}}})
+            emit({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'turn-2','status':'completed' if ok else 'interrupted'}}})
+    """#
 }

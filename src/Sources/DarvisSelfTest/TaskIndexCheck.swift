@@ -121,6 +121,44 @@ func taskIndexCheck() async throws {
     try require(model.taskFlags == TaskFlags.column(model.tasks) && model.taskFlags[0].contains(.awaitingInput)
                     && model.lastTask(where: { $0.contains(.awaitingInput) })?.title == "kept",
                 "task-index: the status column follows the list, an in-place edit included")
+    try conversationChainCheck(base: base)
+}
+
+private func conversationChainCheck(base: Date) throws {
+    func turn(_ name: String, kind: TaskKind = .conversation, parent: TaskRecord? = nil, at offset: Double) -> TaskRecord {
+        var record = TaskRecord(kind: kind, title: name, prompt: name, target: "Darvis",
+                                messages: [ConversationMessage(role: .user, text: name, createdAt: base.addingTimeInterval(offset)),
+                                           ConversationMessage(role: .assistant, text: "re \(name)", createdAt: base.addingTimeInterval(offset + 1))],
+                                createdAt: base.addingTimeInterval(offset), updatedAt: base.addingTimeInterval(offset))
+        record.parentTaskID = parent?.id
+        return record
+    }
+    let first = turn("a", at: 0), second = turn("b", parent: first, at: 10), third = turn("c", parent: second, at: 20)
+    let other = turn("other", at: 15), coding = turn("fix", kind: .codex, parent: third, at: 30)
+    var note = third
+    note.messages.append(ConversationMessage(role: .system, text: "card made", createdAt: base.addingTimeInterval(25)))
+    let tasks = [first, second, other, note, coding]
+    let names = { (rows: [TimelineItem]) in rows.map { row -> String in
+        switch row {
+        case .message(let message): return "\(message.role == .user ? "say" : "note"):\(message.text)"
+        case .work(let task): return "card:\(task.title)"
+        case .chat: return "chat"
+        }
+    } }
+    try require(names(TimelineItem.focused(note, in: tasks)) == ["say:a", "card:a", "say:b", "card:b", "say:c", "card:c", "note:card made"],
+                "task-index: a conversation turn shows the turns before it, each with Alex's words, unrelated talk left out")
+    try require(names(TimelineItem.focused(first, in: tasks)) == ["card:a"] && names(TimelineItem.focused(other, in: tasks)) == ["card:other"],
+                "task-index: a first turn stays one card, as before")
+    try require(names(TimelineItem.focused(coding, in: tasks)) == ["card:fix"],
+                "task-index: a coding task that follows a conversation stays alone")
+    var loopA = turn("x", at: 40), loopB = turn("y", parent: loopA, at: 41)
+    loopA.parentTaskID = loopB.id
+    loopB.parentTaskID = loopA.id
+    try require(TimelineItem.conversationChain(ending: loopB, in: [loopA, loopB]).map(\.title) == ["x", "y"],
+                "task-index: a parent loop ends the chain instead of hanging")
+    let long = (0..<40).reduce(into: [TaskRecord]()) { chain, index in chain.append(turn("t\(index)", parent: chain.last, at: 100 + Double(index))) }
+    try require(TimelineItem.conversationChain(ending: long[39], in: long).map(\.title) == (10..<40).map { "t\($0)" },
+                "task-index: a long conversation shows its last 30 turns")
 }
 
 private struct TaskIndexCheckClient: DarvisClient {

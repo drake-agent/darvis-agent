@@ -63,6 +63,28 @@ func canvasMarkCheck() throws {
                 "a line takes marks made before its last word plus the grace; later ones wait")
     queue.clear()
     try require(queue.waiting.isEmpty, "leaving the canvas drops the waiting marks")
+
+    let cardA = CanvasNodeFrame(id: "agent-a", kind: .agent, name: "로그인 UI", frame: CGRect(x: 40, y: 40, width: 300, height: 112))
+    let cardB = CanvasNodeFrame(id: "agent-b", kind: .agent, name: "AuthSession.swift", frame: CGRect(x: 380, y: 40, width: 300, height: 112))
+    let arrowAB = [CGPoint(x: 180, y: 95), CGPoint(x: 360, y: 95), CGPoint(x: 500, y: 95)]
+    try require(CanvasMark.targets(points: arrowAB, nodes: [cardA, cardB]).map(\.id) == [cardA.id, cardB.id],
+                "cross-card arrow A → B must return [A, B] in drawing order")
+    let arrowBA = arrowAB.reversed().map { $0 }
+    try require(CanvasMark.targets(points: arrowBA, nodes: [cardA, cardB]).map(\.id) == [cardB.id, cardA.id],
+                "cross-card arrow B → A must return [B, A] in drawing order")
+    let lassoAB = [
+        CGPoint(x: 20, y: 20), CGPoint(x: 700, y: 20), CGPoint(x: 700, y: 170),
+        CGPoint(x: 20, y: 170), CGPoint(x: 24, y: 24)
+    ]
+    try require(CanvasMark.targets(points: lassoAB, nodes: [cardA, cardB]).map(\.id) == [cardA.id, cardB.id],
+                "closed lasso encircling A and B must return both cards")
+    let singleCard = [CGPoint(x: 100, y: 60), CGPoint(x: 240, y: 60), CGPoint(x: 240, y: 120), CGPoint(x: 100, y: 120)]
+    try require(CanvasMark.targets(points: singleCard, nodes: [cardA, cardB]).map(\.id) == [cardA.id],
+                "single-card circle must still pick only that card")
+    let emptyStroke = [CGPoint(x: 100, y: 300), CGPoint(x: 220, y: 340)]
+    try require(CanvasMark.targets(points: emptyStroke, nodes: [cardA, cardB]).isEmpty,
+                "stroke over empty canvas must return no targets")
+
     try canvasLineRulesCheck()
     #endif
 }

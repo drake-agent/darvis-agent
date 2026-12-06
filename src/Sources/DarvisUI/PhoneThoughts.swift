@@ -26,6 +26,14 @@ public struct PhoneThoughtCache: Sendable {
     static let incomingPrefix = ".incoming-"
     private static let activeTransfers = OSAllocatedUnfairLock(initialState: [URL: UUID]())
     private static let listRequests = OSAllocatedUnfairLock(initialState: [URL: UUID]())
+    private struct CachedRecordEntry {
+        let stampMtime: Date?
+        let recordMtime: Date?
+        let recordSize: Int?
+        let record: ThoughtRecord
+        let hash: String
+    }
+    private static let memoryCache = OSAllocatedUnfairLock(initialState: [URL: CachedRecordEntry]())
     static let fileCap = 64_000_000
     static let changedTooOften = "메모가 Mac에서 계속 바뀌는 중 · 잠시 뒤 다시 열기"
 
@@ -89,10 +97,34 @@ public struct PhoneThoughtCache: Sendable {
 
     public func cached(_ id: UUID) -> (record: ThoughtRecord, folder: URL, hash: String)? {
         let folder = folder(id)
-        guard let stamp = try? Data(contentsOf: folder.appendingPathComponent(Self.stampName)),
+        let stampURL = folder.appendingPathComponent(Self.stampName)
+        let recordURL = folder.appendingPathComponent(ThoughtStore.recordName)
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        let stampVals = try? stampURL.resourceValues(forKeys: keys)
+        let recordVals = try? recordURL.resourceValues(forKeys: keys)
+        if let entry = Self.memoryCache.withLock({ $0[folder] }),
+           stampVals != nil, recordVals != nil,
+           entry.stampMtime == stampVals?.contentModificationDate,
+           entry.recordMtime == recordVals?.contentModificationDate,
+           entry.recordSize == recordVals?.fileSize,
+           entry.record.id == id {
+            return (entry.record, folder, entry.hash)
+        }
+        guard let stamp = try? Data(contentsOf: stampURL),
               let hash = try? Self.decoder.decode(Stamp.self, from: stamp).hash,
-              let data = try? Data(contentsOf: folder.appendingPathComponent(ThoughtStore.recordName)),
-              ThoughtFiles.hash(data) == hash, let record = try? Self.decoder.decode(ThoughtRecord.self, from: data), record.id == id else { return nil }
+              let data = try? Data(contentsOf: recordURL),
+              ThoughtFiles.hash(data) == hash, let record = try? Self.decoder.decode(ThoughtRecord.self, from: data), record.id == id else {
+            Self.memoryCache.withLock { $0[folder] = nil }
+            return nil
+        }
+        let entry = CachedRecordEntry(stampMtime: stampVals?.contentModificationDate,
+                                      recordMtime: recordVals?.contentModificationDate,
+                                      recordSize: recordVals?.fileSize,
+                                      record: record, hash: hash)
+        Self.memoryCache.withLock {
+            if $0.count > 128 { $0.removeAll(keepingCapacity: true) }
+            $0[folder] = entry
+        }
         return (record, folder, hash)
     }
 
@@ -116,11 +148,43 @@ public struct PhoneThoughtCache: Sendable {
                 guard ThoughtFiles.hash(data) == version else { throw Changed() }
                 let record = try Self.decoder.decode(ThoughtRecord.self, from: data)
                 guard record.id == summary.id else { throw DarvisError.invalidRequest }
-                progress(1 / Double(record.segments.count + 1))
-                for (index, name) in record.segments.enumerated() {
+                let totalSteps = Double(record.segments.count + 1)
+                progress(1 / totalSteps)
+                for name in record.segments {
                     guard ThoughtFiles.isSafePieceName(name, record: record) else { throw DarvisError.invalidRequest }
-                    _ = try await fetch(source, id: summary.id, name: name, expect: version, to: incoming.appendingPathComponent(name))
-                    progress(Double(index + 2) / Double(record.segments.count + 1))
+                }
+                if !record.segments.isEmpty {
+                    let segments = record.segments
+                    let maxConcurrent = source is RemoteClient ? min(4, segments.count) : 1
+                    if maxConcurrent > 1 {
+                        try await withThrowingTaskGroup(of: Void.self) { group in
+                            var nextIndex = 0
+                            var completed = 0
+                            for _ in 0..<maxConcurrent {
+                                let name = segments[nextIndex]; nextIndex += 1
+                                let dest = incoming.appendingPathComponent(name)
+                                group.addTask {
+                                    _ = try await self.fetch(source, id: summary.id, name: name, expect: version, to: dest)
+                                }
+                            }
+                            while try await group.next() != nil {
+                                completed += 1
+                                progress(Double(completed + 1) / totalSteps)
+                                if nextIndex < segments.count {
+                                    let name = segments[nextIndex]; nextIndex += 1
+                                    let dest = incoming.appendingPathComponent(name)
+                                    group.addTask {
+                                        _ = try await self.fetch(source, id: summary.id, name: name, expect: version, to: dest)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for (index, name) in segments.enumerated() {
+                            _ = try await fetch(source, id: summary.id, name: name, expect: version, to: incoming.appendingPathComponent(name))
+                            progress(Double(index + 2) / totalSteps)
+                        }
+                    }
                 }
                 try write(try Self.encoder.encode(Stamp(hash: version)), to: incoming.appendingPathComponent(Self.stampName))
                 if FileManager.default.fileExists(atPath: final.path) {
@@ -128,6 +192,7 @@ public struct PhoneThoughtCache: Sendable {
                 } else {
                     try FileManager.default.moveItem(at: incoming, to: final)
                 }
+                Self.memoryCache.withLock { $0[final] = nil }
                 excludeFromBackup(final)
                 return final
             } catch is Changed {
@@ -169,6 +234,10 @@ public struct PhoneThoughtCache: Sendable {
             requests[root] = nil
             try? FileManager.default.removeItem(at: root)
         }
+        let prefix = root.path
+        Self.memoryCache.withLock { cache in
+            cache = cache.filter { !$0.key.path.hasPrefix(prefix) }
+        }
     }
 
     private func prune(keeping ids: Set<UUID>) {
@@ -178,6 +247,7 @@ public struct PhoneThoughtCache: Sendable {
             if let downloading = Self.activeTransfers.withLock({ $0[directory] }), ids.contains(downloading) { continue }
             if name.hasPrefix(Self.incomingPrefix) || UUID(uuidString: name).map({ !ids.contains($0) }) == true {
                 try? FileManager.default.removeItem(at: directory)
+                Self.memoryCache.withLock { $0[directory] = nil }
             }
         }
     }

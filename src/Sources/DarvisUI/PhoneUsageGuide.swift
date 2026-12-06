@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import ImageIO
 
 public enum PhoneUsageGuide {
     public static let seenKey = "darvis.phone.guideSeen"
@@ -25,16 +26,51 @@ public enum PhoneUsageGuide {
               body: "폰을 가로로 눕히면 Darvis 얼굴\n화면 아무 데나 누른 채 말하기 · 떼면 보내기", symbol: "iphone.landscape"),
     ]
 
-    static func image(_ id: Int) -> UIImage? {
-        let name = "phone-guide-\(id)"
+    private static let guideBundle: Bundle? = {
         for bundle in [Bundle.main] + Bundle.allBundles + Bundle.allFrameworks {
-            if let url = bundle.url(forResource: name, withExtension: "jpg"), let image = UIImage(contentsOfFile: url.path) { return image }
+            if bundle.url(forResource: "phone-guide-1", withExtension: "jpg") != nil { return bundle }
             for inner in (bundle.urls(forResourcesWithExtension: "bundle", subdirectory: nil) ?? []) where inner.lastPathComponent.contains("DarvisUI") {
-                if let url = Bundle(url: inner)?.url(forResource: name, withExtension: "jpg"),
-                   let image = UIImage(contentsOfFile: url.path) { return image }
+                if let resolved = Bundle(url: inner) { return resolved }
             }
         }
         return nil
+    }()
+
+    nonisolated(unsafe) private static let imageCache: NSCache<NSNumber, UIImage> = {
+        let cache = NSCache<NSNumber, UIImage>()
+        cache.countLimit = 8
+        return cache
+    }()
+
+    static func image(_ id: Int) -> UIImage? {
+        let key = NSNumber(value: id)
+        if let cached = imageCache.object(forKey: key) { return cached }
+        let name = "phone-guide-\(id)"
+        guard let url = guideBundle?.url(forResource: name, withExtension: "jpg") else { return nil }
+        let loaded: UIImage?
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1200
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                loaded = UIImage(cgImage: cg)
+            } else {
+                loaded = UIImage(contentsOfFile: url.path)
+            }
+        } else {
+            loaded = UIImage(contentsOfFile: url.path)
+        }
+        if let loaded { imageCache.setObject(loaded, forKey: key) }
+        return loaded
+    }
+
+    static func prewarm() {
+        Task.detached(priority: .utility) {
+            for page in pages { _ = image(page.id) }
+        }
     }
 }
 
@@ -96,6 +132,7 @@ public struct PhoneUsageGuideView: View {
         }
         .background(DarvisTheme.screen(for: .dark).ignoresSafeArea())
         .environment(\.colorScheme, .dark)
+        .onAppear { PhoneUsageGuide.prewarm() }
     }
 
     private func pageView(_ page: PhoneUsageGuide.Page) -> some View {

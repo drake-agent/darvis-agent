@@ -27,7 +27,7 @@ extension CallWindowController {
     func checkRedlineCards() {
         if let blocker = redlineBlocker { RedlineController.shared.endCall(notice: blocker); return }
         if case .routing(let card) = visible.face {
-            RedlineController.shared.showCallCard(card.countdown.isEmpty ? card.say : "\(card.say) · \(card.countdown)")
+            RedlineController.shared.showCallCard(card.say, countdown: card.countdown.isEmpty ? nil : card.countdown)
         } else {
             RedlineController.shared.showCallCard(nil)
         }
@@ -101,6 +101,7 @@ extension CallWindowController {
         pen.on = on
         guard on else { return }
         pen.onStroke = { [weak self] box in self?.canvasStroke(box) }
+        pen.onStrokePoints = { [weak self] points, box in self?.canvasStroke(points: points, box: box) ?? [] }
         pen.onTextStroke = { [weak self] node, gesture, lines in self?.canvasTextStroke(node, gesture: gesture, lines: lines) }
         pen.onSend = { [weak self] node in
             guard let self else { return }
@@ -115,6 +116,17 @@ extension CallWindowController {
     func dropCanvasPen() {
         canvasMarks.clear()
         state.canvasPen.reset()
+    }
+
+    private func canvasStroke(points: [CGPoint], box: CGRect) -> [UUID] {
+        let targets = state.canvasPen.targets(points)
+        guard !targets.isEmpty else { return [] }
+        let at = Date()
+        return targets.map { node in
+            let mark = CanvasMark(kind: node.kind, nodeID: node.id, name: node.name, jobID: canvasJob(node.id), box: box)
+            canvasMarks.add(mark, at: at)
+            return mark.id
+        }
     }
 
     private func canvasStroke(_ box: CGRect) -> UUID? {

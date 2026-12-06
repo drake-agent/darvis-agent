@@ -9,33 +9,6 @@ public final class UsageGaugeStore {
     public init() {}
 }
 
-struct NotchUsageLine: View {
-    let alert: UsageAlert
-    @Environment(\.colorScheme) private var scheme
-
-    static let height: CGFloat = 28
-
-    var body: some View {
-        HStack(spacing: DarvisSpace.compact.value) {
-            Image(systemName: alert.isFull ? "gauge.with.dots.needle.100percent" : "gauge.with.dots.needle.67percent")
-                .font(.caption)
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                Text(verbatim: alert.agent.title + " " + UsageGauge.usageLine(alert.window, now: context.date))
-                    .font(.caption.monospacedDigit())
-                    .lineLimit(1).truncationMode(.tail)
-            }
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(alert.isFull ? DarvisTheme.attention(for: scheme) : .white.opacity(0.6))
-        .padding(.horizontal, DarvisTheme.notchInset)
-        .frame(height: Self.height)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(alert.line)
-    }
-
-    static func current(_ snapshot: PlanUsageSnapshot, now: Date = Date()) -> UsageAlert? { UsageGauge.alert(snapshot, now: now) }
-}
-
 public struct AgentUsageSection: View {
     @State private var store = UsageGaugeStore.shared
     @Environment(\.colorScheme) private var scheme

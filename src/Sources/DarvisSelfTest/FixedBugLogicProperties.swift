@@ -94,8 +94,8 @@ extension SelfTest {
 
         forAll("DasksAnswered keeps the 300 newest distinct keys in record order, never evicting newer ask keys for older note keys", runs: 20, &failures) { g in
             let suiteName = "darvis.prop.dasks.\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suiteName)!
-            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let defaults = ScratchDefaults.suite(suiteName)!
+            defer { ScratchDefaults.discard(suiteName) }
             let store = DasksAnswered(board: URL(string: "https://board.example.com")!, defaults: defaults)
             var order: [String] = []
             for i in 0..<340 {
@@ -192,9 +192,9 @@ extension SelfTest {
         }
 
         forAll("PhoneOutbox refuses both setHeld and saveEdit once a line has been marked attempted", runs: 40, &failures) { g in
-            let suite = "darvis.prop.outbox.\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let suite = ScratchDefaults.path("darvis.prop.outbox.\(UUID().uuidString)")
+            let defaults = ScratchDefaults.suite(suite)!
+            defer { ScratchDefaults.discard(suite) }
             guard let endpoint = try? PairingEndpoint(host: "127.0.0.1", port: 8080, name: "Mac", identity: UUID(), secret: Data(repeating: 0x11, count: 32)) else {
                 return "endpoint failed"
             }

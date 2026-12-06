@@ -4,8 +4,8 @@ import DarvisHost
 
 func modelPickCheck() async throws {
     let name = "darvis.selftest.model-pick.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: name) else { throw DarvisError.unsupported("no defaults suite") }
-    defer { defaults.removePersistentDomain(forName: name) }
+    guard let defaults = ScratchDefaults.suite(name) else { throw DarvisError.unsupported("no defaults suite") }
+    defer { ScratchDefaults.discard(name) }
 
     try require(ConversationModelPick.model(for: .gpt, defaults: defaults) == nil, "no pick: GPT uses Darvis's default model")
     try require(ConversationModelPick.effort(for: .claude, defaults: defaults) == nil, "no pick: depth is automatic")
@@ -94,5 +94,76 @@ func modelPickCheck() async throws {
     phoneChoices.choosePending(.claude)
     phoneChoices.adoptPending(sent: .claude, root: macRoot)
     try require(phoneChoices.stored(macRoot) == nil, "Mac: the host stores it, the composer only clears its pick")
+
+    try require(ConversationModelPick.hasPicks(.antigravity)
+                && ConversationModelPick.models(for: .antigravity).map(\.id) == ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]
+                && ConversationModelPick.efforts(for: .antigravity) == ["low", "medium", "high", "xhigh"],
+                "Antigravity offers Neon/Carbon/Hydrogen and low..xhigh efforts")
+    ConversationModelPick.setModel("gemini-4-neon", for: .antigravity, defaults: defaults)
+    ConversationModelPick.setEffort("max", for: .antigravity, defaults: defaults)
+    try require(ConversationModelPick.effort(for: .antigravity, defaults: defaults) == nil, "Antigravity refuses unsupported max effort")
+    ConversationModelPick.setEffort("xhigh", for: .antigravity, defaults: defaults)
+    try require(ConversationModelPick.chipTitle(.antigravity, defaults: defaults) == "Antigravity Neon · 아주 높게", "Antigravity chip title")
+    let phoneAgy = ConversationTurnPick(engine: "antigravity", models: ["antigravity": "gemini-4-carbon"], efforts: ["antigravity": "high"])
+    try require(phoneAgy.isValid && phoneAgy.pickedEngine == .antigravity, "phone Antigravity pick is valid")
+    try require(!ConversationTurnPick(engine: "antigravity", efforts: ["antigravity": "max"]).isValid, "phone Antigravity max effort refused")
+    try require(AntigravityConversation.normalizedEffort("max", for: "gemini-4-neon") == "xhigh"
+                && AntigravityConversation.normalizedEffort("xhigh", for: "gemini-4-carbon") == "high"
+                && AntigravityConversation.normalizedEffort("medium", for: "gemini-4-hydrogen") == "medium",
+                "Antigravity effort clamping matches model capabilities")
+
+    try await antigravityFakeCLICheck()
     print("PASS: model pick")
+}
+
+private func antigravityFakeCLICheck() async throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("darvis-agy-check-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let script = tempDir.appendingPathComponent("fake-agy")
+    let argsLog = tempDir.appendingPathComponent("args.log")
+    let body = """
+    #!/bin/sh
+    printf '%s\\n' "$*" >> "\(argsLog.path)"
+    read -r _line
+    case "$*" in
+      *"--conversation agy-conv-1"*)
+        printf '{"event":"init","conversation_id":"agy-conv-1","init":{"model":"gemini-4-neon"}}\\n'
+        printf '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"이어서 "}}\\n'
+        printf '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"답했어요","usage":{"total_tokens":420}}}\\n'
+        printf '{"event":"result","result":{"conversation_id":"agy-conv-1","status":"SUCCESS","response":"이어서 답했어요","num_turns":2,"usage":{"total_tokens":420}}}\\n'
+        ;;
+      *)
+        printf '{"event":"init","conversation_id":"agy-conv-1","init":{"model":"gemini-4-neon"}}\\n'
+        printf '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"안녕"}}\\n'
+        printf '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"하세요","usage":{"total_tokens":180}}}\\n'
+        printf '{"event":"result","result":{"conversation_id":"agy-conv-1","status":"SUCCESS","response":"안녕하세요","num_turns":1,"usage":{"total_tokens":180}}}\\n'
+        ;;
+    esac
+    """
+    try Data(body.utf8).write(to: script)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+    let workDir = tempDir.appendingPathComponent("agy-work", isDirectory: true)
+    let conversation = AntigravityConversation(executable: script, workingDirectory: workDir, logDirectory: tempDir, persistsSessions: true)
+    let chain = UUID()
+    actor Deltas { var items: [String] = []; func add(_ s: String) { items.append(s) } }
+    let deltas = Deltas()
+
+    let first = try await conversation.turn(chain: chain, prompt: "안녕", history: [], effort: "max", model: "gemini-4-neon") {
+        await deltas.add($0)
+    }
+    try require(first == "안녕하세요", "fake agy first turn answered: \(first)")
+    let firstDeltas = await deltas.items
+    try require(firstDeltas == ["안녕", "안녕하세요"], "fake agy streamed cumulative deltas: \(firstDeltas)")
+    try require(await conversation.contextTokens(chain: chain) == 180, "fake agy tracked context tokens")
+
+    let second = try await conversation.turn(chain: chain, prompt: "계속", history: [], effort: "high", model: "gemini-4-neon") { _ in }
+    try require(second == "이어서 답했어요", "fake agy resumed persisted conversation: \(second)")
+    try require(await conversation.contextTokens(chain: chain) == 420, "fake agy updated context tokens on resume")
+
+    let loggedArgs = try String(contentsOf: argsLog, encoding: .utf8)
+    try require(loggedArgs.contains("--effort xhigh") && loggedArgs.contains("--conversation agy-conv-1"),
+                "fake agy clamped max->xhigh and passed --conversation on follow-up: \(loggedArgs)")
 }

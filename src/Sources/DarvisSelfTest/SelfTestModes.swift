@@ -36,7 +36,10 @@ extension SelfTest {
     @MainActor static let modeSlots: [[SelfTestMode]] = [
         [
             SelfTestMode("--runtime-p1", ci: [.laneE]) { try await runtimeP1Check() },
+            SelfTestMode("--call-submit-retry", ci: [.laneE]) { try await callSubmitRetryCheck() },
             SelfTestMode("--task-index", ci: []) { try await taskIndexCheck() },
+            SelfTestMode("--detached-dock", ci: []) { try detachedDockCheck() },
+            SelfTestMode("--composer-mode", ci: []) { try await composerModeCheck() },
         ],
         [
             SelfTestMode("--answer-reactions", ci: [.laneE]) { try await MainActor.run { try answerReactionsCheck() } },
@@ -46,6 +49,7 @@ extension SelfTest {
         [
             SelfTestMode("--action-ledger", ci: [.laneD]) { try await actionLedgerCheck() },
             SelfTestMode("--approval-binding", ci: [.laneD]) { try await approvalBindingCheck() },
+            SelfTestMode("--approval-races", ci: [.laneD]) { try await approvalRacesCheck() },
         ],
         [
             SelfTestMode("--mission", ci: [.laneB]) { try await missionCheck() },
@@ -66,7 +70,10 @@ extension SelfTest {
             SelfTestMode("--work-draft", ci: [.laneE]) { try await workDraftCheck() },
             SelfTestMode("--work-plan-text", ci: [.laneE]) { try await workPlanTextCheck() },
             SelfTestMode("--phone-voice", ci: [.laneD]) { try await phoneVoiceCheck() },
+            SelfTestMode("--phone-voice-network", ci: [.laneD]) { try await phoneVoiceNetworkCheck() },
+            SelfTestMode("--xai-reconnect-policy", ci: [.laneD]) { try await xaiReconnectPolicyCheck() },
             SelfTestMode("--phone-call-wake", ci: [.laneD]) { try await phoneCallWakeCheck() },
+            SelfTestMode("--phone-understanding", ci: [.laneD]) { try await phoneUnderstandingCheck() },
             SelfTestMode("--phone-addressee", ci: [.laneD]) { try await phoneAddresseeCheck() },
             SelfTestMode("--bluey", ci: [.laneE]) { try await blueyCheck() },
             SelfTestMode("--mac-presence", ci: [.laneB, .traceIsolation]) { try await macPresenceCheck() },
@@ -93,6 +100,7 @@ extension SelfTest {
             SelfTestMode("--agent-conversation", ci: [.laneE]) { try await agentConversationCheck() },
             SelfTestMode("--agent-session-bridge", ci: [.laneE]) { try await agentSessionBridgeCheck() },
             SelfTestMode("--standing-approval", ci: [.laneE]) { try await standingApprovalCheck() },
+            SelfTestMode("--approval-scope", ci: [.laneE]) { try await approvalScopeCheck() },
             SelfTestMode("--claude-approval", ci: [.laneB]) { try await claudeApprovalCheck() },
         ],
         [
@@ -134,6 +142,7 @@ extension SelfTest {
             SelfTestMode("--call-echo", ci: [.laneB]) { try await callEchoCheck() },
             SelfTestMode("--config-change-wait", ci: []) { try await configurationChangeWaitCheck() },
             SelfTestMode("--hands-free", ci: [.laneB, .traceIsolation]) { try callEchoUnitCheck(); try await handsFreeCheck(); try await configurationChangeWaitCheck() },
+            SelfTestMode("--call-short-answer", ci: [.laneB]) { try await callShortAnswerCheck() },
         ],
         [
             SelfTestMode("--trace-cli", ci: []) { try await traceCLICheck() },
@@ -165,6 +174,7 @@ extension SelfTest {
             SelfTestMode("--call-results", ci: [.laneB, .traceIsolation]) { try await callResultsCheck(); try await callUnheardRetentionCheck(); try await callSpeechCheck() },
             SelfTestMode("--call-speech", ci: [.laneB, .traceIsolation]) { try await callSpeechCheck() },
             SelfTestMode("--voice-state", ci: [.laneB]) { try await voiceStateCheck() },
+            SelfTestMode("--barge-in-duck", ci: [.laneD]) { try await bargeInDuckCheck() },
             SelfTestMode("--live-dictation", ci: [.laneB]) { try await liveDictationCheck() },
         ],
         [
@@ -173,6 +183,7 @@ extension SelfTest {
             SelfTestMode("--call-stt", ci: [.laneE]) { try await callSttCheck() },
             SelfTestMode("--call-visible", ci: [.laneB, .traceIsolation]) { try await callVisibleCheck() },
             SelfTestMode("--call-intake", ci: [.laneB]) { try await callIntakeCheck() },
+            SelfTestMode("--call-turn-taking", ci: [.laneB]) { try await callTurnTakingCheck() },
             SelfTestMode("--health-check", ci: [.laneD]) { try await healthCheckCheck() },
             SelfTestMode("--health-check-regress", ci: [.laneD]) { try await healthCheckRegressCheck() },
             SelfTestMode("--health-login-quiet", ci: [.laneD]) { try await healthLoginQuietCheck() },
@@ -188,6 +199,7 @@ extension SelfTest {
             SelfTestMode("--vm-faults", ci: [.laneE]) { try await viewModelFaultsCheck() },
             SelfTestMode("--front-desk", ci: [.laneB, .traceIsolation]) { try await frontDeskCheck() },
             SelfTestMode("--composer-light", ci: [.laneE]) { try composerLightCheck() },
+            SelfTestMode("--notch-follow-target", ci: [.laneE]) { try await MainActor.run { try notchFollowTargetCheck() } },
             SelfTestMode("--thought-memo", ci: [.laneE]) { try await thoughtMemoCheck() },
             SelfTestMode("--thought-transcript-render", ci: []) { try thoughtTranscriptRenderCheck() },
             SelfTestMode("--engine-writers", ci: [.laneD]) { try await engineWritersCheck() },
@@ -221,6 +233,7 @@ extension SelfTest {
             SelfTestMode("--task-pr-follow", ci: []) { try await taskPRFollowCheck() },
             SelfTestMode("--task-detail", ci: []) { try await taskDetailCheck() },
             SelfTestMode("--pr-ci-cards", ci: []) { try await prCICardCheck() },
+            SelfTestMode("--chat-status-cards", ci: []) { try await chatStatusCardCheck() },
             SelfTestMode("--pr-line-note", ci: []) { try await prLineNoteCheck() },
             SelfTestMode("--plate-offers", ci: []) { try await plateOffersCheck() },
             SelfTestMode("--plan-usage", ci: []) { try await planUsageCheck() },
@@ -367,6 +380,9 @@ extension SelfTest {
             SelfTestMode("--transport", ci: [.laneD]) { try await transportCheck() },
             SelfTestMode("--rpc", ci: [.laneD]) { try await rpcCheck() },
             SelfTestMode("--invariants", ci: [.laneD]) { try await invariantsCheck() },
+            SelfTestMode("--decision-tray", ci: [.laneE]) { try await decisionTrayCheck() },
+            SelfTestMode("--canvas-deliverable", ci: [.laneE]) { try await canvasDeliverableCheck() },
+            SelfTestMode("--canvas-browser", ci: [.laneE]) { try await canvasBrowserCheck() },
         ],
     ]
 }

@@ -15,6 +15,7 @@ import AppKit
     try await dasksLiveCheck()
     try await dasksPollCheck()
     try await dasksCreateCheck()
+    try await dasksControlCheck()
     try dasksVoiceKeepsTypedAnswerCheck()
     print("DASKS_TURNS_OK")
 }
@@ -279,8 +280,9 @@ private func dasksClientCheck() async throws {
 
 private func dasksNoModelWriteCheck() throws {
     let all = ConversationTools.names + ConversationTools.computerNames + ConversationTools.settingsNames
-    try expect(all.filter { $0.lowercased().contains("dasks") || $0.lowercased().contains("decision") } == ["dasks_turns", "dasks_status", "dasks_ready", "dasks_create_card"],
-               "the read tools and the approval-gated create")
+    try expect(all.filter { $0.lowercased().contains("dasks") || $0.lowercased().contains("decision") }
+               == ["dasks_turns", "dasks_status", "dasks_ready", "dasks_doing", "dasks_create_card", "dasks_steer", "dasks_stop_card", "dasks_reprioritize"],
+               "the read tools and the approval-gated Dasks writes")
     try expect((try ConversationTools.parse("dasks_turns", arguments: [String: Any]())) == .dasksTurns, "dasks_turns parses to the read call")
     try expect((try ConversationTools.parse("dasks_status", arguments: ["app": "Darvis"])) == .dasksStatus(app: "darvis"), "status takes a project id")
     try expect((try ConversationTools.parse("dasks_ready", arguments: ["app": ""])) == .dasksReady(app: nil), "empty = every project")
@@ -295,8 +297,8 @@ private func dasksNoModelWriteCheck() throws {
 
 private func dasksTurnsModeOnCheck() throws {
     let suite = "darvis.selftest.agentwork.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("dasks turns: temp defaults") }
-    defer { defaults.removePersistentDomain(forName: suite) }
+    guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("dasks turns: temp defaults") }
+    defer { ScratchDefaults.discard(suite) }
     try expect(!AgentWork.enabledSetting.value(in: defaults), "the mode starts off")
     try expect(!ConversationTools.ensureAgentWork(defaults, estate: false), "a guest build never turns the mode on")
     try expect(!AgentWork.enabledSetting.value(in: defaults), "the guest's mode stays off")
@@ -386,8 +388,8 @@ private func dasksTurnsModeOnCheck() throws {
 
 private func dasksAnsweredStoredKeysCheck() throws {
     let suite = "darvis-selftest-answered-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults.suite(suite)!
+    defer { ScratchDefaults.discard(suite) }
     let other = URL(string: "http://board.test:4747")!
     defaults.set(["dash.t-a@3"], forKey: "darvis.dasks.answered")
     defaults.set(["dash.t-b@5"], forKey: "darvis.dasks.answered.http://board.test:4747")
@@ -738,6 +740,14 @@ private func taskReads(_ fake: FakeBoard) -> Int { fake.paths().filter { $0 == "
 @MainActor func dasksWindowCheck() async throws {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
+    guard windowServerShowsWindows() else {
+        print("SKIP: dasks window P7, R2w with reader and R1 need a window shown on screen; only the parts without the window reader run")
+        try await dasksWindowContentCheck(windowReader: false)
+        try await dasksWindowStartsHiddenCheck()
+        UserDefaults.standard.removeObject(forKey: DasksAnswered.key(for: pollBoard))
+        print("DASKS_WINDOW_OK")
+        return
+    }
     let fake = FakeBoard()
     let model = pollModel(fake, pollInterval: .milliseconds(50))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 160), styleMask: [.titled], backing: .buffered, defer: false)  // design-ok:

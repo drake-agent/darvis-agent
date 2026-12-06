@@ -316,7 +316,7 @@ final class RedlineController {
         state.inCall = true
         state.active = true
         state.column = []
-        if !CGPreflightScreenCaptureAccess() { state.notice = "화면 기록 권한 없음 · 사진 없이 말만 보냄" }
+        state.screenCaptureDenied = !CGPreflightScreenCaptureAccess()
         ink = []
         call.forgetRedlineSend()
         call.hideForRedline(true)
@@ -362,6 +362,7 @@ final class RedlineController {
     @discardableResult
     func noteCallLine(_ words: String, outcome: RedlineCallLine.Outcome) -> UUID? {
         guard inCall else { return nil }
+        state.notice = nil
         let id = callColumn.add(words, outcome: outcome)
         state.column = callColumn.lines
         return id
@@ -373,9 +374,10 @@ final class RedlineController {
         state.column = callColumn.lines
     }
 
-    func showCallCard(_ line: String?) {
-        guard inCall, state.card != line else { return }
-        state.card = line
+    func showCallCard(_ line: String?, countdown: String? = nil) {
+        guard inCall else { return }
+        if state.card != line { state.card = line }
+        if state.cardCountdown != countdown { state.cardCountdown = countdown }
     }
 
     private func showCallPanels() {
@@ -385,13 +387,10 @@ final class RedlineController {
         state.notch = notch
         let pill = self.pill ?? Self.panel(title: "Darvis 리드라인", clicks: true,
                                            view: RedlinePillView(state: state, controller: self))
-        pill.setFrame(RedlineCallLayout.pillFrame(screen: screen.frame, visible: screen.visibleFrame, notch: notch), display: true)
+        pill.setFrame(RedlineCallLayout.barFrame(visible: screen.visibleFrame), display: true)
         pill.orderFrontRegardless()
         self.pill = pill
-        let column = self.column ?? Self.panel(title: "Darvis 리드라인 기록", clicks: false, view: RedlineColumnView(state: state))
-        column.setFrame(RedlineCallLayout.columnFrame(visible: screen.visibleFrame), display: true)
-        column.orderFrontRegardless()
-        self.column = column
+        column?.orderOut(nil)
     }
 
     private static func panel(title: String, clicks: Bool, view: some View) -> NSPanel {
@@ -626,9 +625,12 @@ final class RedlineState {
     var waiting = 0
     var notch: CGSize?
     var card: String?
+    var cardCountdown: String?
+    var screenCaptureDenied = false
 
     func reset(target: String?) {
-        mode = .pen; count = 0; caption = ""; notice = nil; self.target = target; isSending = false; waiting = 0; card = nil
+        mode = .pen; count = 0; caption = ""; notice = nil; self.target = target; isSending = false; waiting = 0
+        card = nil; cardCountdown = nil; screenCaptureDenied = false
         frozen = false; isFreezing = false
     }
 }

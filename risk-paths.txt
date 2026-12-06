@@ -21,7 +21,7 @@ src/Sources/DarvisHost/SecureFormSession.swift
 src/Sources/DarvisChrome/SecureFormWire.swift
 src/Sources/DarvisChrome/ChromeBridgeKey.swift
 src/Sources/DarvisHost/SealedEnvironment.swift
-src/Sources/DarvisHost/ProtectedPaths.swift
+src/Sources/DarvisCore/ProtectedPaths.swift
 src/Sources/DarvisHost/ApprovalRules.swift
 src/Sources/DarvisHost/StandingApproval.swift
 src/Sources/DarvisHost/IrreversibleGate.swift

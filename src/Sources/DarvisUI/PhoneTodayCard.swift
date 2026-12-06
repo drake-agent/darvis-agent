@@ -158,12 +158,21 @@ public struct PhoneTodayCard: View {
         }
     }
 
-    private func time(_ event: TodayEvent) -> String {
-        if event.allDay { return "종일" }
+    private static let timeLock = NSLock()
+    nonisolated(unsafe) private static let timeFormatter: DateFormatter = {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = calendar.timeZone
         format.dateFormat = "HH:mm"
-        return event.start < calendar.startOfDay(for: now) ? "~" + format.string(from: event.end) : format.string(from: event.start)
+        return format
+    }()
+
+    private func time(_ event: TodayEvent) -> String {
+        if event.allDay { return "종일" }
+        let target = event.start < calendar.startOfDay(for: now) ? event.end : event.start
+        let formatted = Self.timeLock.withLock {
+            if Self.timeFormatter.timeZone != calendar.timeZone { Self.timeFormatter.timeZone = calendar.timeZone }
+            return Self.timeFormatter.string(from: target)
+        }
+        return event.start < calendar.startOfDay(for: now) ? "~" + formatted : formatted
     }
 }

@@ -69,6 +69,7 @@ public struct CodexInputExchange: Codable, Sendable, Equatable, Identifiable {
     public var question: CodexInputRequest
     public var submission: CodexInputSubmission
     public var sentAt: Date?
+    public var lapsed: Bool?
     public init(question: CodexInputRequest, submission: CodexInputSubmission, sentAt: Date? = nil) {
         self.question = question; self.submission = submission; self.sentAt = sentAt
     }

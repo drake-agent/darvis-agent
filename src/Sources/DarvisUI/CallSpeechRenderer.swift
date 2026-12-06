@@ -25,13 +25,15 @@ package final class CallSpeechRenderer {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
-    package func render(_ text: String) async -> Data? {
+    package func render(_ text: String, useSystemVoice: Bool? = nil) async -> Data? {
         let language = SpokenReply.voiceLanguage(for: text)
-        if ReplyVoices.usesSystemVoice(language), !SpokenReply.isMixedLanguage(text) {
-            return await renderSystemVoice(SpokenReply.paced(text).joined(separator: " "))
+        let sentences = SpokenReply.paced(text)
+        guard !sentences.isEmpty else { return Data() }
+        if useSystemVoice ?? ReplyVoices.usesSystemVoice(language) {
+            return await renderSystemVoice(sentences.joined(separator: " "))
         }
         var pcm = Data()
-        for sentence in SpokenReply.paced(text) {
+        for sentence in sentences {
             let runs = SpokenReply.languageRuns(sentence)
             for (index, run) in runs.enumerated() {
                 guard let voice = ReplyVoices.voice(for: run.language) else { return nil }

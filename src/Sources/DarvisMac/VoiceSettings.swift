@@ -105,6 +105,8 @@ import DarvisUI
             toggle("speak_opening_only", SettingsRowTitle.speakOpeningOnly, keys.openingOnly),
             voice("korean_voice", SettingsRowTitle.koreanVoice, language: "ko-KR", guest: guest, qwen: keys.qwenVoice),
             voice("english_voice", SettingsRowTitle.englishVoice, language: "en-US", guest: guest, qwen: keys.qwenVoice),
+            choice("cortex_tts_voice", "Cortex 목소리", CortexConfig.ttsVoiceKey, CortexConfig.defaultTTSVoice,
+                   CortexConfig.ttsVoiceChoices.map { SettingOption($0.id, $0.title, aliases: $0.id == "ara" ? ["아라"] : ["이브"]) }),
             choice("cloud_voice_service", SettingsRowNames.cloudVoiceService.spoken, CloudVoice.providerKey, "",
                    [SettingOption("", "사용 안 함", aliases: ["없음", "끄기", "끔"])]
                    + CloudVoiceProvider.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .elevenLabs ? ["일레븐랩스"] : $0 == .typecast ? ["타입캐스트"] : $0 == .xAI ? ["엑스에이아이", "그록", "grok"] : ["오픈에이아이"]) }),
@@ -116,8 +118,17 @@ import DarvisUI
                         },
                         unavailable: "외부 목소리 서비스를 먼저 골라 주세요 (cloud_voice_service)."),
             choice("conversation_model", SettingsRowTitle.conversationModel, ModelPreferences.conversationSetting,
-                   ModelPreferences.conversationChoices.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .gpt ? ["지피티", "chatgpt", "챗지피티"] : $0 == .claude ? ["클로드"] : ["로컬", "local", "ds4"]) },
-                   risk: .confirm),
+                   ModelPreferences.conversationChoices.map {
+                       let aliases: [String]
+                       switch $0 {
+                       case .gpt: aliases = ["지피티", "chatgpt", "챗지피티"]
+                       case .claude: aliases = ["클로드"]
+                       case .antigravity: aliases = ["안티그래비티", "antigravity", "제미나이", "gemini", "네온", "neon", "agy"]
+                       case .local: aliases = ["로컬", "local", "ds4"]
+                       }
+                       return SettingOption($0.rawValue, $0.title, aliases: aliases)
+                   },
+                   risk: .confirm, followUp: SettingsRegistry.followActiveConversationEngine),
             SettingSpec(id: "local_model", label: SettingsRowNames.localModel.spoken, risk: .confirm, kind: .choice(defaultValue: LocalModels.remoteID),
                         dynamicKey: { LocalModels.selectedKey },
                         options: { LocalModels.all().map { SettingOption($0.id, $0.name, aliases: [$0.model]) } }),
@@ -141,7 +152,7 @@ import DarvisUI
         if guest { specs.removeAll { $0.id == "conversation_model" || $0.id == "coding_tool" || $0.id == "local_model" } }
         if guest { specs.removeAll { $0.id == "dasks_board" || $0.id == "add_local_model" } }
         if guest { specs.removeAll { $0.id == "darvis_self" } }
-        if guest { specs.removeAll { $0.id == "call_xai_realtime" } }
+        if guest { specs.removeAll { $0.id == "call_xai_realtime" || $0.id == "cortex_tts_voice" } }
         if !guest {
             specs.insert(choice("speech_recognition", SettingsRowTitle.speechRecognition, ModelPreferences.speechSetting, speechOptions, followUp: keepOneLanguage),
                          at: specs.firstIndex { $0.id == "deep_reasoning" }!)

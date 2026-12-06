@@ -187,8 +187,8 @@ extension SelfTest {
                     "the unknown model is named with the offer, and no prompt went (\(missing))")
         guard case .failed = try await fakeRun(rig, [:], model: "pro-2").0 else { throw CheckError.failed("no list: refused") }
         let suite = "darvis-acp-models-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults.suite(suite)!
+        defer { ScratchDefaults.discard(suite) }
         let id = UUID()
         ACPWorkerModels.remember(["pro-2", "sk-ant-api03-" + String(repeating: "K", count: 90)], for: id, in: defaults)
         try require(ACPWorkerModels.known(id, in: defaults) == ["pro-2"], "a key-looking model name is dropped")
@@ -217,6 +217,9 @@ extension SelfTest {
     }
 
     static func acpApprovals(_ rig: ACPRig) async throws {
+        let traces = FileManager.default.temporaryDirectory.appendingPathComponent("darvis-acp-traces-\(UUID())", isDirectory: true)
+        TraceRecorder.shared.configure(directory: traces, enabled: true)
+        defer { TraceRecorder.shared.configure(directory: nil, enabled: nil); try? FileManager.default.removeItem(at: traces) }
         let first = try await rig.dispatch("ASK edited.txt 만들어 줘")
         try require(first.kind == .acp && first.target == "fake" && first.acpWorker?.name == "fake" && first.agentMode == nil, "an ACP build task")
         let waiting = try await SelfTest.waitStore(rig.store, first.id) { $0.status == .awaitingApproval || $0.status.isTerminal }
@@ -239,6 +242,14 @@ extension SelfTest {
         _ = try await rig.host.decideApproval(second.id, submission: .init(approval: asked.pendingApproval!, decision: .decline))
         let declined = try await SelfTest.waitStore(rig.store, second.id) { $0.status.isTerminal }
         try require(declined.result == "선택: no-1", "거절 sends reject_once (\(declined.result ?? declined.error ?? ""))")
+        TraceRecorder.shared.flush()
+        for id in [first.id, second.id] {
+            let events = try TraceRecorder.read(TraceRecorder.shared.file(for: id)).events
+            let found = TraceCheck.check(events)
+            found.forEach { print("     \($0)") }
+            try require(found.isEmpty && events.contains { $0.kind == .approvalDispatch && $0.source == "acp" },
+                        "an ACP decision is traced as dispatched by its gate before it is marked sent")
+        }
         let third = try await rig.dispatch("NOALLOW 지우기")
         let noAllow = try await SelfTest.waitStore(rig.store, third.id) { $0.status.isTerminal }
         try require(noAllow.result == "거절만 받음" && noAllow.approvalHistory?.isEmpty != false, "no allow_once: rejected without a card")
@@ -363,8 +374,8 @@ extension SelfTest {
         try require(sub.cwd == rig.project.appendingPathComponent("web").standardizedFileURL.path && sub.command == "npm test",
                     "the card shows the folder the command runs in (\(sub.cwd ?? ""))")
         let suite = "darvis-selftest-acp-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+        defer { ScratchDefaults.discard(suite) }
         let key = "sk-proj-" + String(repeating: "Ab3", count: 20)
         for env in [["OPENAI_API_KEY": key], ["OPENCODE_TOKEN": key]] {
             do {
@@ -396,8 +407,8 @@ extension SelfTest {
         let oldRequest = try JSONDecoder().decode(TaskRequest.self, from: JSONEncoder().encode(request))
         try require(oldRequest == request && oldRequest.acpWorker == nil, "an older request decodes unchanged")
         let suite = "darvis-selftest-acp-decode-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+        defer { ScratchDefaults.discard(suite) }
         try require(ACPWorkers.all(defaults).isEmpty, "no list: no workers")
         defaults.set(Data("not json".utf8), forKey: ACPWorkers.listKey)
         try require(ACPWorkers.all(defaults).isEmpty, "a damaged list: no workers")
@@ -409,8 +420,8 @@ extension SelfTest {
 
     static func acpHuggingFace(_ rig: ACPRig) async throws {
         let suite = "darvis-selftest-acp-hf-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+        defer { ScratchDefaults.discard(suite) }
         let token = SelfTest.fakeHF
         let plain = ACPWorker(name: "opencode", executable: "opencode", arguments: ["acp"])
         try ACPWorkers.save(plain, to: defaults)

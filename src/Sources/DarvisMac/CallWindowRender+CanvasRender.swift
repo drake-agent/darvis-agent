@@ -331,7 +331,7 @@ extension CallRenderScene {
         let room = AgentRoomStore()
         room.showsCanvas = true
         let pages = work.pages
-        return AnyView(AgentChatScreen(model: Self.model(work.tasks), dasks: DasksTurnsModel(previewTurns: []), room: room, pages: { pages })
+        return AnyView(AgentChatScreen(model: Self.model(work.tasks), dasks: DasksTurnsModel(previewTurns: []), room: room, canvasViewMode: .engine, pages: { pages })
             .frame(width: AgentChatScreen.openSize.width, height: AgentChatScreen.openSize.height))
     }
 
@@ -373,5 +373,29 @@ extension CallRenderScene {
         let state = Self.state(.canvas, seconds: 63, face: .needsYou)
         state.canvas = true
         return AnyView(window(Self.model([canvasApprovalTask(expires: start.addingTimeInterval(120))]), state))
+    }
+
+    static let canvasDeliverables = CallRenderScene(name: "canvas-deliverables") {
+        var build = TaskRecord(kind: .codex, title: "결제 화면 개편", prompt: "결제 화면 개편해줘", target: "Codex", status: .completed,
+                               result: "결제 화면을 정리했어요.", createdAt: start.addingTimeInterval(10), updatedAt: start.addingTimeInterval(26))
+        build.workReceipt = WorkReceipt(count: 3, added: 64, removed: 18, paths: ["Pay.swift"], whole: true)
+        var review = TaskRecord(kind: .claude, title: "결제 화면 리뷰", prompt: "리뷰", target: "Claude Code", status: .completed,
+                                createdAt: start.addingTimeInterval(27), updatedAt: start.addingTimeInterval(33))
+        review.reviewOf = build.id
+        var followUp = TaskRecord(kind: .codex, title: "테스트 확인", prompt: "테스트", target: "Codex", status: .awaitingApproval,
+                                  createdAt: start.addingTimeInterval(34), updatedAt: start.addingTimeInterval(38))
+        followUp.parentTaskID = build.id
+        followUp.pendingApproval = CodexApprovalRequest(kind: .command, command: "swift test", cwd: "/Users/alex/Projects/darvis",
+                                                        reason: "결제 테스트 실행 확인", expiresAt: start.addingTimeInterval(180))
+        var running = TaskRecord(kind: .claude, title: "설정 검색 개선", prompt: "개선", target: "Claude Code", status: .running,
+                                 createdAt: start.addingTimeInterval(15), updatedAt: start.addingTimeInterval(36))
+        running.steps = [AgentStep(kind: .edit, tool: "Edit", detail: "SettingsSidebar.swift", state: .running)]
+        var quiet = TaskRecord(kind: .codex, title: "오타 정리", prompt: "정리", target: "Codex", status: .completed,
+                               createdAt: start.addingTimeInterval(12), updatedAt: start.addingTimeInterval(20))
+        quiet.attention = AttentionVerdict(kind: .quiet, judgedAt: start.addingTimeInterval(21))
+        let state = Self.state(.canvas, seconds: 40, face: .needsYou)
+        state.canvas = true
+        state.canvasViewMode = .deliverables
+        return AnyView(window(Self.model([build, review, followUp, running, quiet]), state))
     }
 }

@@ -24,6 +24,8 @@ public struct CodexFileChange: Codable, Sendable, Equatable {
     }
     public var title: String { operation == "add" ? "추가" : operation == "delete" ? "삭제" : operation == "move" ? "이동" : "수정" }
     public static let truncationMark = "… (표시 잘림)"
+    public static let cutNote = "일부만 표시된 변경 · 거절만 가능"
+    public static let cutRefusal = "잘린 변경 허용 불가 · 거절만 가능"
 }
 
 public struct CodexApprovalRequest: Codable, Sendable, Equatable, Identifiable {
@@ -44,11 +46,25 @@ public struct CodexApprovalRequest: Codable, Sendable, Equatable, Identifiable {
             && lhs.standing == rhs.standing && lhs.irreversible == rhs.irreversible && lhs.canvasBox == rhs.canvasBox
     }
     public func offersStandingDecisions(conversation: Bool) -> Bool {
-        !conversation && irreversible == nil && (kind == .command || (kind == .fileChange && !deletesFiles))
+        !conversation && irreversible == nil && (kind == .command || standingCoversFileChange)
+    }
+    public var standingCoversFileChange: Bool { kind == .fileChange && !deletesFiles && !touchesBuildInputs && !diffCut }
+    public var hidesFieldOnPhone: Bool {
+        let hidden = SecretText.Strict.hiddenLine
+        return [command, cwd, reason, standing, irreversible].contains(hidden)
+            || files.contains { $0.path == hidden || $0.diff == hidden || $0.movePath == hidden }
     }
     public var deletesFiles: Bool { files.contains { $0.operation == "delete" || $0.operation == "move" } }
+    public var touchesBuildInputs: Bool {
+        files.contains { ProtectedPaths.runsOnBuild($0.path) || $0.movePath.map(ProtectedPaths.runsOnBuild) == true }
+    }
+    public var diffCut: Bool {
+        kind == .fileChange && files.contains { $0.diff.hasSuffix("\n" + CodexFileChange.truncationMark) }
+    }
     public var acceptsOnlyWholeDraft: Bool {
-        irreversible == DasksDraft.toolName || irreversible == ConversationToolCatalog.dispatchCoding
+        irreversible == DasksDraft.toolName || irreversible == DasksSteerDraft.toolName
+            || irreversible == DasksStopDraft.toolName || irreversible == DasksPriorityDraft.toolName
+            || irreversible == ConversationToolCatalog.dispatchCoding
             || irreversible == ConversationToolCatalog.compareAgents || irreversible == ConversationToolCatalog.comparePick
             || irreversible == WorkCodingApproval.cardName
     }
@@ -105,6 +121,7 @@ public struct CodexApprovalSubmission: Codable, Sendable, Equatable {
     public var spoken: Bool?
     public var proposalSHA256: String?
     public var wholeDraft: Bool?
+    public var fromPairedDevice: Bool?
     public init(requestID: UUID = UUID(), approvalID: UUID, decision: CodexApprovalDecision, spoken: Bool? = nil) {
         self.requestID = requestID; self.approvalID = approvalID; self.decision = decision; self.spoken = spoken
     }
@@ -114,6 +131,12 @@ public struct CodexApprovalSubmission: Codable, Sendable, Equatable {
     }
 }
 
+public enum AutomaticBasis: String, Codable, Sendable {
+    case rule
+    case taskGrant
+    case agent
+}
+
 public struct CodexApprovalExchange: Codable, Sendable, Equatable, Identifiable {
     public static let mayHaveBeenDelivered = "결정이 전달됐을 수 있어요. 다시 보내지 않아요."
     public var id: UUID { submission.requestID }
@@ -121,6 +144,9 @@ public struct CodexApprovalExchange: Codable, Sendable, Equatable, Identifiable 
     public var submission: CodexApprovalSubmission
     public var sentAt: Date?
     public var automatic: Bool?
+    public var basis: AutomaticBasis?
     public var note: String?
     public var unconfirmed: Bool?
+    public var lapsed: Bool?
+    public static let lapsedNote = "보내기 전에 확인이 닫혔어요."
 }

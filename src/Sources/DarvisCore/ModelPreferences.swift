@@ -2,12 +2,13 @@ import Foundation
 
 public struct ModelPreferences: Sendable {
     public enum Conversation: String, CaseIterable, Identifiable, Sendable {
-        case gpt, claude, local
+        case gpt, claude, antigravity, local
         public var id: String { rawValue }
         public var title: String {
             switch self {
             case .gpt: "GPT"
             case .claude: "Claude"
+            case .antigravity: "Antigravity"
             case .local: "로컬 모델"
             }
         }

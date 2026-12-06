@@ -27,9 +27,10 @@
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
     <key>NSAppTransportSecurity</key>
     <dict>
-        <!-- The Dasks board address is the user's own: plain http on the local network (IP addresses, .local and
-             unqualified names) is allowed. No address is written here. -->
-        <key>NSAllowsLocalNetworking</key>
+        <!-- User-configured Dasks board and Tailscale services commonly use Tailscale CGNAT IPs (100.64.0.0/10),
+             which NSAllowsLocalNetworking does not treat as local; omit NSAllowsLocalNetworking so
+             iOS honors NSAllowsArbitraryLoads without hardcoding private IPs here. -->
+        <key>NSAllowsArbitraryLoads</key>
         <true/>
     </dict>
 </dict></plist>

@@ -184,6 +184,7 @@ struct SettingsIndexEntry: Identifiable, Hashable {
         .init(page: .voice, title: SettingsRowTitle.speakOpeningOnly, keywords: "앞부분 짧게 읽기", .setting("speak_opening_only")),
         .init(page: .voice, title: SettingsRowTitle.koreanVoice, keywords: "목소리 voice Siri Qwen 시스템 음성 들어보기", .setting("korean_voice")),
         .init(page: .voice, title: SettingsRowTitle.englishVoice, keywords: "목소리 voice English Siri 들어보기", .setting("english_voice")),
+        .init(page: .voice, title: "Cortex 목소리", keywords: "Cortex Drama-3 Ara Eve 아라 이브 목소리 TTS", .setting("cortex_tts_voice")),
         .init(page: .voice, title: SettingsRowNames.callVoiceOnVoicePage.indexTitle, keywords: "통화 음성 xAI Grok 그록 실시간 realtime 듣고 말하기 API 키", .setting("call_xai_realtime")),
         .init(page: .voice, title: SettingsRowTitle.cloudVoice, keywords: "ElevenLabs 일레븐랩스 Typecast 타입캐스트 OpenAI xAI API 키 목소리 TTS", .setting("cloud_voice_service", "cloud_voice", "api_keys")),
         .init(page: .shortcuts, title: SettingsRowTitle.talkShortcut, keywords: "단축키 누를 때만 듣기 키 조합 바꾸기 ⌃⌥", .setting("shortcuts")),
@@ -193,7 +194,7 @@ struct SettingsIndexEntry: Identifiable, Hashable {
         .init(page: .shortcuts, title: SettingsRowTitle.restoreDefaults, keywords: "단축키 초기화 되돌리기", .pageOnly),
         .init(page: .shortcuts, title: SettingsRowTitle.textGrabShortcut, keywords: "단축키 화면 글자 복사 OCR 캡처 드래그 클립보드 ⇧⌘2", .setting("shortcuts")),
         .init(page: .shortcuts, title: SettingsRowTitle.thoughtShortcut, keywords: "단축키 생각 녹음 메모 정리 램블 ramble 길게 말하기 ⌃⌥R", .setting("shortcuts")),
-        .init(page: .models, title: SettingsRowTitle.conversationModel, keywords: "모델 GPT Claude 로컬 컴퓨터 대화", .setting("conversation_model")),
+        .init(page: .models, title: SettingsRowTitle.conversationModel, keywords: "모델 GPT Claude Antigravity Gemini agy 로컬 컴퓨터 대화", .setting("conversation_model")),
         .init(page: .models, title: SettingsRowTitle.codingTool, keywords: "모델 Codex Claude Code 코딩", .setting("coding_tool")),
         .init(page: .models, title: SettingsRowNames.localModel.indexTitle, keywords: "로컬 모델 local Ollama 올라마 LM Studio llama.cpp MLX vLLM DS4 컴퓨터 서버 주소 추가 OpenAI 호환", .setting("local_model", "add_local_model")),
         .init(page: .models, title: SettingsRowTitle.agentConnect, keywords: "에이전트 연결 Claude ChatGPT Grok OpenAI Anthropic xAI API 키 키체인 connect agent", .pageOnly),
@@ -288,6 +289,24 @@ struct SettingsSidebar: View {
     var phoneOn: Bool
     @Environment(\.colorScheme) private var scheme
 
+    private struct SidebarGroup: Identifiable {
+        let id: String
+        let title: String
+        let pages: [SettingsPage]
+    }
+
+    private var groups: [SidebarGroup] {
+        var list: [SidebarGroup] = [
+            SidebarGroup(id: "core", title: "기본", pages: [.general, .look, .shortcuts]),
+            SidebarGroup(id: "work", title: "대화 · 작업", pages: [.call, .voice, .agents, .models]),
+        ]
+        if !DarvisProfile.isGuest {
+            list.append(SidebarGroup(id: "auto", title: "자동화", pages: [.routines, .triggers]))
+        }
+        list.append(SidebarGroup(id: "system", title: "시스템", pages: [.connections, .machines, .permissions, .about]))
+        return list
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DarvisSpace.regular.value) {
             HStack(spacing: DarvisSpace.compact.value) {
@@ -299,13 +318,22 @@ struct SettingsSidebar: View {
                 }
             }
             .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .compact)
-            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
+            .background(Color.primary.opacity(DarvisOpacity.wash.value), in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous).strokeBorder(Color.primary.opacity(DarvisOpacity.edge.value)))
             statusCard
             ScrollView {
                 VStack(alignment: .leading, spacing: DarvisSpace.hairline.value) {
                     if search.trimmingCharacters(in: .whitespaces).isEmpty {
-                        ForEach(SettingsPage.visible, id: \.self) { item in
-                            row(item.rawValue, symbol: item.symbol, selected: page == item) { page = item }
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                            Text(group.title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.darvisSecondary)
+                                .darvisPadding(.horizontal, .compact)
+                                .darvisPadding(.top, index == 0 ? .tight : .regular)
+                                .darvisPadding(.bottom, .hairline)
+                            ForEach(group.pages, id: \.self) { item in
+                                row(item.rawValue, symbol: item.symbol, selected: page == item) { page = item }
+                            }
                         }
                     } else {
                         results
@@ -361,17 +389,26 @@ struct SettingsSidebar: View {
         let machineName = MachineRegistry.chipTitle(machines)
         let chip = MachineRegistry.chipParts(machines)
         return Button { search = ""; page = .connections } label: {
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+            VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
                 if !DarvisProfile.isGuest {
-                    GridRow { dot(chip.name, machineColor(machines), more: chip.more); dot("iPhone", phoneOn ? DarvisTheme.success(for: scheme) : .secondary) }
+                    HStack(spacing: DarvisSpace.compact.value) {
+                        dot(chip.name, machineColor(machines), more: chip.more)
+                        Spacer(minLength: DarvisSpace.tight.value)
+                        dot("iPhone", phoneOn ? DarvisTheme.success(for: scheme) : .secondary).fixedSize()
+                    }
                 } else if !machines.isEmpty {
-                    GridRow { dot(chip.name, machineColor(machines), more: chip.more) }
+                    dot(chip.name, machineColor(machines), more: chip.more)
                 }
-                GridRow { dot("Claude", color(statuses[.claude]?.state)); dot("Codex", color(statuses[.codex]?.state)) }
+                HStack(spacing: DarvisSpace.compact.value) {
+                    dot("Claude", color(statuses[.claude]?.state))
+                    Spacer(minLength: DarvisSpace.tight.value)
+                    dot("Codex", color(statuses[.codex]?.state))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .darvisPadding(.regular)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous))
+            .background(Color.primary.opacity(DarvisOpacity.wash.value), in: RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).strokeBorder(Color.primary.opacity(DarvisOpacity.edge.value)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

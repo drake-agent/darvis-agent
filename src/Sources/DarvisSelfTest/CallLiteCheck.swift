@@ -5,8 +5,8 @@ import DarvisUI
 @MainActor
 func callLiteCheck() async throws {
     let suiteName = "darvis-call-lite-check-\(UUID().uuidString)"
-    guard let suite = UserDefaults(suiteName: suiteName) else { throw CheckError.failed("isolated defaults suite") }
-    defer { suite.removePersistentDomain(forName: suiteName) }
+    guard let suite = ScratchDefaults.suite(suiteName) else { throw CheckError.failed("isolated defaults suite") }
+    defer { ScratchDefaults.discard(suiteName) }
 
     try require(CallMode.styleKey == "darvis.call.style", "the style key is darvis.call.style")
     try require(CallMode.style(suite) == .full, "unset = full")

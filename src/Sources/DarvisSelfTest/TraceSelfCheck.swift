@@ -90,6 +90,7 @@ extension SelfTest {
         try require(clipped.utf8.count < TraceRecorder.textLimit + 40 && clipped.hasSuffix("bytes]"), "long lines are clipped with their size")
 
         try brokenTraceCheck()
+        try fixtureVerdictCheck()
         let unreadable = root.appendingPathComponent("unreadable", isDirectory: true)
         try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)
         try Data("{\"v\":1,\"seq\":1,\"kind\":\"approval.cl".utf8).write(to: unreadable.appendingPathComponent("cut.jsonl"))
@@ -108,6 +109,7 @@ extension SelfTest {
         let submission = CodexApprovalSubmission(approval: await store.get(task.id)!.pendingApproval!, decision: .accept)
         _ = try await store.claimApproval(task.id, generation: 0, submission: submission)
         _ = try await store.claimApproval(task.id, generation: 0, submission: submission)
+        AppLaunchGate(trace: task.id).recordDispatch(submission, source: "check")
         try await store.markApprovalSent(task.id, requestID: submission.requestID)
         try await store.awaitApproval(task.id, generation: 0, approval: .init(kind: .command, command: "swift build", cwd: root.path))
         _ = try TaskStore(directory: directory)
@@ -155,6 +157,23 @@ extension SelfTest {
         throw CheckError.failed("task \(id) did not settle")
     }
 
+    private static func fixtureVerdictCheck() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Tests/TraceFixtures/check", isDirectory: true)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "jsonl" }
+        try require(!files.isEmpty, "counterexample fixtures found in \(folder.path)")
+        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let parts = file.lastPathComponent.split(separator: ".", maxSplits: 2).map(String.init)
+            guard parts.count == 3, let line = Int(parts[1]) else { throw CheckError.failed("fixture name \(file.lastPathComponent)") }
+            let read = try TraceRecorder.read(file)
+            try require(read.skipped == 0, "\(file.lastPathComponent): every line reads")
+            let found = TraceCheck.check(read.events)
+            let ok = parts[0] == "ok" ? found.isEmpty
+                : found.count == 1 && found[0].rule.rawValue == parts[0] && found[0].index + 1 == line
+            try require(ok, "fixture \(file.lastPathComponent)\(ok ? "" : " (got \(found))")")
+        }
+    }
+
     private static func brokenTraceCheck() throws {
         let trace = UUID(), shown = UUID(), request = UUID()
         func line(_ kind: TraceEvent.Kind, status: String? = nil, generation: Int? = 0, approval: UUID? = nil,
@@ -172,7 +191,8 @@ extension SelfTest {
             cases.append((label, events, rule, index))
         }
         let sent = line(.approvalSent, approval: shown, request: request, digest: "aa")
-        expect("clean run", waiting + [claim, sent, line(.status, status: "completed")])
+        let dispatch = line(.approvalDispatch, generation: nil, approval: shown, request: request)
+        expect("clean run", waiting + [claim, dispatch, sent, line(.status, status: "completed")])
         expect("ack before the store line", [line(.acceptAck, request: request), line(.acceptPersisted, status: "queued", request: request)],
                .ackBeforePersist, at: 0)
         expect("tool after cancel", start + [line(.cancel, generation: nil), line(.toolCall, generation: nil, name: "type_text")],
@@ -185,14 +205,18 @@ extension SelfTest {
         expect("decision after cancel", waiting + [line(.status, status: "cancelling", generation: 1), claim], .approvalAfterStop, at: 5)
         let second = line(.approvalClaim, status: "running", approval: shown, request: UUID(), digest: "aa")
         expect("decision decided twice", waiting + [claim, second], .approvalReused, at: 5)
-        expect("decision sent twice", waiting + [claim, sent, sent], .approvalReused, at: 6)
+        expect("decision sent twice", waiting + [claim, dispatch, sent, sent], .approvalReused, at: 7)
+        expect("sent with no dispatch", waiting + [claim, sent], .sentWithoutDispatch, at: 5)
+        var oldFormat = sent
+        oldFormat.v = 1
+        expect("format 1: sent with no dispatch proves nothing", waiting + [claim, oldFormat])
         expect("sent before claim", waiting + [sent, claim], .sentBeforeClaim, at: 4)
         expect("running again after completed", start + [line(.status, status: "completed"), line(.status, status: "running")],
                .afterTerminal, at: 4)
         let generationBack = [line(.generation, status: "running", generation: 2), line(.generation, status: "running", generation: 1)]
         expect("generation back", start + generationBack, .afterTerminal, at: 4)
-        let resumed = [line(.status, status: "failed"), line(.generation, status: "queued", generation: 1),
-                       line(.status, status: "queued", generation: 1), line(.toolCall, generation: nil)]
+        let resumed = [line(.status, status: "failed"), line(.generation, status: "queued", generation: 1, name: "workPlan"),
+                       line(.status, status: "queued", generation: 1, name: "workPlan"), line(.toolCall, generation: nil)]
         expect("resumed work plan", start + resumed)
         expect("recovered unknown", start + [line(.status, status: "unknown", generation: 1), line(.status, status: "completed", generation: 1)])
         expect("result kept when it raced the cancel", start + [line(.status, status: "cancelling", generation: 1),
@@ -204,7 +228,6 @@ extension SelfTest {
         var expiring = waiting
         expiring[3].expires = Date().addingTimeInterval(60)
         expect("decision after expiry", expiring + [late], .approvalAfterStop, at: 4)
-        let dispatch = line(.approvalDispatch, generation: nil, approval: shown, request: request)
         expect("dispatch after the claim", waiting + [claim, dispatch, sent])
         expect("dispatch before the claim", waiting + [dispatch, claim], .sentBeforeClaim, at: 4)
         expect("dispatch after a cancel", waiting + [claim, line(.cancel, generation: nil), dispatch], .approvalAfterStop, at: 6)

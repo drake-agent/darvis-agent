@@ -12,8 +12,8 @@ func mainConvoModelCheck() async throws {
 
 private func mainConvoModelRows() async throws {
     let suite = "app.darvis.selftest.main-convo-model.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-    defer { defaults.removePersistentDomain(forName: suite) }
+    guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+    defer { ScratchDefaults.discard(suite) }
     let chatGPTSecret = "sk-proj-mock-chatgpt-" + String(repeating: "0", count: 16)
     let grokSecret = "xai-mock-grok-" + String(repeating: "1", count: 16)
     let store = MemoryAgentKeyStore()
@@ -42,18 +42,23 @@ private func mainConvoModelRows() async throws {
         return (text, answer.source)
     }
 
-    try require(ConversationEngine.allCases.map(\.rawValue) == ["gpt", "claude", "local", "chatgpt-key", "grok-key"]
+    try require(ConversationEngine.allCases.map(\.rawValue) == ["gpt", "claude", "antigravity", "local", "chatgpt-key", "grok-key"]
                 && ModelPreferences.Conversation.allCases.allSatisfy { ConversationEngine($0).rawValue == $0.rawValue
                     && ConversationEngine($0).settingsChoice == $0 },
-                "engines: gpt/claude/local keep the Settings raw values; chatgpt-key and grok-key are added")
+                "engines: gpt/claude/antigravity/local keep the Settings raw values; chatgpt-key and grok-key are added")
     try require(ConversationEngine.chatGPTKey.agentProvider == .chatGPT && ConversationEngine.grokKey.agentProvider == .grok
                 && ConversationEngine.claude.agentProvider == nil && ConversationEngine.gpt.agentProvider == nil
-                && ConversationEngine.local.agentProvider == nil
+                && ConversationEngine.antigravity.agentProvider == nil && ConversationEngine.local.agentProvider == nil
                 && ConversationEngine.chatGPTKey.settingsChoice == nil && ConversationEngine.grokKey.settingsChoice == nil,
-                "only ChatGPT and Grok map to an API-key provider; Claude never does")
+                "only ChatGPT and Grok map to an API-key provider; Claude and Antigravity never do")
+
+    let (agyText, agySource) = try await turn(.antigravity, "Antigravity로 답해 줘")
+    try require(agyText == "antigravity 세션 답" && sessions.calls == [.antigravity] && transport.sent.isEmpty
+                && agySource == AnswerSource(model: "antigravity", requested: "antigravity"),
+                "Antigravity turn: official CLI session answers, zero API requests")
 
     let (claudeText, claudeSource) = try await turn(.claude, "Claude로 답해 줘")
-    try require(claudeText == "claude 세션 답" && sessions.calls == [.claude] && transport.sent.isEmpty
+    try require(claudeText == "claude 세션 답" && sessions.calls == [.antigravity, .claude] && transport.sent.isEmpty
                 && claudeSource == AnswerSource(model: "claude", requested: "claude"),
                 "Claude turn: the Claude Code subscription session answers, zero API requests")
 
@@ -103,15 +108,27 @@ private func mainConvoModelRows() async throws {
     let sentBeforeA = transport.sent.count
     let (aText, aSource) = try await turn(engine(conversationA, first: false, settings: .gpt), "A의 질문")
     try require(!aText.isEmpty && transport.sent.count == sentBeforeA + 1 && transport.sent.last?.url?.host == "api.openai.com"
-                && sessions.calls == [.claude] && aSource == AnswerSource(model: "chatgpt", requested: "chatgpt"),
+                && sessions.calls == [.antigravity, .claude] && aSource == AnswerSource(model: "chatgpt", requested: "chatgpt"),
                 "conversation A's turn goes to ChatGPT with the key; no session engine runs")
     let (bText, _) = try await turn(engine(conversationB, first: false, settings: .gpt), "B의 질문")
-    try require(bText == "claude 세션 답" && transport.sent.count == sentBeforeA + 1 && sessions.calls == [.claude, .claude],
+    try require(bText == "claude 세션 답" && transport.sent.count == sentBeforeA + 1 && sessions.calls == [.antigravity, .claude, .claude],
                 "conversation B's turn goes to the Claude session; no API request")
-    let reopened = ConversationModelChoice(defaults: try mainConvoUnwrap(UserDefaults(suiteName: suite), "reopened suite"))
+    let reopened = ConversationModelChoice(defaults: try mainConvoUnwrap(ScratchDefaults.suite(suite), "reopened suite"))
     try require(reopened.stored(conversationA) == .chatGPTKey && reopened.stored(conversationB) == .claude
                 && reopened.stored(pendingRoot) == .grokKey && reopened.stored(legacy) == nil,
                 "after a reopen the choices are still A = ChatGPT, B = Claude")
+
+    let settingsAt = Date(timeIntervalSince1970: 1_800_000_000)
+    reopened.followSettingsChange(.gpt, activeChain: conversationB, at: settingsAt)
+    try require(reopened.stored(conversationB) == .gpt && reopened.picked(conversationB)
+                && reopened.isSupersededPhonePick(.claude, pickedAt: settingsAt.addingTimeInterval(-10), for: conversationB)
+                && !reopened.isSupersededPhonePick(.claude, pickedAt: settingsAt.addingTimeInterval(10), for: conversationB)
+                && reopened.stored(conversationA) == .chatGPTKey,
+                "followSettingsChange updates the open conversation, supersedes stale phone picks, and leaves other conversations alone")
+    reopened.choosePending(.claude)
+    reopened.followSettingsChange(.local, activeChain: nil, at: settingsAt)
+    try require(reopened.pendingForRequest == nil && reopened.shown(chain: nil, settings: .local) == .local,
+                "followSettingsChange with no active conversation clears stale pending composer pick")
 
     func chatBody(_ request: URLRequest?) throws -> [String: Any] {
         guard let data = request?.httpBody, let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -154,7 +171,7 @@ private func mainConvoModelRows() async throws {
                 && !String(data: chatGPTRequest?.httpBody ?? Data(), encoding: .utf8)!.contains(chatGPTSecret)
                 && !String(data: grokRequest?.httpBody ?? Data(), encoding: .utf8)!.contains(grokSecret),
                 "keys never cross: each request carries only its own key, and only in the header")
-    try require(transport.sent.allSatisfy { $0.url?.host != "api.anthropic.com" } && sessions.calls == [.claude, .claude],
+    try require(transport.sent.allSatisfy { $0.url?.host != "api.anthropic.com" } && sessions.calls == [.antigravity, .claude, .claude],
                 "no request ever goes to Anthropic, and the key turns ran no session engine")
 
     func failingTurn(_ engine: ConversationEngine, store failingStore: MemoryAgentKeyStore) async throws -> APIKeyConversationError {
@@ -174,7 +191,7 @@ private func mainConvoModelRows() async throws {
     try require(missing.provider == .chatGPT && missingText.contains(missing.reason.title)
                 && missingText.contains(missing.reason.advice(for: .chatGPT)) && missing.actionTitle == "에이전트 연결 열기",
                 "missing ChatGPT key: the agent-connect error text and an \"에이전트 연결 열기\" action")
-    try require(transport.sent.count == sentBeforeMissing && sessions.calls == [.claude, .claude],
+    try require(transport.sent.count == sentBeforeMissing && sessions.calls == [.antigravity, .claude, .claude],
                 "missing key: no request to any provider, and no Claude/GPT/local engine stands in")
     let refused = MemoryAgentKeyStore()
     try refused.save(try mainConvoUnwrap(APIKey("xai-mock-401-" + String(repeating: "2", count: 16)), "mock-401 key"), for: .grok)
@@ -186,18 +203,20 @@ private func mainConvoModelRows() async throws {
                 "mock-401 Grok key: 키가 맞지 않아요 with its advice and the open-settings action")
     let refusedRequests = transport.sent.dropFirst(sentBeforeRefused)
     try require(!refusedRequests.isEmpty && refusedRequests.allSatisfy { $0.url?.host == "api.x.ai" }
-                && sessions.calls == [.claude, .claude],
+                && sessions.calls == [.antigravity, .claude, .claude],
                 "mock-401: only Grok was asked; neither ChatGPT nor a Claude/GPT/local engine was called")
 
     try require(ConversationEngine.chatGPTKey.billsAPIKey && ConversationEngine.grokKey.billsAPIKey
                 && ConversationEngine.chatGPTKey.billingLabel == "API 요금" && ConversationEngine.grokKey.billingLabel == "API 요금",
                 "ChatGPT and Grok bill the API key and show \"API 요금\"")
-    try require([ConversationEngine.claude, .gpt, .local].allSatisfy { !$0.billsAPIKey && $0.billingLabel == nil },
-                "Claude, GPT and local bill no API key and show no billing label")
+    try require([ConversationEngine.claude, .gpt, .antigravity, .local].allSatisfy { !$0.billsAPIKey && $0.billingLabel == nil },
+                "Claude, GPT, Antigravity and local bill no API key and show no billing label")
     try require(AnswerSource.title("chatgpt") == "ChatGPT" && AnswerSource.title("grok") == "Grok"
+                && AnswerSource.title("antigravity") == "Antigravity"
+                && AnswerSource(model: "antigravity", requested: "antigravity").label == "Antigravity가 답함"
                 && AnswerSource(model: "chatgpt", requested: "chatgpt").label == "ChatGPT가 답함"
                 && AnswerSource(model: "grok", requested: "grok").isStandIn == false,
-                "answer titles: ChatGPT and Grok")
+                "answer titles: ChatGPT, Grok and Antigravity")
 }
 
 private func mainConvoUnwrap<T>(_ value: T?, _ label: String) throws -> T {

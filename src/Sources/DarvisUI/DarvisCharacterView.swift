@@ -10,20 +10,38 @@ package enum DarvisSphereLayers {
     }()
     nonisolated(unsafe) package static let floor: Image? = load("sphere-floor")
 
+    private static let resourceBundle: Bundle? = {
+        for bundle in Bundle.allBundles + Bundle.allFrameworks {
+            for inner in (bundle.urls(forResourcesWithExtension: "bundle", subdirectory: nil) ?? []) where inner.lastPathComponent.contains("DarvisUI") {
+                if let resolved = Bundle(url: inner) { return resolved }
+            }
+        }
+        return nil
+    }()
+
     static func load(_ name: String) -> Image? {
         var urls: [URL] = []
         if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Character") { urls.append(url) }
         if let directory = ProcessInfo.processInfo.environment["DARVIS_CHARACTER_ASSETS"] {
             urls.append(URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
         }
-        for bundle in Bundle.allBundles + Bundle.allFrameworks {
-            for inner in (bundle.urls(forResourcesWithExtension: "bundle", subdirectory: nil) ?? []) where inner.lastPathComponent.contains("DarvisUI") {
-                if let url = Bundle(url: inner)?.url(forResource: name, withExtension: "png") { urls.append(url) }
-            }
-        }
+        if let url = resourceBundle?.url(forResource: name, withExtension: "png") { urls.append(url) }
         for url in urls {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let keyed = lightAsAlpha(image) else { continue }
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { continue }
+            let image: CGImage?
+            #if os(iOS)
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1024
+            ]
+            image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+            #else
+            image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            #endif
+            guard let image, let keyed = lightAsAlpha(image) else { continue }
             return Image(decorative: keyed, scale: 1)
         }
         return nil
@@ -31,14 +49,21 @@ package enum DarvisSphereLayers {
 
     static func lightAsAlpha(_ image: CGImage) -> CGImage? {
         let width = image.width, height = image.height
+        let byteCount = width * height * 4
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let data = context.data else { return nil }
-        let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
-        for index in stride(from: 0, to: width * height * 4, by: 4) {
-            pixels[index + 3] = max(pixels[index], pixels[index + 1], pixels[index + 2])
+        guard let raw = context.data else { return nil }
+        let pixels = raw.assumingMemoryBound(to: UInt8.self)
+        var i = 0
+        while i < byteCount {
+            let r = pixels[i]
+            let g = pixels[i &+ 1]
+            let b = pixels[i &+ 2]
+            let m = r >= g ? r : g
+            pixels[i &+ 3] = m >= b ? m : b
+            i &+= 4
         }
         return context.makeImage()
     }
@@ -46,7 +71,7 @@ package enum DarvisSphereLayers {
 
 public enum DarvisCharacterAssets {
     public static func prewarm() {
-        Task.detached(priority: .utility) { _ = DarvisSphereLayers.loaded; _ = DarvisSphereLayers.floor }
+        Task.detached(priority: .utility) { _ = DarvisSphereLayers.loaded }
     }
 }
 

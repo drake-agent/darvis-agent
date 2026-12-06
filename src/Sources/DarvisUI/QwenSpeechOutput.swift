@@ -8,6 +8,11 @@ package protocol QwenSpeechGenerating: AnyObject {
     func generate(_ text: String, onChunk: @escaping (Data) -> Void,
                   completion: @escaping (Result<Void, Error>) -> Void)
     func cancel()
+    func release()
+}
+
+package extension QwenSpeechGenerating {
+    func release() { cancel() }
 }
 
 @MainActor
@@ -19,6 +24,7 @@ package protocol VoiceAudioPlaying: AnyObject {
     func idle()
     func resume()
     func setMuted(_ muted: Bool)
+    func setDucked(_ ducked: Bool)
 }
 
 package extension VoiceAudioPlaying {
@@ -26,6 +32,7 @@ package extension VoiceAudioPlaying {
     func idle() {}
     func resume() {}
     func setMuted(_ muted: Bool) {}
+    func setDucked(_ ducked: Bool) {}
 }
 
 @MainActor
@@ -38,7 +45,8 @@ package final class QwenSpeechOutput: SpeechOutput {
     private let native: any SpeechOutput
     private let generator: any QwenSpeechGenerating
     private let player: any VoiceAudioPlaying
-    private let usesQwen: (String) -> Bool
+    private let baseUsesQwen: (String) -> Bool
+    private let allowsMixedLanguage: () -> Bool
     private let joinsQueued: Bool
     private var queue: [SpokenLine] = []
     private var active: UUID?
@@ -49,22 +57,49 @@ package final class QwenSpeechOutput: SpeechOutput {
     private var hasAudio = false
     private var streamClosed = false
     private var draining = false
+    private var nativeAnswer: UUID?
+    private var qwenAnswer: UUID?
+    private let firstChunkLimit: Duration?
+    private let sleep: @MainActor (Duration) async -> Void
+    package static let slowestCharactersPerSecond = 1.5
+    package static let phoneFirstChunkLimit: Duration = .milliseconds(1200)
     private let logger = Logger(subsystem: "app.darvis", category: "QwenVoice")
 
     #if os(macOS)
     convenience init() {
-        self.init(native: LocalSpeechOutput(), generator: ReplyVoiceRouter(qwen: MachineQwenGenerator(), cloud: CloudVoiceGenerator()),
-                  player: VoiceAudioPlayer()) { ReplyVoiceRouter.handles($0) }
+        let cortex = CortexSpeechGenerator()
+        let localVoice = FallbackSpeechGenerator(primary: cortex, fallback: MachineQwenGenerator(),
+                                                 primaryAvailable: { cortex.isAvailable })
+        let startFrames = CortexConfig.isEnabled() ? 2_400 : 15_360
+        self.init(native: LocalSpeechOutput(), generator: ReplyVoiceRouter(qwen: localVoice, cloud: CloudVoiceGenerator()),
+                  player: VoiceAudioPlayer(startFrames: startFrames),
+                  allowsMixedLanguage: { CortexConfig.isEnabled() }) { ReplyVoiceRouter.handles($0) }
     }
     #endif
 
+    package convenience init(native: any SpeechOutput, generator: any QwenSpeechGenerating,
+                             player: any VoiceAudioPlaying, joinsQueued: Bool = false, firstChunkLimit: Duration? = nil,
+                             allowsMixedLanguage: Bool = false,
+                             sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                             usesQwen: @escaping (String) -> Bool) {
+        self.init(native: native, generator: generator, player: player, joinsQueued: joinsQueued,
+                  firstChunkLimit: firstChunkLimit, allowsMixedLanguage: { allowsMixedLanguage },
+                  sleep: sleep, usesQwen: usesQwen)
+    }
+
     package init(native: any SpeechOutput, generator: any QwenSpeechGenerating,
-                 player: any VoiceAudioPlaying, joinsQueued: Bool = false, usesQwen: @escaping (String) -> Bool) {
+                 player: any VoiceAudioPlaying, joinsQueued: Bool = false, firstChunkLimit: Duration? = nil,
+                 allowsMixedLanguage: @escaping () -> Bool,
+                 sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                 usesQwen: @escaping (String) -> Bool) {
         self.joinsQueued = joinsQueued
+        self.firstChunkLimit = firstChunkLimit ?? (joinsQueued ? Self.phoneFirstChunkLimit : nil)
+        self.sleep = sleep
         self.native = native
         self.generator = generator
         self.player = player
-        self.usesQwen = { usesQwen($0) && (!SpokenReply.isMixedLanguage($0) || CloudVoice.speaks($0)) }
+        self.baseUsesQwen = usesQwen
+        self.allowsMixedLanguage = allowsMixedLanguage
         native.onSpeakingChange = { [weak self] speaking in
             guard let self, !speaking, self.nativeActive, let id = self.active else { return }
             self.finished(id)
@@ -74,6 +109,13 @@ package final class QwenSpeechOutput: SpeechOutput {
             lines.forEach { self.onLineStart?($0) }
         }
         native.onSupportsMuteChange = { [weak self] _ in self?.publishMute() }
+    }
+
+    private func shouldUseQwen(for line: SpokenLine) -> Bool {
+        guard line.answer != nativeAnswer, line.text.count <= 2000, baseUsesQwen(line.text) else { return false }
+        if allowsMixedLanguage() || CloudVoice.speaks(line.text) { return true }
+        if line.answer == qwenAnswer { return true }
+        return !SpokenReply.isMixedLanguage(line.text)
     }
 
     package func speak(_ text: String) -> Bool { speak(line: SpokenLine(text)) }
@@ -89,11 +131,12 @@ package final class QwenSpeechOutput: SpeechOutput {
         guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         queue.append(line)
         if active == nil { next() }
-        else if joinsQueued, draining, let id = active, usesQwen(line.text) {
+        else if joinsQueued, draining, let id = active, shouldUseQwen(for: line) {
             draining = false
             player.resume()
             activeText = nil
-            generate(takeJoined(), id: id)
+            let (joined, _) = takeJoined()
+            generate(joined, id: id)
         }
         return true
     }
@@ -126,6 +169,13 @@ package final class QwenSpeechOutput: SpeechOutput {
         native.setMuted(muted)
     }
 
+    package var supportsDuck: Bool { nativeActive ? native.supportsDuck : true }
+
+    package func setDucked(_ ducked: Bool) {
+        player.setDucked(ducked)
+        native.setDucked(ducked)
+    }
+
     package func stop() {
         active = nil
         activeText = nil
@@ -133,6 +183,8 @@ package final class QwenSpeechOutput: SpeechOutput {
         nativeLines.removeAll()
         streamClosed = true
         draining = false
+        nativeAnswer = nil
+        qwenAnswer = nil
         queue.removeAll()
         generator.cancel()
         player.stop()
@@ -142,25 +194,32 @@ package final class QwenSpeechOutput: SpeechOutput {
         onSpeakingChange?(false)
     }
 
-    private func takeJoined() -> [SpokenLine] {
+    private func takeJoined() -> (lines: [SpokenLine], useQwen: Bool) {
         let first = queue.removeFirst()
+        let firstUsesQwen = shouldUseQwen(for: first)
+        if firstUsesQwen {
+            qwenAnswer = first.answer
+        } else if baseUsesQwen(first.text) {
+            nativeAnswer = first.answer
+            if qwenAnswer == first.answer { qwenAnswer = nil }
+        }
         var taken = [first]
         var text = first.text
         if joinsQueued {
             while let following = queue.first, following.answer == first.answer,
-                  usesQwen(text) == usesQwen(following.text), text.count + following.text.count < 2000 {
+                  firstUsesQwen == shouldUseQwen(for: following), text.count + following.text.count < 2000 {
                 taken.append(queue.removeFirst())
                 text += " " + following.text
             }
         }
-        return taken
+        return (taken, firstUsesQwen)
     }
 
     private static func joined(_ lines: [SpokenLine]) -> String { lines.map(\.text).joined(separator: " ") }
 
     private func next() {
         guard !queue.isEmpty else { player.idle(); onSpeakingChange?(false); return }
-        let lines = takeJoined()
+        let (lines, useQwen) = takeJoined()
         let text = Self.joined(lines)
         let id = UUID()
         active = id
@@ -168,47 +227,84 @@ package final class QwenSpeechOutput: SpeechOutput {
         hasAudio = false
         draining = false
         onSpeakingChange?(true)
-        guard usesQwen(text), text.count <= 2000 else { speakNative(lines, id: id); return }
+        guard useQwen, text.count <= 2000 else { speakNative(lines, id: id); return }
         generate(lines, id: id)
     }
 
     private func generate(_ lines: [SpokenLine], id: UUID) {
         let text = Self.joined(lines)
         streamClosed = false
-        var segmentHasAudio = false
+        let segment = Segment()
         let started = Date()
+        if let firstChunkLimit, !hasAudio {
+            Task { @MainActor [weak self] in
+                await self?.sleep(firstChunkLimit)
+                guard let self, self.active == id, !self.streamClosed, segment.bytes == 0, !segment.over else { return }
+                self.logger.notice("firstChunk late; native voice, generator keeps warming")
+                self.streamClosed = true
+                segment.over = true
+                self.generator.release()
+                let answer = lines.first?.answer
+                self.nativeAnswer = answer
+                if self.qwenAnswer == answer { self.qwenAnswer = nil }
+                self.player.stop()
+                self.speakNative(lines, id: id)
+            }
+        }
         generator.generate(text, onChunk: { [weak self] pcm in
             guard let self, self.active == id, !self.streamClosed else { return }
             do {
-                let onStart: (() -> Void)? = segmentHasAudio ? nil : { [weak self] in
+                let onStart: (() -> Void)? = segment.bytes > 0 ? nil : { [weak self] in
                     guard let self, self.active == id else { return }
                     lines.forEach { self.onLineStart?($0) }
                 }
                 try self.player.enqueue(pcm, onStart: onStart)
-                if !segmentHasAudio {
+                if segment.bytes == 0 {
                     self.logger.notice("firstChunk seconds=\(Date().timeIntervalSince(started))")
                 }
-                segmentHasAudio = true
+                segment.bytes += pcm.count
                 self.hasAudio = true
             } catch {
                 self.streamClosed = true
+                segment.over = true
                 self.generator.cancel()
-                self.recover(lines, id: id, segmentHasAudio: segmentHasAudio)
+                self.recover(lines, id: id, spokenBytes: segment.bytes)
             }
         }, completion: { [weak self] result in
             guard let self, self.active == id, !self.streamClosed else { return }
             self.streamClosed = true
+            segment.over = true
             switch result {
-            case .success where segmentHasAudio:
-                if self.joinsQueued, let following = self.queue.first, self.usesQwen(following.text) {
-                    self.generate(self.takeJoined(), id: id)
+            case .success where segment.bytes > 0:
+                if self.joinsQueued, let following = self.queue.first, self.shouldUseQwen(for: following) {
+                    let (joined, _) = self.takeJoined()
+                    self.generate(joined, id: id)
                 } else {
                     self.drain(id)
                 }
             default:
-                self.recover(lines, id: id, segmentHasAudio: segmentHasAudio)
+                self.recover(lines, id: id, spokenBytes: segment.bytes)
             }
         })
+    }
+
+    private final class Segment {
+        var bytes = 0
+        var over = false
+    }
+
+    private static let bytesPerSecond = 48_000.0
+
+    package static func unsaid(_ text: String, spokenSeconds: Double,
+                               charactersPerSecond: Double = slowestCharactersPerSecond) -> String? {
+        let sentences = SpokenReply.paced(text)
+        let said = spokenSeconds * charactersPerSecond
+        var end = 0.0
+        for (index, sentence) in sentences.enumerated() {
+            end += Double(sentence.count + 1)
+            if end > said { return sentences[index...].joined(separator: " ") }
+        }
+        return nil
     }
 
     private func drain(_ id: UUID) {
@@ -220,12 +316,31 @@ package final class QwenSpeechOutput: SpeechOutput {
         }
     }
 
-    private func recover(_ lines: [SpokenLine], id: UUID, segmentHasAudio: Bool) {
-        if segmentHasAudio {
-            logger.error("stream interrupted after audio; draining without repeating sentence")
-            drain(id)
+    private func recover(_ lines: [SpokenLine], id: UUID, spokenBytes: Int) {
+        let answer = lines.first?.answer
+        if spokenBytes > 0 {
+            let spoken = Double(spokenBytes) / Self.bytesPerSecond
+            guard let rest = Self.unsaid(Self.joined(lines), spokenSeconds: spoken),
+                  let answer else {
+                logger.error("stream interrupted after audio; all said")
+                drain(id)
+                return
+            }
+            logger.error("stream interrupted after audio; native voice for the rest")
+            nativeAnswer = answer
+            if qwenAnswer == answer { qwenAnswer = nil }
+            draining = false
+            player.finish { [weak self] in
+                guard let self, self.active == id else { return }
+                self.player.stop()
+                self.speakNative(lines, id: id, text: rest, reportsStart: false)
+            }
         } else if hasAudio {
             logger.error("stream failed before audio; native voice after the queued audio")
+            if let answer {
+                nativeAnswer = answer
+                if qwenAnswer == answer { qwenAnswer = nil }
+            }
             player.finish { [weak self] in
                 guard let self, self.active == id else { return }
                 self.player.stop()
@@ -233,17 +348,21 @@ package final class QwenSpeechOutput: SpeechOutput {
             }
         } else {
             logger.error("stream failed before audio; using native voice")
+            if let answer {
+                nativeAnswer = answer
+                if qwenAnswer == answer { qwenAnswer = nil }
+            }
             player.stop()
             speakNative(lines, id: id)
         }
     }
 
-    private func speakNative(_ lines: [SpokenLine], id: UUID) {
+    private func speakNative(_ lines: [SpokenLine], id: UUID, text: String? = nil, reportsStart: Bool = true) {
         guard active == id, let first = lines.first else { return }
         nativeActive = true
         publishMute()
-        let line = SpokenLine(Self.joined(lines), answer: first.answer)
-        nativeLines = [line.id: lines]
+        let line = SpokenLine(text ?? Self.joined(lines), answer: first.answer)
+        nativeLines = [line.id: reportsStart ? lines : []]
         guard native.enqueue(line: line) else { nativeLines.removeAll(); finished(id); return }
         if !native.reportsLineStarts, let lines = nativeLines.removeValue(forKey: line.id), active == id {
             lines.forEach { onLineStart?($0) }
@@ -324,8 +443,20 @@ package final class VoiceAudioPlayer: VoiceAudioPlaying {
                 try session.setActive(true, options: [])
                 ownsSession = true
             }
-            #endif
+            engine.prepare()
+            do {
+                try engine.start()
+            } catch {
+                engine.stop()
+                engine.reset()
+                if node.engine == nil { engine.attach(node) }
+                engine.connect(node, to: engine.mainMixerNode, format: format)
+                engine.prepare()
+                try engine.start()
+            }
+            #else
             try engine.start()
+            #endif
             #if os(macOS)
             let latency = engine.outputNode.presentationLatency
             outputLatency.withLock { $0 = latency }
@@ -395,11 +526,21 @@ package final class VoiceAudioPlayer: VoiceAudioPlaying {
     package func resume() { completion = nil }
 
     package func setMuted(_ muted: Bool) {
-        node.volume = muted ? 0 : 1
+        mutedNow = muted
+        node.volume = volume
         #if os(macOS)
         self.muted = muted
         #endif
     }
+
+    package func setDucked(_ ducked: Bool) {
+        duckedNow = ducked
+        node.volume = volume
+    }
+
+    private var mutedNow = false
+    private var duckedNow = false
+    private var volume: Float { mutedNow ? 0 : (duckedNow ? BargeInDuck.level : 1) }
 
     #if os(macOS)
     private func playerSample() -> Int? {

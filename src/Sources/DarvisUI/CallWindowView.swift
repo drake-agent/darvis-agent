@@ -83,6 +83,7 @@ package final class CallWindowState {
     package var agentMode = false
     package var onAgentMode: (() -> Void)?
     package var canvas = false
+    package var canvasViewMode = CanvasViewMode.current()
     package var canvasMoves: [String: CGSize] = [:]
     package var canvasLive: [String: CGSize] = [:]
     package var canvasPages: [LivePage] = []
@@ -92,6 +93,7 @@ package final class CallWindowState {
     package var canvasDiagram: CanvasDiagram?
     package let canvasPen = CallCanvasPenState()
     package var onCanvas: ((Bool) -> Void)?
+    package var onCanvasPen: ((Bool) -> Void)?
     package var canvasBoard: CanvasBoard?
     package var canvasBoards: [CanvasBoard] = []
     package var canvasBoardTies: Set<UUID> = []
@@ -204,32 +206,34 @@ package struct CallWindowView<Work: View>: View {
         return ZStack(alignment: .topLeading) {
             if layout == .bubble || layout == .canvas { Color.clear } else { CallBackground(light: CallPalette.light(faceState), animates: call.animates(reduceMotion: reduceMotion)) }
             if layout == .bubble {
-                CallBubble(model: model, call: call, faceState: faceState, darvisLine: darvisLine(answer: true), stateLine: stateLine,
+                CallBubble(model: model, call: call, faceState: faceState, darvisLine: darvisLine(answer: true), stateLine: stateLine ?? "",
                            timer: timer, onMute: onMute, onEnd: onEnd)
             } else if layout == .column {
                 VStack(spacing: 0) {
+                    titleBar(layout)
                     callColumn(layout).frame(height: 228)
                     Rectangle().fill(CallPalette.line).frame(height: 1)
                     work
                 }
-                .darvisPadding(.top, .gutter)
             } else if layout == .canvas {
-                CallCanvasView(model: model, call: call, caption: darvisLine(answer: true) ?? stateLine, faceState: faceState,
+                CallCanvasView(model: model, call: call, caption: darvisLine(answer: true) ?? stateLine ?? "", faceState: faceState,
                                color: DarvisCharacterColor.body(colorHex), faceSpace: faceSpace,
                                avatar: canvasAvatar,
                                onMute: onMute, onEnd: onEnd) { work }
-                    .darvisPadding(.top, .page)
             } else if layout == .work {
-                HStack(spacing: 0) {
-                    callColumn(layout).frame(width: 400)
-                    Rectangle().fill(CallPalette.line).frame(width: 1)
-                    work
+                VStack(spacing: 0) {
+                    titleBar(layout)
+                    Rectangle().fill(CallPalette.line).frame(height: 1) // design-ok:
+                    HStack(spacing: 0) {
+                        callColumn(layout).frame(width: 400)
+                        Rectangle().fill(CallPalette.line).frame(width: 1)
+                        work
+                    }
                 }
-                .darvisPadding(.top, .page)
             } else {
                 callColumn(layout).darvisPadding(.top, .page)
+                titleBar(layout)
             }
-            if layout != .bubble { titleBar(layout) }
         }
         .overlay(alignment: .bottom) {
             if layout == .call || layout == .work || layout == .canvas {
@@ -249,40 +253,68 @@ package struct CallWindowView<Work: View>: View {
     private var canvasAvatar: String? { nil }
 
     private func titleBar(_ layout: CallLayout) -> some View {
-        HStack(spacing: DarvisSpace.compact.value) {
-            Button(action: onEnd) {
-                Image(systemName: "xmark").font(.system(size: DarvisTextSize.caption.value, weight: .medium)).foregroundStyle(CallPalette.star.opacity(0.8))
-                    .frame(width: 18, height: 18)
-                    .background(Circle().fill(CallPalette.star.opacity(0.1)))
-                    .overlay(Circle().strokeBorder(CallPalette.line))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .opacity(hovering || call.previewHover ? 1 : 0)
-            .accessibilityLabel("통화 끝내기")
-            .help("통화 끝내기 · esc")
-            .darvisPadding(.leading, .tight)
-            if call.facesYou { CallLiveBadge(state: faceState, speaking: call.speaking(darvis: model.isSpeaking), showsWord: layout == .column) }
-            Spacer(minLength: 8)
-            Button("담당 고르기") { showsBotProfiles = true }
-                .buttonStyle(.plain)
-                .font(.system(size: DarvisTextSize.caption.value))
-                .foregroundStyle(CallPalette.silver)
-                .popover(isPresented: $showsBotProfiles, arrowEdge: .bottom) {
-                    BotProfilesView(model: model).darvisCanvas().environment(\.colorScheme, .dark)
+        let compact = layout == .column
+        return HStack(spacing: DarvisSpace.compact.value) {
+            HStack(spacing: DarvisSpace.compact.value) {
+                Button(action: onEnd) {
+                    Image(systemName: "xmark").font(.system(size: DarvisTextSize.caption.value, weight: .medium)).foregroundStyle(CallPalette.star.opacity(0.8))
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(CallPalette.star.opacity(0.1)))
+                        .overlay(Circle().strokeBorder(CallPalette.line))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
-            if layout != .column, call.sharesScreen, let moment = call.moment {
-                Label(moment, systemImage: "eye")
-                    .font(.callout).foregroundStyle(CallPalette.silver).lineLimit(1)
-                    .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .tight)
-                    .background(Capsule().fill(CallPalette.star.opacity(0.07)))
-                    .overlay(Capsule().strokeBorder(CallPalette.line))
+                .buttonStyle(.plain)
+                .opacity(hovering || call.previewHover ? 1 : 0)
+                .accessibilityLabel("통화 끝내기")
+                .help("통화 끝내기 · esc")
+                if call.facesYou { CallLiveBadge(state: faceState, speaking: call.speaking(darvis: model.isSpeaking), showsWord: compact) }
+                if !compact, call.sharesScreen, let moment = call.moment {
+                    HStack(spacing: DarvisSpace.tight.value) {
+                        Circle().fill(DarvisTheme.success(for: call.lightScene ? .light : .dark)).frame(width: 6, height: 6) // design-ok:
+                        Text(verbatim: moment).darvisFont(.callout).foregroundStyle(CallPalette.silver).lineLimit(1).truncationMode(.tail)
+                    }
+                    .callVideoPlate(call.facesYou, vertical: 4)
+                    .accessibilityElement(children: .combine)
                     .accessibilityLabel("Darvis가 보고 있는 것: \(moment)")
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !compact, let onAgentMode = call.onAgentMode {
+                CallModeSwitch(isWork: call.agentMode, onToggle: onAgentMode)
+                    .callVideoPlate(call.facesYou, vertical: 2)
+                    .layoutPriority(1)
+            }
+
+            HStack(spacing: DarvisSpace.compact.value) {
+                if compact, let onAgentMode = call.onAgentMode {
+                    CallModeSwitch(isWork: call.agentMode, compact: true, onToggle: onAgentMode)
+                        .callVideoPlate(call.facesYou, vertical: 2)
+                }
+                if !compact {
+                    Button("담당 고르기") { showsBotProfiles = true }
+                        .buttonStyle(.plain)
+                        .darvisFont(.caption)
+                        .foregroundStyle(CallPalette.silver)
+                        .fixedSize()
+                        .popover(isPresented: $showsBotProfiles, arrowEdge: .bottom) {
+                            BotProfilesView(model: model).darvisCanvas().environment(\.colorScheme, .dark)
+                        }
+                }
+                Text(timer).font(.system(.caption, design: .monospaced)).foregroundStyle(CallPalette.dim)
+                    .callVideoPlate(call.facesYou, vertical: 4)
+                    .fixedSize()
+                    .accessibilityLabel("통화 시간 \(timer)")
+                if !compact, let move = call.onMoveCall {
+                    CallNotchButton { move(.lite) }
+                        .callVideoPlate(call.facesYou, vertical: 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .darvisPadding(.horizontal, .roomy)
-        .frame(height: layout == .column ? 32 : 40)
+        .frame(height: compact ? 36 : 44) // design-ok:
     }
 
     private var conversation: TaskRecord? {
@@ -315,11 +347,13 @@ package struct CallWindowView<Work: View>: View {
             }
             captions(compact: compact, layout: layout)
             if !compact {
-                Text(stateLine).font(.callout).foregroundStyle(CallPalette.dim)
-                    .lineLimit(1).frame(height: 16)
-                    .callVideoPlate(call.facesYou, vertical: 4)
-                    .darvisPadding(.top, .regular)
-                    .accessibilityLabel(stateLine)
+                if let line = stateLine {
+                    Text(verbatim: line).font(.callout).foregroundStyle(CallPalette.dim)
+                        .lineLimit(1).frame(height: 16)
+                        .callVideoPlate(call.facesYou, vertical: 4)
+                        .darvisPadding(.top, .regular)
+                        .accessibilityLabel(line)
+                }
                 if call.realtime == .needsKey, let open = call.onOpenVoiceSettings {
                     Button("설정 열기", action: open)
                         .buttonStyle(.bordered).controlSize(.small)
@@ -392,7 +426,7 @@ package struct CallWindowView<Work: View>: View {
         return DarvisCharacterGaze(offset: CGSize(width: -200, height: 18), age: age)
     }
 
-    private var stateLine: String {
+    private var stateLine: String? {
         if model.isListening { return "누른 채 말하는 중" }
         if let line = call.realtime.line { return line }
         if let line = call.listenLine, !line.isEmpty { return line }
@@ -400,40 +434,13 @@ package struct CallWindowView<Work: View>: View {
         if call.showsHeardColumn, call.heard.contains(where: { if case .unsure = $0.state { return true }; return false }) {
             return "나한테 한 말이에요?"
         }
-        if model.isSpeaking || call.previewSpeaking { return "말하는 중" }
-        if call.hearing { return "듣는 중" }
         if model.hasPendingDecision { return "답 기다리는 중" }
         if let task = conversation, !task.status.isTerminal { return "생각하는 중" }
-        return CallStateLine.listening
+        return nil
     }
 
     private func controls(compact: Bool) -> some View {
-        HStack(spacing: DarvisSpace.compact.value) {
-            Text(timer).font(.system(.callout, design: .monospaced)).foregroundStyle(CallPalette.star)
-                .callVideoPlate(call.facesYou, vertical: 4).darvisPadding(.trailing, .compact)
-                .accessibilityLabel("통화 시간 \(timer)")
-            CallRoundButton(symbol: call.muted ? "mic.slash.fill" : "mic.fill", on: false, label: call.muted ? "마이크 켜기" : "마이크 끄기", action: onMute)
-            CallRoundButton(symbol: call.sharesScreen ? "eye.fill" : "eye.slash", on: call.sharesScreen,
-                            label: call.sharesScreen ? "화면 같이 보기 끄기" : "화면 같이 보기 켜기", action: onShareScreen)
-            CallRoundButton(symbol: call.agentMode ? "terminal.fill" : "terminal", on: call.agentMode,
-                            label: call.agentMode ? "에이전트 작업 모드 끄기" : "에이전트 작업 모드 켜기") { call.onAgentMode?() }
-            if !compact, let canvas = call.onCanvas {
-                CallRoundButton(symbol: "rectangle.3.group", on: false, label: "캔버스 열기") { canvas(true) }
-                    .overlay(alignment: .topTrailing) { CallCanvasBadge(model: model, call: call) }
-            }
-            CallRoundButton(symbol: "keyboard", on: call.showsKeyboard, label: call.showsKeyboard ? "글로 쓰기 닫기" : "글로 쓰기") {
-                call.showsKeyboard.toggle()
-            }
-            if let redline = call.onRedline, call.realtime == .off {
-                CallRoundButton(symbol: "pencil", on: false, label: "리드라인 · ⌃⌥L", ring: CallPalette.red, action: redline)
-            }
-            if !compact, let move = call.onMoveCall {
-                CallRoundButton(symbol: "rectangle.topthird.inset.filled", on: false, label: "노치로") { move(.lite) }
-            }
-            CallRoundButton(symbol: "phone.down.fill", on: false, label: "통화 끝내기 · esc", fill: CallPalette.red, action: onEnd)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel("통화 끝내기")
-        }
+        CallCapsuleDock(model: model, call: call, compact: compact, onMute: onMute, onShareScreen: onShareScreen, onEnd: onEnd)
     }
 
     private var timer: String {

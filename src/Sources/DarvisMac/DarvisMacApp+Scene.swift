@@ -141,16 +141,12 @@ extension DarvisMacApp {
     }
 
     func showAgentRoom() {
-        let controller = AgentRoomWindow.controller ?? AgentChatWindowController(model: model)
-        controller.pages = { LivePagesSetup.pages() }
-        AgentRoomWindow.controller = controller
+        let controller = ensureAgentChatController()
         controller.showRoom()
     }
 
     func showAgentChat(focusedTaskID: UUID) {
-        let controller = AgentRoomWindow.controller ?? AgentChatWindowController(model: model)
-        controller.pages = { LivePagesSetup.pages() }
-        AgentRoomWindow.controller = controller
+        let controller = ensureAgentChatController()
         let call = CallWindowController.shared
         controller.show(focusedTaskID: focusedTaskID, over: call.isOpen ? call.window : nil)
     }
@@ -159,10 +155,18 @@ extension DarvisMacApp {
         let dasks = DasksTurnsModel.shared
         dasks.focusedID = card
         dasks.listOpen = !dasks.turns.contains { $0.id == card }
+        let controller = ensureAgentChatController()
+        controller.show()
+    }
+
+    private func ensureAgentChatController() -> AgentChatWindowController {
         let controller = AgentRoomWindow.controller ?? AgentChatWindowController(model: model)
         controller.pages = { LivePagesSetup.pages() }
+        if AgentRoomWindow.browserRuntime == nil {
+            AgentRoomWindow.browserRuntime = CanvasBrowserRuntime(workspace: controller.canvas.browser)
+        }
         AgentRoomWindow.controller = controller
-        controller.show()
+        return controller
     }
 
     private func showSettings() {
@@ -239,4 +243,5 @@ private enum RenderFailure: Error { case noImage }
 
 @MainActor private enum AgentRoomWindow {
     static var controller: AgentChatWindowController?
+    static var browserRuntime: CanvasBrowserRuntime?
 }

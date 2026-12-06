@@ -108,8 +108,8 @@ extension SelfTest {
 
     private static func autoPickCheck() throws {
         let suite = "darvis-guest-check-\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+        defer { ScratchDefaults.discard(suite) }
         func prefs(_ a: AgentAvailability, guest: Bool = true) -> ModelPreferences { ModelPreferences(defaults: defaults, availability: a, guest: guest) }
         let codexOnly = AgentAvailability(codexInstalled: true, codexLoggedIn: true)
         let claudeOnly = AgentAvailability(claudeInstalled: true, claudeLoggedIn: true)

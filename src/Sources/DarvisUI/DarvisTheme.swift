@@ -17,6 +17,7 @@ package enum DarvisTheme {
     static let surfaceDark = Color(red: 33/255, green: 36/255, blue: 41/255)
     package static let notchCanvas = Color(red: 5/255, green: 5/255, blue: 6/255)
     package static let notchSurface = Color(red: 18/255, green: 18/255, blue: 20/255)
+    package static let work = Color(red: 0x6E/255, green: 0xA8/255, blue: 1)
     package static let slate = Color(red: 0x8F/255, green: 0x91/255, blue: 0xA6/255)
     package static let redlineRGB = (red: 0.89, green: 0.16, blue: 0.16)
     package static let redline = Color(red: redlineRGB.red, green: redlineRGB.green, blue: redlineRGB.blue)

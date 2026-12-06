@@ -61,6 +61,7 @@ extension SelfTest {
         struct Call: Sendable {
             let engine: DarvisSelfEngine; let preset: DarvisSelfPreset; let key: UUID; let prompt: String; let history: [ConversationMessage]
             var pictures = 0
+            var catchUp: [ConversationMessage] = []
         }
         private(set) var calls: [Call] = []
         var failing: Set<DarvisSelfEngine> = []
@@ -79,11 +80,11 @@ extension SelfTest {
         func engines() -> [DarvisSelfEngine: DarvisSelfCore.Engine] {
             var result: [DarvisSelfEngine: DarvisSelfCore.Engine] = [:]
             for engine in DarvisSelfEngine.allCases {
-                result[engine] = { [self] preset, key, prompt, history, _, accepted, onDelta in
+                result[engine] = { [self] preset, key, prompt, history, catchUp, accepted, onDelta in
                     let wait = await self.delay
                     if wait > 0 { try await Task.sleep(nanoseconds: wait) }
                     let text = try await self.record(.init(engine: engine, preset: preset, key: key, prompt: prompt, history: history,
-                                                           pictures: ConversationTurn.attachments.count))
+                                                           pictures: ConversationTurn.attachments.count, catchUp: catchUp.messages))
                     accepted()
                     await onDelta(text)
                     return text
@@ -379,6 +380,19 @@ extension SelfTest {
         let status = await second.statusText()
         try require(status.contains("본체 \(number + 1)세대") && status.contains("모델 순서: 1. Claude opus xhigh → 2. Codex") && status.contains("Codex 한도"),
                     "S4 the status names the generation, order and limits")
+        clock.advance(10)
+        let agyID = UUID()
+        turnsBox.add(.init(id: agyID, at: clock.now, prompt: "Antigravity로 정리해줘", answer: "정리 끝났어요."))
+        await second.noteExternalTurn(turnID: agyID, engine: .antigravity)
+        clock.advance(10)
+        let keyID = UUID()
+        turnsBox.add(.init(id: keyID, at: clock.now, prompt: "API 키로 번역해줘", answer: "번역 완료했어요."))
+        await second.noteExternalTurn(turnID: keyID, engine: nil)
+        clock.advance(10)
+        _ = try await turn(second, "방금 두 개 이어서 확인해줘")
+        let caughtUp = await fakes.calls.last?.catchUp.map(\.text) ?? []
+        try require(caughtUp.contains { $0.contains("Antigravity로 정리해줘") } && caughtUp.contains { $0.contains("API 키로 번역해줘") },
+                    "S4 external Antigravity and API-key turns are caught up by the next frontier turn (got \(caughtUp))")
     }
 
     static func darvisSelfToolCases(_ root: URL) async throws {

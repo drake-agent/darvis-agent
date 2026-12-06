@@ -24,6 +24,7 @@ public final class AgentInboxModel {
     @ObservationIgnored public var open: ((AgentInbox.Session) -> Void)?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var inFlightAskIDs: Set<String> = []
 
     public init(now: @escaping () -> Date = { Date() }) { self.now = now }
 
@@ -36,17 +37,24 @@ public final class AgentInboxModel {
     }
 
     public func updateAsks(_ asks: [AgentInbox.Ask]) {
-        if AgentAskRow.front(asks)?.id != AgentAskRow.front(self.asks)?.id { measuredAskHeight = nil }
-        if asks != self.asks { self.asks = asks }
-        if asks.isEmpty { notice = nil }
+        let visible = inFlightAskIDs.isEmpty ? asks : asks.filter { !inFlightAskIDs.contains($0.id) }
+        if AgentAskRow.front(visible)?.id != AgentAskRow.front(self.asks)?.id { measuredAskHeight = nil }
+        if visible != self.asks { self.asks = visible }
+        if visible.isEmpty && inFlightAskIDs.isEmpty { notice = nil }
     }
 
     public func answer(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision) async {
-        guard let decide else { return }
+        guard let decide, !inFlightAskIDs.contains(ask.id) else { return }
+        inFlightAskIDs.insert(ask.id)
+        if AgentAskRow.front(asks)?.id == ask.id { measuredAskHeight = nil }
+        asks.removeAll { $0.id == ask.id }
         let taken = await decide(ask, decision)
+        inFlightAskIDs.remove(ask.id)
         notice = taken ? nil : "확인 끝남"
-        if taken, let title = ask.title { showReceipt(Receipt(askID: ask.id, allowed: decision == .allow, title: title)) }
-        if !taken { asks.removeAll { $0.id == ask.id } }
+        if taken {
+            let label = ask.title ?? ask.tool
+            showReceipt(Receipt(askID: ask.id, allowed: decision == .allow, title: label))
+        }
     }
 
     func showReceipt(_ receipt: Receipt) {
@@ -114,16 +122,8 @@ public struct PhoneAgentInboxBanner: View {
     private var isEmpty: Bool { inbox.asks.isEmpty && inbox.receipt == nil && inbox.summary.line == nil }
 
     public var body: some View {
-        if isEmpty, let onOpen {
-            HStack {
-                Spacer(minLength: 0)
-                Button("작업", systemImage: "checklist", action: onOpen)
-                    .font(.callout.weight(.medium)).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
-                    .accessibilityHint("작업 목록 열기")
-            }
-            .darvisPadding(.horizontal, .regular)
-        } else {
-            banner
+        if !isEmpty {
+            banner.darvisPadding(.bottom, .compact)
         }
     }
 
@@ -144,6 +144,7 @@ public struct PhoneAgentInboxBanner: View {
             }
         }
         .background(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).fill(DarvisNotchStyle.canvas))
+        .environment(\.colorScheme, .dark)
         .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous))
         .onTapGesture { onOpen?() }
         .gesture(DragGesture(minimumDistance: DarvisSpace.compact.value).onEnded { drag in

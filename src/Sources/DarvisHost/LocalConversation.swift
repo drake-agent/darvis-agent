@@ -32,6 +32,9 @@ public enum ConversationTurn {
     @TaskLocal public static var attachments: [PointingAttachment] = []
     @TaskLocal public static var decisionPending = false
     @TaskLocal public static var id: UUID?
+    @TaskLocal public static var chain: UUID?
+    @TaskLocal public static var interactive = false
+    @TaskLocal public static var submittedAt: ContinuousClock.Instant?
     @TaskLocal public static var moment: MomentSnapshot?
     @TaskLocal public static var momentAllowed: @Sendable () -> Bool = { MomentContext.isEnabled() }
     @TaskLocal public static var startEngine: ConversationEngine?

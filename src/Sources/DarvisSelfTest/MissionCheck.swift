@@ -417,7 +417,7 @@ extension SelfTest {
             do { _ = try await remote.submit(.init(kind: .mission, prompt: "임무: 옛 Mac에는 안 보내요", target: "Chrome")); throw CheckError.failed("mission sent to old host") }
             catch let error as DarvisError { try require(error.localizedDescription.contains("임무 미지원"), "an old host gets an update message, not a mission") }
             let calls = await probe.calls
-            try require(calls == ["info", "listIncludingConversations", "info"], "an old host never receives the mission list call")
+            try require(calls == ["info", "listIncludingConversations"], "an old host never receives the mission list call")
             await listener.stop()
         } catch { await listener.stop(); throw error }
     }

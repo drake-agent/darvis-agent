@@ -4,29 +4,32 @@ import UIKit
 import DarvisCore
 
 public struct PhoneWidthReader<Content: View>: View {
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    let content: (_ regularWidth: Bool) -> Content
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    let content: (_ regularSplit: Bool) -> Content
 
-    public init(@ViewBuilder content: @escaping (_ regularWidth: Bool) -> Content) { self.content = content }
+    public init(@ViewBuilder content: @escaping (_ regularSplit: Bool) -> Content) { self.content = content }
 
-    public var body: some View { content(sizeClass == .regular) }
+    public var body: some View { content(horizontalSizeClass == .regular && verticalSizeClass == .regular) }
 }
 
 public struct PhoneDuoSplit<Conversation: View>: View {
     let model: DarvisViewModel
     @Bindable var inbox: AgentInboxModel
     let showsList: Bool
+    @Binding var scrollRequest: ConversationScrollRequest?
     let conversation: (ConversationScrollRequest?) -> Conversation
     @State private var selectedRow: String?
-    @State private var scrollRequest: ConversationScrollRequest?
     @Environment(\.calendar) private var calendar
 
     private static var listWidth: CGFloat { 360 }
     private static var listShare: CGFloat { 0.42 }
 
     public init(model: DarvisViewModel, inbox: AgentInboxModel, showsList: Bool,
+                scrollRequest: Binding<ConversationScrollRequest?>,
                 @ViewBuilder conversation: @escaping (ConversationScrollRequest?) -> Conversation) {
-        self.model = model; self.inbox = inbox; self.showsList = showsList; self.conversation = conversation
+        self.model = model; self.inbox = inbox; self.showsList = showsList
+        self._scrollRequest = scrollRequest; self.conversation = conversation
     }
 
     private var sections: [PhoneTaskList.Section] {

@@ -63,6 +63,7 @@ struct MessageBubble: View {
                     .accessibilityHidden(true)
                 }
                 AnswerText(message.text)
+                    .equatable()
                     .font(.body)
                     .textSelection(.enabled)
             }

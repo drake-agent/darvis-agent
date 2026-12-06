@@ -197,20 +197,46 @@ struct DarvisTaskActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if let count = context.state.count {
-                        Text(count).font(.headline).monospacedDigit().lineLimit(1)
+                    HStack(spacing: 6) {
+                        if let waiting = context.state.waitingBadge {
+                            Text(verbatim: waiting)
+                                .font(.caption.weight(.bold)).monospacedDigit()
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(Color(red: 1, green: 193/255, blue: 108/255)))
+                        }
+                        if let count = context.state.count {
+                            Text(count).font(.headline).monospacedDigit().lineLimit(1)
+                        }
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.state.word).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 8) {
+                        Text(context.state.word).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if context.state.light == .needsYou || context.state.waitingBadge != nil {
+                            Link(destination: WidgetRoute(destination: .open, computerID: nil).url) {
+                                Text("열기")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Capsule().fill(.primary))
+                                    .foregroundStyle(.background)
+                            }
+                        }
+                    }
                 }
             } compactLeading: {
-                DarvisTaskLight(light: context.state.light)
+                DarvisTaskLight(light: context.state.waitingBadge != nil ? .needsYou : context.state.light)
             } compactTrailing: {
-                Text(context.state.count ?? context.state.word).font(.caption).monospacedDigit().lineLimit(1)
+                if let waiting = context.state.waitingBadge {
+                    Text(verbatim: waiting)
+                        .font(.caption.weight(.bold)).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(Color(red: 1, green: 193/255, blue: 108/255))
+                } else {
+                    Text(context.state.count ?? context.state.word).font(.caption).monospacedDigit().lineLimit(1)
+                }
             } minimal: {
-                DarvisTaskLight(light: context.state.light)
+                DarvisTaskLight(light: context.state.waitingBadge != nil ? .needsYou : context.state.light)
             }
         }
     }
@@ -221,19 +247,34 @@ struct DarvisTaskActivityLockView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            DarvisTaskLight(light: state.light)
+            DarvisTaskLight(light: state.waitingBadge != nil ? .needsYou : state.light)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.label).font(.headline).lineLimit(1)
-                Text(state.word).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(state.label).font(.headline).lineLimit(1)
+                    if let waiting = state.waitingBadge {
+                        Text(verbatim: "결재함 · \(waiting)")
+                            .font(.caption.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(Color(red: 1, green: 193/255, blue: 108/255))
+                    }
+                }
+                Text(state.word).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            if let count = state.count {
+            if state.light == .needsYou || state.waitingBadge != nil {
+                Link(destination: WidgetRoute(destination: .open, computerID: nil).url) {
+                    Text("열기")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(.primary))
+                        .foregroundStyle(.background)
+                }
+            } else if let count = state.count {
                 Text(count).font(.title2.weight(.semibold)).monospacedDigit().lineLimit(1)
                     .accessibilityLabel("계획 \(state.done ?? 0)개 완료, 전체 \(state.total ?? 0)개")
             }
         }
         .padding(16)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

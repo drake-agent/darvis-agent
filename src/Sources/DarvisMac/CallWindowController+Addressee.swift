@@ -58,6 +58,10 @@ extension CallWindowController {
         boardCardsReadAt = .distantPast
         openBoardAtCallOpen()
         state.onCanvas = { [weak self] on in self?.setCanvas(on) }
+        state.onCanvasPen = usesRealtime ? nil : { [weak self] on in
+            guard let self, self.takesRedline else { return }
+            self.setCanvasPen(on)
+        }
         state.onRedline = { RedlineController.shared.callPen() }
         state.showsHeard = AddresseeSettings.isEnabled() && !usesRealtime
         state.showsIgnored = AddresseeSettings.showsIgnored()
@@ -92,6 +96,9 @@ extension CallWindowController {
         let gate = AddresseeGate(judge: judge, isSecret: { SecretText.containsCredentials($0) },
                                  send: { [weak self] id, text in
                                      guard let self, let heard = self.utterances.removeValue(forKey: id) else { return }
+                                     let pressed = self.gate?.lines.first { $0.id == id }.map { AddresseeGate.wasPressed($0.state) } ?? false
+                                     if !pressed, case .join = self.visible.lineOnCard(text, typed: false),
+                                        self.handleCardLine(text, heard: heard, typed: false, gateLine: id) { return }
                                      self.deliver(text, heard: heard, line: id)
                                  })
         gate.canAsk = { [weak self] in (self?.state.showsHeardColumn ?? false) && !(self?.hiddenForRedline ?? false) }
@@ -133,9 +140,7 @@ extension CallWindowController {
                                        selection: heard.selection ?? model.captureCallJobSelection())
         if redlineStopsUnseenCard(startedAt: heard.startedAt) { return }
         if mergeIntoCountdown(heard.text, endedAt: heard.endedAt) { return }
-        let owned = visible.blocksUtterance
-        let took = consumeVisible(heard.text, typed: false)
-        if owned || took { return }
+        if handleCardLine(heard.text, heard: heard, typed: false) { return }
         let approval = model.pendingConversationApproval?.pendingApproval != nil
         guard let gate, AddresseeRouting.route(heard.text, gateOn: state.showsHeard, approvalPending: approval) == .gate else {
             let line = state.showsHeard ? gate?.recordSent(heard.text) : nil

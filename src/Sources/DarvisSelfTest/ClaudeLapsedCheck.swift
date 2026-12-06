@@ -139,7 +139,7 @@ private struct ClaudeLapsedContext {
     let dir: URL, store: TaskStore, host: HostClient, task: UUID, approval: CodexApprovalRequest, due: Double, watch: ClaudeStatusWatch
     var markerExists: Bool { FileManager.default.fileExists(atPath: dir.appendingPathComponent("marker").path) }
 
-    struct Decision { let called: Double, ended: Double, error: Error? }
+    struct Decision { let called: Double, ended: Double, error: Error?, submission: CodexApprovalSubmission }
 
     func decide() async -> Decision {
         let store = store, task = task, watch = watch
@@ -152,11 +152,12 @@ private struct ClaudeLapsedContext {
             }
         }
         let called = Date().timeIntervalSince1970
+        let submission = CodexApprovalSubmission(approval: approval, decision: .accept)
         do {
-            _ = try await host.decideApproval(task, submission: CodexApprovalSubmission(approval: approval, decision: .accept))
-            return Decision(called: called, ended: Date().timeIntervalSince1970, error: nil)
+            _ = try await host.decideApproval(task, submission: submission)
+            return Decision(called: called, ended: Date().timeIntervalSince1970, error: nil, submission: submission)
         } catch {
-            return Decision(called: called, ended: Date().timeIntervalSince1970, error: error)
+            return Decision(called: called, ended: Date().timeIntervalSince1970, error: error, submission: submission)
         }
     }
 
@@ -178,5 +179,11 @@ private struct ClaudeLapsedContext {
         try require(log.count == 1 && log[0]["request_id"] as? String == "perm1" && log[0]["behavior"] as? String == "deny",
                     "\(label): Claude Code got exactly one answer, a deny for perm1 (\(log.map { $0["behavior"] as? String ?? "?" }))")
         try require(!markerExists, "\(label): the tool did not run")
+        let exchange = record.approvalHistory?.first { $0.submission.requestID == decision.submission.requestID }
+        try require(exchange?.lapsed == true && exchange?.sentAt == nil,
+                    "\(label): the history records the allow as not sent (lapsed \(exchange?.lapsed.map { "\($0)" } ?? "nil"), sent \(exchange?.sentAt != nil))")
+        do { _ = try await host.decideApproval(task, submission: decision.submission); throw CheckError.failed("\(label): a resend was accepted") }
+        catch DarvisError.approvalLapsed {}
+        try require(TaskStore.settledForMigration(record), "\(label): the task is not left busy for a migration")
     }
 }

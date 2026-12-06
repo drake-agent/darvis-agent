@@ -23,6 +23,11 @@ public actor GoalStore {
     private let writer: Writer
     private var current: GoalState
     private var status: RoutineStoreHealth
+    private var onChange: (@Sendable () -> Void)?
+
+    public func setOnChange(_ handler: (@Sendable () -> Void)?) {
+        onChange = handler
+    }
 
     public init(directory: URL, writer: Writer? = nil) {
         file = directory.appendingPathComponent("goals.json")
@@ -67,6 +72,7 @@ public actor GoalStore {
             throw GoalStoreError.saveFailed
         }
         current = next
+        onChange?()
         return result
     }
 }

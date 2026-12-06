@@ -293,6 +293,8 @@ extension DarvisViewModel {
         acknowledgementLines.removeAll()
         acknowledgementLineIDs.removeAll()
         speechOutput?.stop()
+        duckedBargeIn = nil
+        speechOutput?.setDucked(false)
         isSpeaking = false
         spokenNow = nil
         setSpeechMuted(false)
@@ -359,7 +361,7 @@ extension DarvisViewModel {
 
     package func speakNotice(_ line: String, answer: UUID?, call: Bool = false) {
         let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard voiceRepliesEnabled, !text.isEmpty, callResultToRealtime == nil else { return }
+        guard voiceRepliesEnabled || (call && phoneCallOpen), !text.isEmpty, callResultToRealtime == nil else { return }
         let key = answer ?? UUID()
         if isListening || isRecordingThought {
             deferredNotices.append(DeferredNotice(text: text, answer: key, call: call))
@@ -719,6 +721,12 @@ extension DarvisViewModel {
         recentSpokenLines.append((now, line))
         recentSpokenLines.removeAll { now.timeIntervalSince($0.at) > 180 }
         if recentSpokenLines.count > 40 { recentSpokenLines.removeFirst(recentSpokenLines.count - 40) }
+    }
+
+    package var lastSpokenQuestion: (text: String, endedAt: Date)? {
+        guard let last = recentSpokenLines.last else { return nil }
+        let ended = isSpeaking ? Date() : max(last.at, speechEndedAt ?? last.at)
+        return (last.text, ended)
     }
 
     package func spokenWithin(_ seconds: TimeInterval) -> [String] {

@@ -273,8 +273,10 @@ extension SelfTest {
             let model = DarvisViewModel()
             let call = PhoneCallController(model: model, host: nil)
             let openDuring = model.phoneCallOpen
+            let liveDuring = model.callLive
             call.end()
             let openAfter = model.phoneCallOpen
+            let liveAfter = model.callLive
 
             let after = DarvisViewModel()
             let secret = "회의록 요약: 3분기 매출 12억"
@@ -284,9 +286,9 @@ extension SelfTest {
             after.endCall()
             try await settle { after.callJobs.job(id)?.state.isTerminal == true }
             try await Task.sleep(for: .milliseconds(200))
-            try require(combos.count == 8 && combos.allSatisfy { $0 } && openDuring && !openAfter
+            try require(combos.count == 8 && combos.allSatisfy { $0 } && openDuring && liveDuring && !openAfter && !liveAfter
                         && pushes == [CallJobPush.phoneSafe(jobID: id, result: secret)] && !pushes[0].contains(secret),
-                        "PW-10 one phone-safe push for work finished after hang-up (\(pushes)); phoneCallOpen follows the call")
+                        "PW-10 one phone-safe push for work finished after hang-up (\(pushes)); phoneCallOpen & callLive follow the call")
         }
 
         do {

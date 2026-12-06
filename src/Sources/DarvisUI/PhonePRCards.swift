@@ -15,13 +15,24 @@ extension DarvisViewModel {
         if !force, let last = prCardReads[task.id], last.updated == task.updatedAt {
             guard Self.hasOpenPR(prCards[task.id]), now.timeIntervalSince(last.at) >= Self.prCardRefresh else { return }
         }
+        if !force, let existing = prCardInFlight[task.id] {
+            await existing.value
+            return
+        }
         prCardReads[task.id] = (now, task.updatedAt)
         if isDemo {
             prCards[task.id] = Self.previewPRCardDetail(task.id, red: previewPRCard?.red == true)
             return
         }
-        guard let remoteClient, let detail = try? await remoteClient.taskDetail(task.id) else { return }
-        prCards[task.id] = detail
+        guard let remoteClient else { return }
+        let id = task.id
+        let job = Task { @MainActor [weak self] in
+            defer { self?.prCardInFlight[id] = nil }
+            guard let detail = try? await remoteClient.taskDetail(id) else { return }
+            self?.prCards[id] = detail
+        }
+        prCardInFlight[id] = job
+        await job.value
     }
 
     static func hasOpenPR(_ detail: TaskDetail?) -> Bool {

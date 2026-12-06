@@ -15,6 +15,12 @@ public final class DasksLiveModel {
     public private(set) var lastQuotaReadAt: Date?
     public private(set) var loadError: String?
     public private(set) var board: URL
+    public private(set) var boardCards: [String: DasksCard]?
+    @ObservationIgnored private var boardCardsReadAt: Date?
+    @ObservationIgnored private var boardCardsRead: Task<Void, Never>?
+    @ObservationIgnored private var boardCardsReadAnswers: Set<FinishedAnswer> = []
+    private struct FinishedAnswer: Hashable { let turn: UUID; let text: String }
+    public nonisolated static let boardCardsMaxAge: TimeInterval = 60
 
     @ObservationIgnored private(set) var client: DasksBoardClient
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -76,6 +82,7 @@ public final class DasksLiveModel {
         client = DasksBoardClient(board: url)
         board = url
         doing = []; windows = [:]; quota = nil; selectedCardID = nil; loaded = false; lastDoingReadAt = nil; lastQuotaReadAt = nil; loadError = nil
+        boardCards = nil; boardCardsReadAt = nil; boardCardsReadAnswers = []
         if watchers > 0 {
             sseTask?.cancel(); sseTask = nil
             if enableSSE { sseTask = Task { [weak self] in await self?.runSSELoop() } }
@@ -114,6 +121,33 @@ public final class DasksLiveModel {
         if let card = selectedCard {
             await refreshLiveWindow(card: card.id)
         }
+    }
+
+    public func readBoardCards(naming ids: [String] = [], answer: UUID? = nil, text: String = "", now: Date = Date()) async {
+        guard enabled else { return }
+        while let running = boardCardsRead { await running.value }
+        let fresh = boardCardsReadAt.map { now.timeIntervalSince($0) < Self.boardCardsMaxAge } ?? false
+        if fresh {
+            guard let answer, !boardCardsReadAnswers.contains(FinishedAnswer(turn: answer, text: text)),
+                  ids.contains(where: { boardCards?[$0] == nil }) else { return }
+        }
+        if let answer { boardCardsReadAnswers.insert(FinishedAnswer(turn: answer, text: text)) }
+        boardCardsReadAt = now
+        let client = client
+        let read = Task { @MainActor [weak self] in
+            let cards = try? await client.cards()
+            guard let self else { return }
+            self.boardCardsRead = nil
+            guard let cards, client === self.client else { return }
+            self.boardCards = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        boardCardsRead = read
+        await read.value
+    }
+
+    public func setBoardCardsForPreview(_ cards: [DasksCard]) {
+        boardCards = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        boardCardsReadAt = .distantFuture
     }
 
     public func refreshLiveWindow(card: String) async {

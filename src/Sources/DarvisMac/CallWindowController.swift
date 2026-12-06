@@ -21,6 +21,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
     weak var model: DarvisViewModel?
     let appPreviews = AppPreviewSnapshots()
     let liveFrame = AppLiveFrame()
+    lazy var canvasBrowser = CanvasBrowserRuntime(workspace: state.canvasBrowser)
     private var sync: Timer?
     private var keyMonitor: Any?
     private var activation: NSObjectProtocol?
@@ -45,6 +46,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
     let latencyLog = Logger(subsystem: "app.darvis", category: "CallLatency")
     var gate: AddresseeGate?
     var utterances: [UUID: HandsFreeUtterance] = [:]
+    var keptLines: [HandsFreeUtterance] = []
     var repliedTask: UUID?
     var wasSpeaking = false
     var asideToken = UUID()
@@ -103,6 +105,10 @@ final class CallWindowController: NSObject, NSWindowDelegate {
     func configure(model: DarvisViewModel, notch: NotchPanelController? = nil) {
         self.model = model
         self.notch = notch
+        _ = canvasBrowser
+        canvasBrowser.workspace.existingCanvasMaxY = { [weak self] in
+            self?.state.canvasNodeRects.values.map(\.maxY).max() ?? 0
+        }
         model.onLineAudible = { [weak self] in
             let now = Date()
             MainActor.assumeIsolated {
@@ -318,6 +324,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
         sync?.invalidate(); sync = nil
         appPreviews.stop()
         liveFrame.close()
+        canvasBrowser.stopAgent()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
@@ -340,6 +347,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
         endRecap()
         gate?.clear()
         utterances.removeAll()
+        keptLines.removeAll()
         if let luna = judgeLuna { luna.reset(); Task { await luna.stop() } }
         state.aside = false
         state.micLive = false
@@ -368,6 +376,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
     }
 
     private func dropPending() {
+        keptLines.removeAll()
         dropCountdown()
         if visible.blocksUtterance { visible.cancel(now: Date()) }
         state.visible = visible.face
@@ -471,7 +480,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
         let transcriber: () -> any HandsFreeTranscribing = { [weak self] in
             if DarvisProfile.hearsOnThisMacOnly || ModelPreferences.current.speech == .mac { return OnDeviceFileTranscriber() }
             if ModelPreferences.current.speech == .xai, let self { return self.xaiTranscriber }
-            return RemoteWhisperTranscriber()
+            return CortexSpeechTranscriber()
         }
         let listener = self.listener ?? (liveCheckSource == nil ? HandsFreeListener(transcriber: transcriber)
             : HandsFreeListener(transcriber: transcriber, inputAvailable: { true }, permission: { true }))
@@ -489,8 +498,10 @@ final class CallWindowController: NSObject, NSWindowDelegate {
         listener.onUtterance = { [weak self] heard in self?.heard(heard) }
         listener.onBargeIn = { [weak model] in model?.bargeIn() }
         listener.onBargeInSettled = { [weak model] id, words in model?.settleBargeIn(id, words: words) }
+        listener.onBargeInSustained = { [weak model] id in model?.cutBargeIn(id) }
         listener.isSpeaking = { [weak model] in model?.isSpeaking ?? false }
         listener.spokenDuring = { [weak model] start, end in model?.spoken(from: start, to: end) ?? [] }
+        listener.lastSpokenQuestion = { [weak model] in model?.lastSpokenQuestion }
         listener.currentApproval = { [weak model] in model?.pendingConversationApproval?.pendingApproval?.id }
         listener.currentCallJobSelection = { [weak model] in model?.captureCallJobSelection() }
         listener.usesOnDeviceRecognition = { DarvisProfile.hearsOnThisMacOnly || ModelPreferences.current.speech == .mac }
@@ -709,6 +720,7 @@ final class CallWindowController: NSObject, NSWindowDelegate {
         if realtime != nil { state.listenLine = nil; syncLayout(); return }
         guard let listener else { return }
         listener.noteShown(shownApproval)
+        releaseKeptLines()
         state.hearing = listener.hearing
         state.micLive = listener.running && listener.pause == nil
         if let line = listener.stateLine { state.listenLine = line }
