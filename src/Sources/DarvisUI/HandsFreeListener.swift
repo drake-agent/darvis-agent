@@ -104,8 +104,10 @@ package final class HandsFreeListener {
     @ObservationIgnored package var onUtterance: ((HandsFreeUtterance) -> Void)?
     @ObservationIgnored package var onBargeIn: (() -> UUID?)?
     @ObservationIgnored package var onBargeInSettled: ((UUID, Bool) -> Void)?
+    @ObservationIgnored package var onBargeInSustained: ((UUID) -> Void)?
     @ObservationIgnored package var isSpeaking: () -> Bool = { false }
     @ObservationIgnored package var spokenDuring: (Date, Date) -> [String] = { _, _ in [] }
+    @ObservationIgnored package var lastSpokenQuestion: () -> (text: String, endedAt: Date)? = { nil }
     @ObservationIgnored package var currentApproval: () -> UUID? = { nil }
     @ObservationIgnored package var currentCallJobSelection: () -> CallJobSelection? = { nil }
     @ObservationIgnored package var usesOnDeviceRecognition: () -> Bool = { false }
@@ -123,6 +125,7 @@ package final class HandsFreeListener {
     @ObservationIgnored private var arbiterObservation: UUID?
     @ObservationIgnored private let log = Logger(subsystem: "app.darvis", category: "HandsFree")
     @ObservationIgnored package var detectorConfig = VoiceActivityDetector.Config()
+    @ObservationIgnored package let grace = TurnGraceJoiner()
 
     package init(transcriber: @escaping () -> any HandsFreeTranscribing,
                  inputAvailable: @escaping () -> Bool = HandsFreeListener.defaultInputAvailable,
@@ -132,6 +135,8 @@ package final class HandsFreeListener {
         self.inputAvailable = inputAvailable
         self.permission = permission
         self.speechPermission = speechPermission
+        grace.emit = { [weak self] line in self?.onUtterance?(line) }
+        grace.onTrace = { [weak self] event, detail in self?.onTrace?(event, detail) }
         arbiterObservation = MicrophoneArbiter.shared.observe { [weak self] claims in
             self?.update { $0.pushToTalk = claims.contains("talk"); $0.thoughtRecording = MicrophoneArbiter.isRecording(claims); $0.textGrabbing = claims.contains("text-grab") }
         }
@@ -214,11 +219,22 @@ package final class HandsFreeListener {
 
     private func cancelPending() {
         generation += 1
+        grace.discard(reason: "pause")
         recognition?.transcriber.cancel()
         recognition = nil
         deadlineTask?.cancel(); deadlineTask = nil
         for segment in queue.cancelAll() { discard(segment) }
         endOpenSegment()
+    }
+
+    package var voiceRising: Bool { capture?.voiceRising ?? false }
+
+    package var pendingVoiceStarts: [Date] {
+        var starts = queue.waiting.map(\.startedAt)
+        if let active = queue.active?.startedAt { starts.append(active) }
+        if let open = openSegment?.startedAt { starts.append(open) }
+        if let held = grace.heldStartedAt { starts.append(held) }
+        return starts
     }
 
     @ObservationIgnored package var engineEnabled = true
@@ -312,6 +328,7 @@ package final class HandsFreeListener {
         case .dropped:
             lastDrop = "short"
             onTrace?("segment dropped", "short")
+            grace.segmentEndedEmpty(startedAt: openSegment?.startedAt)
             endOpenSegment()
         case .segment(let url, let voiced):
             let open = openSegment
@@ -319,6 +336,7 @@ package final class HandsFreeListener {
             onTrace?("segment end", String(format: "voiced %.2f s", voiced))
             guard conditions.pause == nil else {
                 try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                grace.segmentEndedEmpty(startedAt: open?.startedAt)
                 settleBargeIn(open?.bargeIn, words: false)
                 return
             }
@@ -327,6 +345,8 @@ package final class HandsFreeListener {
                             approvalDigest: open?.approvalDigest, approvalTask: open?.approvalTask,
                             startedAt: open?.startedAt ?? .distantPast, voiced: voiced, bargeIn: open?.bargeIn,
                             selection: open?.selection))
+        case .sustained:
+            if let id = openSegment?.bargeIn { onTrace?("barge-in sustained", nil); onBargeInSustained?(id) }
         case .failed(let message):
             fail(message, line: "녹음 실패", clearsOnTranscript: false)
             onTrace?("capture failed", message)
@@ -349,6 +369,10 @@ package final class HandsFreeListener {
                                   approvalTask: task,
                                   bargeIn: bargeIn ? onBargeIn?() ?? nil : nil,
                                   selection: currentCallJobSelection())
+        if let started = openSegment?.startedAt {
+            grace.endSilence = detectorConfig.endSilence
+            grace.segmentStarted(at: started)
+        }
     }
 
     private func endOpenSegment() {
@@ -397,6 +421,7 @@ package final class HandsFreeListener {
             case .failure(let error):
                 self.fail(error.localizedDescription, line: "알아듣기 실패", clearsOnTranscript: true)
                 self.onTrace?("recognizer failed", error.localizedDescription)
+                self.grace.segmentEndedEmpty(startedAt: segment.startedAt)
                 self.settleBargeIn(segment.bargeIn, words: false)
             }
             self.transcribeNext()
@@ -423,6 +448,7 @@ package final class HandsFreeListener {
 
     private func drop(_ segment: Segment) {
         discard(segment)
+        grace.segmentEndedEmpty(startedAt: segment.startedAt)
         onTrace?("segment dropped", "queue")
         fail(SegmentQueue<Segment>.dropNotice, line: SegmentQueue<Segment>.dropNotice, clearsOnTranscript: true)
     }
@@ -430,20 +456,26 @@ package final class HandsFreeListener {
     package func deliver(_ text: String, segment: Segment, generation recorded: Int? = nil) {
         var sent = false
         defer { settleBargeIn(segment.bargeIn, words: sent) }
+        defer { if !sent { grace.segmentEndedEmpty(startedAt: segment.startedAt) } }
         guard conditions.windowOpen else { lastDrop = "closed"; return }
         guard conditions.pause == nil else { lastDrop = "paused"; return }
         if let recorded, recorded != generation { lastDrop = "stale"; return }
         let answering = segment.approvalID != nil && segment.approvalID == currentApproval()
             && segment.voiced >= SpokenApprovalGate.minimumVoiced
-        switch HandsFreeFilter.verdict(text, recentSpoken: segment.spoken, expectsAnswer: answering) {
+        let question = lastSpokenQuestion()
+        let replying = CallShortAnswer.expectsAnswer(lastSpoken: question?.text, spokenEndedAt: question?.endedAt,
+                                                     segmentStartedAt: segment.startedAt, voiced: segment.voiced)
+        switch HandsFreeFilter.verdict(text, recentSpoken: segment.spoken, expectsAnswer: answering || replying) {
         case .drop(let reason): lastDrop = reason; log.notice("hands-free drop: \(reason, privacy: .public)"); onTrace?("drop", reason)
         case .send(let words):
             lastDrop = nil
             onTrace?("send", words)
             sent = true
-            onUtterance?(HandsFreeUtterance(text: words, approvalID: segment.approvalID, approvalDigest: segment.approvalDigest,
-                                            approvalTask: segment.approvalTask, startedAt: segment.startedAt, voiced: segment.voiced,
-                                            endedAt: segment.endedAt, selection: segment.selection))
+            grace.endSilence = detectorConfig.endSilence
+            grace.utterance(HandsFreeUtterance(text: words, approvalID: segment.approvalID,
+                                               approvalDigest: segment.approvalDigest, approvalTask: segment.approvalTask,
+                                               startedAt: segment.startedAt, voiced: segment.voiced, endedAt: segment.endedAt,
+                                               selection: segment.selection))
         }
     }
 
@@ -472,6 +504,7 @@ package enum HandsFreeCaptureEvent: Sendable {
     case dropped
     case segment(URL, voiced: Double)
     case failed(String)
+    case sustained
 }
 
 package protocol HandsFreeSegmentFile: AnyObject { func write(from buffer: AVAudioPCMBuffer) throws }
@@ -503,6 +536,8 @@ package final class HandsFreeCapture: @unchecked Sendable {
 
     static let usesAppleVoiceProcessing = false
     private let pipeline = CallEchoPipeline(persistent: true)
+
+    var voiceRising: Bool { lock.withLock { detector.isRising } }
 
     private let source: HandsFreeFileSource?
 
@@ -597,6 +632,7 @@ package final class HandsFreeCapture: @unchecked Sendable {
                 fileURL = nil
                 events.append(.dropped)
             }
+            if detector.takeSustained() { events.append(.sustained) }
             if let failure = writeFailure {
                 writeFailure = nil; file = nil
                 if let url = fileURL { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

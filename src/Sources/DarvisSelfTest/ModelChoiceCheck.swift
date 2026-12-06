@@ -85,7 +85,7 @@ extension SelfTest {
         try require(SpeechLanguages.parse(nil) == ["ko", "en"] && SpeechLanguages.parse("") == ["ko", "en"], "no choice listens for Korean and English")
         try require(SpeechLanguages.parse("ja,ko,xx, en") == ["ko", "en", "ja"], "unknown codes dropped, display order kept")
         try require(SpeechLanguages.parse("xx") == ["ko", "en"], "nothing known falls back to the defaults")
-        let store = UserDefaults(suiteName: "darvis-speech-languages-\(UUID())")!
+        let store = ScratchDefaults.suite("darvis-speech-languages-\(UUID())")!
         SpeechLanguages.save(["fr", "ja"], to: store)
         try require(SpeechLanguages.current(store) == ["ja", "fr"] && SpeechLanguages.locale(store) == "ja-JP", "saved choice and on-device locale")
         SpeechLanguages.save([], to: store)
@@ -95,8 +95,8 @@ extension SelfTest {
     private static func preferencesCheck() throws {
         try speechLanguagesCheck()
         let suite = "darvis.selftest.model-choice.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("suite defaults") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("suite defaults") }
+        defer { ScratchDefaults.discard(suite) }
         try require(ModelPreferences(defaults: defaults, guest: false).speech == .mac, "no local model computer → this Mac listens")
         MachineRegistry.save([Machine(id: "box", name: "Box", sshHost: "box", roles: [.localModel])], to: defaults)
         var preferences = ModelPreferences(defaults: defaults)
@@ -114,9 +114,11 @@ extension SelfTest {
         preferences = ModelPreferences(defaults: defaults)
         try require(preferences.conversation == .claude && preferences.coding == .claude && preferences.speech == .mac,
                     "stored choices are read back")
+        defaults.set("antigravity", forKey: ModelPreferences.conversationKey)
+        try require(ModelPreferences(defaults: defaults).conversation == .antigravity, "Antigravity choice is read back")
         defaults.set("local", forKey: ModelPreferences.conversationKey)
         try require(ModelPreferences(defaults: defaults).conversation == .local
-                    && ModelPreferences.Conversation.allCases.map(\.title) == ["GPT", "Claude", "로컬 모델"]
+                    && ModelPreferences.Conversation.allCases.map(\.title) == ["GPT", "Claude", "Antigravity", "로컬 모델"]
                     && ModelPreferences.Coding.allCases.map(\.title) == ["Codex", "Claude Code"]
                     && ModelPreferences.Speech.allCases.map(\.title) == ["\(MachineRegistry.name(for: .localModel)) Whisper", "이 Mac", "xAI (Grok)"],
                     "a change is read at the next request; Korean titles")
@@ -131,8 +133,8 @@ extension SelfTest {
         try require(base("") == nil && base("ftp://h/v1") == nil && base("file:///tmp") == nil && base("http://user:pw@h:1/v1") == nil
                     && base("local host") == nil, "blank, non-http, credentialed or spaced addresses are refused")
         let suite = "app.darvis.local-models-check.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("suite defaults") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("suite defaults") }
+        defer { ScratchDefaults.discard(suite) }
         try require(LocalModels.all(defaults, guest: false).isEmpty && LocalModels.selected(defaults, guest: false) == nil,
                     "with no local model machine (Settings → 컴퓨터) and nothing added, there is no local model")
         MachineRegistry.save([Machine(id: "box", name: "Box", sshHost: "box", roles: [.localModel])], to: defaults)

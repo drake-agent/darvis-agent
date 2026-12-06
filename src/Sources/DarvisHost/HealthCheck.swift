@@ -62,7 +62,10 @@ public enum HealthLogin: String, Sendable {
 public struct HealthLogins: Sendable {
     public let codex: HealthLogin
     public let claude: HealthLogin
-    public init(codex: HealthLogin, claude: HealthLogin) { self.codex = codex; self.claude = claude }
+    public let antigravity: HealthLogin?
+    public init(codex: HealthLogin, claude: HealthLogin, antigravity: HealthLogin? = nil) {
+        self.codex = codex; self.claude = claude; self.antigravity = antigravity
+    }
 }
 public enum HealthDialog: Sendable, Equatable { case clear, untrusted, securityAgent, app(name: String, dialog: String) }
 public struct HealthKeys: Sendable {
@@ -125,7 +128,7 @@ public enum HealthCheck {
                             machine: remote?.name ?? MachineRegistry.fallbackName),
                      calendar(await calendarRaw), dialog(await dialogRaw),
                      login(.codex, logins?.codex), login(.claude, logins?.claude)]
-        items.append(settings.map { conversation($0.conversation, codex: logins?.codex, claude: logins?.claude, studio: remote == nil ? nil : markers, machine: remote?.name) }
+        items.append(settings.map { conversation($0.conversation, codex: logins?.codex, claude: logins?.claude, antigravity: logins?.antigravity, studio: remote == nil ? nil : markers, machine: remote?.name) }
                      ?? late("local", "engine.conversation", "대화 엔진"))
         items += [key(.chatGPT, saved: keys?.chatGPT), key(.grok, saved: keys?.grok)]
         items += (await within(deadline) { await probes.acpWorkers() } ?? []).map(acpRow)
@@ -252,7 +255,8 @@ public enum HealthCheck {
         }
     }
 
-    public static func conversation(_ choice: ModelPreferences.Conversation, codex: HealthLogin?, claude: HealthLogin?, studio: Set<String>?,
+    public static func conversation(_ choice: ModelPreferences.Conversation, codex: HealthLogin?, claude: HealthLogin?,
+                                    antigravity: HealthLogin? = nil, studio: Set<String>?,
                                     machine: String? = defaultMachineName) -> HealthItem {
         let id = "engine.conversation", title = "대화 엔진 (\(choice.title))"
         switch choice {
@@ -268,6 +272,12 @@ public enum HealthCheck {
             case .installed?: return local(id, title, .unknown, "Claude 구독으로 대화해요. 로그인은 확인하지 않아요", notCheckedFix)
             case .missing?: return local(id, title, .blocked, "Claude Code CLI가 필요해요." + covers, "Claude Code CLI 설치가 필요해요")
             case nil: return local(id, title, .unknown, "Claude Code를 확인하지 못했어요", lateFix)
+            }
+        case .antigravity:
+            switch antigravity {
+            case .installed?: return local(id, title, .unknown, "Antigravity(agy) 로그인으로 대화해요. 로그인은 확인하지 않아요", notCheckedFix)
+            case .missing?: return local(id, title, .blocked, "Antigravity CLI(agy)가 필요해요", "agy 설치와 Google 로그인이 필요해요")
+            case nil: return local(id, title, .unknown, "Antigravity(agy)를 확인하지 못했어요", lateFix)
             }
         case .local:
             guard let machine else { return local(id, title, .blocked, "로컬 모델 컴퓨터 없음", "설정 → 컴퓨터에서 추가") }

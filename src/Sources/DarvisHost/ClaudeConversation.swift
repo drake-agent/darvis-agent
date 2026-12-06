@@ -109,7 +109,7 @@ public actor ClaudeConversation {
         defer { releaseTurn() }
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let grant = try await server.open(prompt: prompt, confirm: ConversationTools.confirmation, turn: ConversationTurn.id)
+        let grant = try await server.open(prompt: prompt, confirm: ConversationTools.confirmation, turn: ConversationTurn.id, chain: ConversationTurn.chain)
         let pointed = ConversationTurn.attachments
         let moment = ConversationTurn.moment, momentAllowed = ConversationTurn.momentAllowed
         do {
@@ -283,7 +283,8 @@ public actor ClaudeConversation {
         let seconds = timeout.inSeconds
         let lines = Self.lines(executable: executable, arguments: arguments, input: input, unshared: unshared, momentAllowed: momentAllowed,
                                directory: directory, timeout: seconds, log: log,
-                               onAccepted: onAccepted, environment: childEnvironment)
+                               onAccepted: onAccepted, environment: childEnvironment,
+                               mcpPort: grant.url.port.map(UInt16.init))
         var parser = ClaudeStreamParser(sessionID: session)
         let activity = ConversationTools.activity
         for try await line in lines {
@@ -305,17 +306,30 @@ public actor ClaudeConversation {
     package static func lines(executable: URL, arguments: [String], input: String, unshared: String? = nil,
                               momentAllowed: (@Sendable () -> Bool)? = nil, directory: URL, timeout: TimeInterval,
                               log: ProcessLog, onAccepted: (@Sendable () -> Void)? = nil,
-                              environment sealed: [String: String]? = nil) -> ClaudeLines {
+                              environment sealed: [String: String]? = nil,
+                              mcpPort: UInt16? = nil) -> ClaudeLines {
         let trace = ConversationTurn.id
         func traced(_ kind: TraceEvent.Kind, _ text: @autoclosure () -> String) {
             if let trace { TraceRecorder.shared.record(.init(trace: trace, kind: kind, source: "claude-conversation", text: text())) }
         }
         return ClaudeLines(AsyncThrowingStream { continuation in
             let process = Process() // pattern-ok:
-            process.executableURL = executable
-            process.arguments = arguments
-            process.currentDirectoryURL = directory
-            process.environment = sealed ?? environment()
+            if let remote = RemoteAgentConfig.target(for: executable, expected: .claude),
+               let launch = RemoteAgentTransport.launch(
+                   target: remote,
+                   mode: "conversation",
+                   arguments: arguments,
+                   reverseForwards: mcpPort.map { [(remotePort: $0, localPort: $0)] } ?? []
+               ) {
+                process.executableURL = launch.executable
+                process.arguments = launch.arguments
+                process.environment = launch.environment
+            } else {
+                process.executableURL = executable
+                process.arguments = arguments
+                process.currentDirectoryURL = directory
+                process.environment = sealed ?? environment()
+            }
             let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
             process.standardInput = stdin; process.standardOutput = stdout; process.standardError = stderr
             let exit = ChildProcess.ExitWatch(process)

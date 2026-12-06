@@ -77,6 +77,14 @@ extension CallWindowController {
 
     private func finishCountdown(wake: UUID, now: Date) {
         guard countdownWake == wake else { return }
+        if let started = visible.countdownStarted, now.timeIntervalSince(started) + 0.001 >= CallVisible.countdown,
+           CallTurnJoin.countdownWaits(lineEndedAt: sendHeard ?? started, pendingVoice: (listener?.pendingVoiceStarts ?? []) + judgingStarts,
+                                       voiceRising: listener?.voiceRising ?? false, countdownStarted: started, now: now) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                MainActor.assumeIsolated { self?.finishCountdown(wake: wake, now: Date()) }
+            }
+            return
+        }
         if let send = visible.fire(now: now) {
             countdownWake = nil
             execute(send, held: takeHeld(for: send))
@@ -90,10 +98,7 @@ extension CallWindowController {
         let remain = CallVisible.countdown - now.timeIntervalSince(started) + 0.02
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0.02, remain)) { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.countdownWake == wake else { return }
-                self.countdownWake = nil
-                if let send = self.visible.fire(now: Date()) { self.execute(send, held: self.takeHeld(for: send)) }
-                self.state.visible = self.visible.face
+                self?.finishCountdown(wake: wake, now: Date())
             }
         }
     }
@@ -113,6 +118,89 @@ extension CallWindowController {
             if model?.noteCallSteer(jobID, text) != nil { redlineSendRefused = true }
         case .cancel(let jobID): model?.cancelCallJob(jobID)
         }
+    }
+
+    var judgingStarts: [Date] {
+        guard let gate else { return [] }
+        return gate.lines.filter { $0.state == .judging }.compactMap { utterances[$0.id]?.startedAt }
+    }
+
+    func handleCardLine(_ text: String, heard: HandsFreeUtterance, typed: Bool, gateLine: UUID? = nil) -> Bool {
+        switch visible.lineOnCard(text, typed: typed) {
+        case .route:
+            return false
+        case .control:
+            _ = consumeVisible(text, typed: typed)
+            if let rest = visible.takeDeclinedFollowUp() {
+                self.heard(HandsFreeUtterance(text: rest, approvalID: nil, startedAt: heard.startedAt, voiced: heard.voiced,
+                                         endedAt: heard.endedAt, selection: heard.selection))
+            }
+            return true
+        case .join:
+            var peek = canvasMarks
+            if !peek.take(upTo: heard.endedAt).isEmpty {
+                visibleSendNow()
+                return false
+            }
+            joinCountdown(text, heard: heard, typed: typed, gateLine: gateLine)
+            return true
+        case .keep(let reason):
+            keepLine(text, heard: heard, reason: reason)
+            return true
+        }
+    }
+
+    func joinCountdown(_ text: String, heard: HandsFreeUtterance, typed: Bool, gateLine: UUID? = nil) {
+        guard let pending = visible.countdownSend, let joined = CallTurnJoin.appending(text, to: pending) else {
+            keepLine(text, heard: heard, reason: CallCardReason.joinRefused)
+            return
+        }
+        let jobs = model?.callJobs.snapshots(activeOnly: false) ?? []
+        let jobID: String
+        switch joined.kind {
+        case .newJob(let body):
+            guard let model, let held = model.heldCallIntake, model.amendHeldCallIntake(body) else {
+                keepLine(text, heard: heard, reason: CallCardReason.joinRefused)
+                return
+            }
+            jobID = held
+        case .steer(let id, _):
+            jobID = id
+        case .cancel:
+            keepLine(text, heard: heard, reason: CallCardReason.joinRefused)
+            return
+        }
+        recap?.add(.user, text)
+        if state.showsHeardColumn, let gate {
+            if let gateLine { gate.tag(gateLine, CallCardReason.joined(jobID)) } else { _ = gate.recordSent(text, tag: CallCardReason.joined(jobID)) }
+        }
+        switch (joined.kind, joined.risky) {
+        case (.newJob, true):
+            let held = takeHeld(for: joined)
+            dropCountdown()
+            visible.present(.immediate(joined), jobs: jobs, decidedAt: Date(), now: Date())
+            execute(joined, held: held)
+        case (.steer, true):
+            presentRoute(joined, riskyHeld: true, jobs: jobs, decided: Date())
+        default:
+            visible.restartCountdown(joined, now: Date())
+            deskUndo.cancel()
+            scheduleVisible()
+        }
+        state.visible = visible.face
+    }
+
+    func keepLine(_ text: String, heard: HandsFreeUtterance, reason: String) {
+        if state.showsHeardColumn, state.showsIgnored, let gate { utterances[gate.recordKept(text, reason: reason)] = heard }
+        else { keptLines.append(heard) }
+        model?.showCallNotice(reason)
+    }
+
+    func releaseKeptLines() {
+        guard !keptLines.isEmpty, !visible.holdsLines else { return }
+        let lines = keptLines
+        keptLines = []
+        for line in lines { heard(line) }
     }
 
     func consumeVisible(_ text: String, typed: Bool) -> Bool {

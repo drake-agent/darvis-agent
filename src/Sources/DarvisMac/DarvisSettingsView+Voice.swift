@@ -82,6 +82,10 @@ extension DarvisSettingsView {
                 ReplyVoicePicker(language: language, model: model, defaults: defaults)
                     .disabled(!model.voiceRepliesEnabled || model.isListening || model.isPreparingSpeech || model.isFinishingSpeech || model.isDemo)
             }
+            if !DarvisProfile.isGuest, CortexConfig.isEnabled(defaults) {
+                CortexVoicePicker(defaults: defaults)
+                    .disabled(!model.voiceRepliesEnabled || model.isListening || model.isPreparingSpeech || model.isFinishingSpeech || model.isDemo)
+            }
             Button {
                 if model.isSpeaking { model.stopSpeaking() } else { model.previewVoiceReply() }
             } label: {
@@ -146,4 +150,20 @@ extension DarvisSettingsView {
         .help(preset.name)
     }
 
+}
+
+private struct CortexVoicePicker: View {
+    @AppStorage private var voice: String
+
+    init(defaults: UserDefaults) {
+        _voice = AppStorage(wrappedValue: CortexConfig.defaultTTSVoice, CortexConfig.ttsVoiceKey, store: defaults)
+    }
+
+    var body: some View {
+        Picker("Cortex 목소리 (Drama-3)", selection: $voice) {
+            ForEach(CortexConfig.ttsVoiceChoices, id: \.id) { choice in
+                Text(verbatim: choice.title).tag(choice.id)
+            }
+        }
+    }
 }

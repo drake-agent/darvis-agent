@@ -6,13 +6,13 @@ extension SelfTest {
     static func machineRegistryCheck() async throws {
         func scratch() throws -> (UserDefaults, String) {
             let suite = "app.darvis.machine-registry-check.\(UUID().uuidString)"
-            guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("suite defaults") }
+            guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("suite defaults") }
             return (defaults, suite)
         }
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             try require(MachineRegistry.load(defaults).isEmpty, "empty: no machines")
             try require(MachineRegistry.host(for: .localModel, defaults).isEmpty && MachineRegistry.host(for: .memoryServer, defaults).isEmpty,
                         "empty: every role's host is empty")
@@ -35,7 +35,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             let box = Machine(id: "box", name: "Box", sshHost: "me@box.local", roles: [.localModel])
             let brain = Machine(id: "brain", name: "Brain", sshHost: "brain", roles: [.memoryServer])
             try require(MachineRegistry.upsert(box, in: defaults) && MachineRegistry.upsert(brain, in: defaults), "valid machines save")
@@ -75,7 +75,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             defaults.set(true, forKey: "darvis.onboarding.completed")
             try require(MachineMigration.legacyMachines.isEmpty && MachineMigration.legacyBoard == nil, "no machine or board is built in")
             try require(MachineMigration.run(defaults, guest: false) == .nothingToMove && MachineRegistry.load(defaults).isEmpty
@@ -84,7 +84,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             defaults.set(true, forKey: "darvis.onboarding.completed")
             let mine = Machine(id: "mine", name: "Mine", sshHost: "mine", roles: [])
             MachineRegistry.save([mine], to: defaults)
@@ -96,7 +96,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             defaults.set(true, forKey: "darvis.onboarding.completed")
             try require(MachineMigration.run(defaults, guest: true) == .nothingToMove && MachineRegistry.load(defaults).isEmpty
                         && defaults.object(forKey: DasksBoardClient.boardKey) == nil, "a guest build is not seeded")
@@ -109,7 +109,7 @@ extension SelfTest {
     private static func machineFoldersCheck(_ scratch: () throws -> (UserDefaults, String)) throws {
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             defaults.set(Data(#"[{"id":"studio","name":"Mac mini","sshHost":"studio","roles":["localModel"]},{"id":"eve","name":"eve","sshHost":"eve","roles":["memoryServer"]}]"#.utf8),
                          forKey: MachineRegistry.listKey)
             let old = MachineRegistry.load(defaults)
@@ -135,7 +135,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             let seededBefore = MachineMigration.legacyMachines.map { Machine(id: $0.id, name: $0.name, sshHost: $0.sshHost, roles: $0.roles) }
             let mine = Machine(id: "mine", name: "Mine", sshHost: "mine", roles: [.localModel])
             let renamedHost = Machine(id: "studio", name: "Studio", sshHost: "other-host", roles: [.localModel])
@@ -149,18 +149,18 @@ extension SelfTest {
                         "runs once: a later list is never changed")
 
             let (other, otherSuite) = try scratch()
-            defer { other.removePersistentDomain(forName: otherSuite) }
+            defer { ScratchDefaults.discard(otherSuite) }
             MachineRegistry.save([renamedHost], to: other)
             try require(MachineMigration.fillFolders(other, guest: false) == 0 && MachineRegistry.load(other) == [renamedHost],
                         "a machine with the old id but another host is not filled")
             let (guest, guestSuite) = try scratch()
-            defer { guest.removePersistentDomain(forName: guestSuite) }
+            defer { ScratchDefaults.discard(guestSuite) }
             MachineRegistry.save(seededBefore, to: guest)
             try require(MachineMigration.fillFolders(guest, guest: true) == 0 && MachineRegistry.load(guest) == seededBefore,
                         "a guest build fills nothing")
             if let studio = MachineMigration.legacyMachines.first {
                 let (kept, keptSuite) = try scratch()
-                defer { kept.removePersistentDomain(forName: keptSuite) }
+                defer { ScratchDefaults.discard(keptSuite) }
                 kept.set(Data(#"[{"id":"\#(studio.id)","name":"Mac mini","sshHost":"\#(studio.sshHost)","roles":["agentRunner","localModel"]}]"#.utf8),
                          forKey: MachineRegistry.listKey)
                 try require(MachineMigration.fillFolders(kept, guest: false) == 1, "the old Studio is filled")
@@ -169,7 +169,7 @@ extension SelfTest {
                             "filling folders keeps a role another build wrote: \(raw)")
             }
             let (broken, brokenSuite) = try scratch()
-            defer { broken.removePersistentDomain(forName: brokenSuite) }
+            defer { ScratchDefaults.discard(brokenSuite) }
             broken.set(Data("not json".utf8), forKey: MachineRegistry.listKey)
             try require(MachineMigration.fillFolders(broken, guest: false) == 0 && broken.data(forKey: MachineRegistry.listKey) == Data("not json".utf8)
                         && !broken.bool(forKey: MachineMigration.foldersDoneKey), "a broken list is left alone and tried again later")
@@ -182,7 +182,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             try require(MachineRegistry.name(for: .localModel, defaults) == MachineRegistry.fallbackName
                         && ThoughtEngine.title(ThoughtEngine.whisper, defaults) == "\(MachineRegistry.fallbackName) Whisper",
                         "no machine: the neutral name")
@@ -197,7 +197,7 @@ extension SelfTest {
 
         do {
             let (defaults, suite) = try scratch()
-            defer { defaults.removePersistentDomain(forName: suite) }
+            defer { ScratchDefaults.discard(suite) }
             DarvisProfile.setGuestForTesting(true)
             defer { DarvisProfile.setGuestForTesting(nil) }
             let guestReady = AgentAvailability(codexInstalled: true, codexLoggedIn: true)

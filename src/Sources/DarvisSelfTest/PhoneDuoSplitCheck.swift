@@ -29,8 +29,15 @@ extension SelfTest {
                                          deskFacePref: pref, deskDismissed: false) == .single,
                       "compact upright pref \(pref) is the one conversation")
         }
+        let largePhoneSide = (width: 932.0, height: 430.0)
+        try check(PhoneLayout.decide(regularWidth: true, regularHeight: false, width: largePhoneSide.width, height: largePhoneSide.height,
+                                     deskFacePref: true, deskDismissed: false) == .deskFace,
+                  "landscape large iPhone with deskFacePref on shows desk face, not split")
+        try check(PhoneLayout.decide(regularWidth: true, regularHeight: false, width: largePhoneSide.width, height: largePhoneSide.height,
+                                     deskFacePref: false, deskDismissed: false) == .single,
+                  "landscape large iPhone with deskFacePref off stays single, not split")
         try check(PhoneLayout.decide(regularWidth: false, width: 500, height: 500, deskFacePref: true, deskDismissed: false) == .single,
                   "compact square is the one conversation")
-        print("DARVIS_PHONE_DUO_SPLIT_OK: regular width is always the split, compact keeps the desk face and one conversation rules")
+        print("DARVIS_PHONE_DUO_SPLIT_OK: regular width+height is split, landscape iPhone never splits, compact keeps desk face and single rules")
     }
 }

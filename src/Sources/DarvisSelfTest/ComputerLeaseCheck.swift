@@ -337,6 +337,84 @@ extension SelfTest {
                 expected: "watch text, 0 events, typed after install", got: "\(typed.text) | \(key.text) | none=\(none) | \(again.text)")
         }
 
+        do {
+            let clock = PresenceFakeClock()
+            let source = FakePresenceSource(installs: true)
+            let lease = ScreenInputLease(waitLimit: .milliseconds(400), idleRelease: .seconds(30), quietPeriod: .seconds(120),
+                                         humanQuietPeriod: .seconds(10), requiresWatch: true, now: { clock.now() })
+            let driver = PresenceRecordingDriver()
+            let presence = FakePresence()
+            let control = ComputerControl(driver: driver, presence: presence, lease: lease, typingPause: .zero, lookSettle: .zero)
+            let watch = HumanPresenceWatch(lease: lease)
+            watch.start(source)
+            let opened = try await control.perform(.openApp("KakaoTalk"), prompt: "카톡 열어줘", confirm: nil, owner: owner)
+            _ = try await control.perform(.look, prompt: "화면 보기", confirm: nil, owner: owner)
+            let epochAfterLook = lease.epoch
+            clock.advance(.seconds(1))
+            source.send(.button(pid: foreign))
+            let notHeldAfterOpen = !lease.isHeld && lease.epoch == epochAfterLook + 1
+            let staleClickAfterOpen = try await control.perform(.click(x: 100, y: 100), prompt: "클릭", confirm: nil, owner: owner)
+            let staleRefusedAfterOpen = !staleClickAfterOpen.success && staleClickAfterOpen.text == presenceFreshLook
+            let openedFile = try await control.perform(.openFile("~/Documents/보고서.pdf"), prompt: "파일 열어줘", confirm: nil, owner: owner)
+            let epochAfterFile = lease.epoch
+            clock.advance(.seconds(1))
+            source.send(.button(pid: foreign))
+            let notHeldAfterFile = openedFile.success && lease.holderLabel == nil && !lease.isHeld && lease.epoch == epochAfterFile + 1
+            driver.onEvent { kind, n in
+                guard kind == "type", n == 1 else { return }
+                clock.advance(.seconds(1))
+                source.send(.pointerMove(travel: 20, pid: foreign))
+            }
+            let queuedBefore = clock.now()
+            let stopped = try await control.perform(.type(String(repeating: "abcdefgh", count: 8)), prompt: "입력", confirm: nil, owner: owner)
+            driver.onEvent(nil)
+            let heldBeforeClear = lease.isHeld
+            lease.clearHumanHold(submittedAt: queuedBefore)
+            let stillHeldForOldCommand = lease.isHeld
+            clock.advance(.milliseconds(50))
+            let epochBeforeClear = lease.epoch
+            lease.clearHumanHold(submittedAt: clock.now())
+            let clearedByCommand = !lease.isHeld && lease.epoch == epochBeforeClear + 1
+            lease.humanStop()
+            clock.advance(.seconds(1))
+            lease.clearHumanHold(submittedAt: clock.now())
+            let explicitStopKept = lease.isHeld
+            clock.advance(.seconds(119))
+            let explicitStopSettled = !lease.isHeld
+            _ = try await control.perform(.type("hi"), prompt: "입력", confirm: nil, owner: owner)
+            clock.advance(.seconds(1))
+            source.send(.button(pid: foreign))
+            clock.advance(.seconds(9))
+            let stillHeldAt9 = lease.isHeld
+            clock.advance(.seconds(1))
+            let settledAt10 = !lease.isHeld
+            source.send(.blocked(.locked, true))
+            clock.advance(.seconds(1))
+            lease.clearHumanHold(submittedAt: clock.now())
+            let stillLocked = lease.isHeld
+            source.send(.blocked(.locked, false))
+            clock.advance(.seconds(10))
+            lease.clearHumanHold(submittedAt: clock.now())
+            let stillHeldAfterUnlock = lease.isHeld
+            clock.advance(.seconds(110))
+            let settledAfterUnlock = !lease.isHeld
+            let idleLease = ScreenInputLease(waitLimit: .milliseconds(400), idleRelease: .milliseconds(20), quietPeriod: .seconds(120),
+                                             humanQuietPeriod: .seconds(10), requiresWatch: true, now: { clock.now() })
+            idleLease.setWatching(true)
+            let idleGrant = await idleLease.acquire(owner)
+            var idleEpochBefore = -1
+            if case .granted(let ep) = idleGrant { idleEpochBefore = ep }
+            try? await Task.sleep(for: .milliseconds(40))
+            _ = idleLease.humanInput(pointerMove: false, moveGrace: .milliseconds(250))
+            let idleEpochBumped = idleLease.epoch == idleEpochBefore + 1 && idleLease.holderLabel == nil && !idleLease.isHeld
+            row("8 interactive hold recovery",
+                opened.success && notHeldAfterOpen && staleRefusedAfterOpen && notHeldAfterFile && !stopped.success && heldBeforeClear && stillHeldForOldCommand && clearedByCommand
+                && explicitStopKept && explicitStopSettled && stillHeldAt9 && settledAt10
+                && stillLocked && stillHeldAfterUnlock && settledAfterUnlock && idleEpochBumped,
+                expected: "openApp & openFile release & foreign input bumps epoch; only post-bump command clears humanInput; explicitStop & post-unlock lock keep 120s; idle drop bumps epoch",
+                got: "open=\(opened.success)/\(notHeldAfterOpen)/\(staleRefusedAfterOpen) file=\(notHeldAfterFile) old=\(stillHeldForOldCommand) clear=\(clearedByCommand) stop=\(explicitStopKept)/\(explicitStopSettled) 10s=\(stillHeldAt9)/\(settledAt10) lock=\(stillLocked)/\(stillHeldAfterUnlock)/\(settledAfterUnlock) idle=\(idleEpochBumped)")
+        }
+
         guard failed.isEmpty else {
             print("COMPUTER-LEASE FAIL \(total - failed.count)/\(total) (\(failed.joined(separator: ", ")))")
             throw CheckError.failed("computer-lease: \(failed.joined(separator: ", "))")

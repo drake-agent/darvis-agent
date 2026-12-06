@@ -5,6 +5,10 @@ package enum BubbleBar {
     package static let storageKey = "darvis.notch.bubbleBar"
     package static let setting = Setting(storageKey, default: true)
     package static var enabled: Bool { setting.value() }
+    package static let autoPeekKey = "darvis.notch.autoPeek"
+    package static let autoPeekSetting = Setting(autoPeekKey, default: true)
+    package static var autoPeekEnabled: Bool { autoPeekSetting.value() }
+    package static let autoPeekTimeout: Duration = .seconds(5)
     package static let idleTimeout: Duration = .seconds(8)
     package static let leaveTimeout: Duration = .seconds(2)
     package static let doneDuration: Duration = .seconds(1)
@@ -27,6 +31,7 @@ package enum BubbleBar {
         case open(title: String)
         case running
         case reply(question: String, mode: ReplyMode, inputID: UUID, questionID: String)
+        case agentAsk(ask: AgentInbox.Ask)
     }
 
     package enum Phase: Hashable, Sendable {
@@ -43,15 +48,27 @@ package enum BubbleBar {
         package init(taskID: UUID, kind: TaskKind, content: Content, phase: Phase = .asking) {
             self.taskID = taskID; self.kind = kind; self.content = content; self.phase = phase
         }
-        package var glyph: String { kind.isCodingAgent ? kind.agentGlyph : "D" }
+        package var glyph: String {
+            if case .agentAsk(let ask) = content {
+                return ask.agent == .claude ? "C" : "X"
+            }
+            return kind.isCodingAgent ? kind.agentGlyph : "D"
+        }
         package var primaryTitle: String? {
             guard phase == .asking else { return nil }
             switch content {
-            case .approve: return "허용"
+            case .approve, .agentAsk: return "허용"
             case .open, .running: return "열기"
             case .reply: return nil
             }
         }
+    }
+
+    package static func bar(for ask: AgentInbox.Ask, now: Date = Date()) -> Bar? {
+        guard ask.expiresAt > now, !AgentAskRow.needsFullView(ask) else { return nil }
+        let label = ask.isDecision ? (ask.title ?? ask.tool) : (ask.detail.isEmpty ? ask.tool : ask.detail)
+        guard !label.isEmpty, label.count <= commandLimit else { return nil }
+        return Bar(taskID: UUID(), kind: ask.agent == .claude ? .claude : .codex, content: .agentAsk(ask: ask))
     }
 
     package static func bar(for task: TaskRecord, side: Int) -> Bar? {
@@ -73,7 +90,11 @@ package enum BubbleBar {
         }
     }
 
-    package static func stillHolds(_ bar: Bar, task: TaskRecord?) -> Bool {
+    package static func stillHolds(_ bar: Bar, task: TaskRecord?, asks: [AgentInbox.Ask] = []) -> Bool {
+        if case .done = bar.phase { return true }
+        if case .agentAsk(let ask) = bar.content {
+            return asks.contains { $0.id == ask.id && $0.digest == ask.digest }
+        }
         guard let task else { return false }
         switch bar.phase {
         case .done: return true
@@ -86,6 +107,7 @@ package enum BubbleBar {
         case .open: return task.status == .awaitingApproval || task.status == .awaitingInput
         case .running: return [.queued, .running].contains(task.status)
         case .reply(_, _, let inputID, _): return task.status == .awaitingInput && task.pendingInput?.id == inputID
+        case .agentAsk: return false
         }
     }
 
@@ -94,13 +116,13 @@ package enum BubbleBar {
         return "\(task.status.rawValue)|\(task.pendingApproval?.id.uuidString ?? "")|\(task.pendingApproval?.proposalDigest ?? "")|\(task.pendingInput?.id.uuidString ?? "")|\(stopping)"
     }
 
-    package static func synced(_ bar: Bar, task: TaskRecord?, stopping: Bool) -> Bar? {
+    package static func synced(_ bar: Bar, task: TaskRecord?, asks: [AgentInbox.Ask] = [], stopping: Bool) -> Bar? {
         if bar.phase == .stopping, let task, [.queued, .running].contains(task.status), !stopping {
             var next = bar
             next.phase = .asking
-            return stillHolds(next, task: task) ? next : nil
+            return stillHolds(next, task: task, asks: asks) ? next : nil
         }
-        return stillHolds(bar, task: task) ? bar : nil
+        return stillHolds(bar, task: task, asks: asks) ? bar : nil
     }
 
     package static func replyStillPending(_ content: Content, task: TaskRecord) -> Bool {
@@ -166,6 +188,10 @@ package enum BubbleBar {
         case .open(let title): return "\(title) · 내용 확인 필요"
         case .running: return ""
         case .reply(let question, _, _, _): return question
+        case .agentAsk(let ask):
+            if let title = ask.title, !title.isEmpty { return title }
+            let detail = ask.detail.isEmpty ? ask.tool : ask.detail
+            return "\(detail) 실행할까요?"
         }
     }
 

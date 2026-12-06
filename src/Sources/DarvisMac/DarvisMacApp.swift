@@ -48,7 +48,10 @@ struct DarvisMacApp: App {
             do { try ChromeBridgeKey.current.publish() }
             catch { NSLog("Darvis Chrome: bridge key not written: %@", error.localizedDescription) }
             let guest = DarvisProfile.isGuest
-            let (codexURL, claudeURL) = guest ? await locateGuestAgents() : (AgentExecutables.installed("codex"), AgentExecutables.installed("claude"))
+            let (codexURL, claudeURL): (URL?, URL?) = guest ? await locateGuestAgents() : (
+                AgentExecutables.installed("codex") ?? (RemoteAgentConfig.isEnabled() ? RemoteAgentConfig.virtualExecutable(for: .codex) : nil),
+                AgentExecutables.installed("claude") ?? (RemoteAgentConfig.isEnabled() ? RemoteAgentConfig.virtualExecutable(for: .claude) : nil)
+            )
             let conversationExecutable = codexURL
             let memory = ConversationMemory(directory: directory)
             DarvisSoul.installDefaults()
@@ -57,7 +60,7 @@ struct DarvisMacApp: App {
             memoryProvider.start(memory: memory)
             let missions = MissionLauncher()
             let overlay = BlueyOverlayController(isSpeaking: { [model] in model.isSpeaking })
-            let screenLease = ScreenInputLease(requiresWatch: true)
+            let screenLease = ScreenInputLease(humanQuietPeriod: .seconds(10), requiresWatch: true)
             HumanPresenceWatch(lease: screenLease).start(SystemHumanPresenceSource())
             let presence = SystemMacPresenceDriver()
             HostTodayEvents.bind(presence)
@@ -140,9 +143,7 @@ struct DarvisMacApp: App {
                 })
             }()
             let tools = ConversationTools(memory: memory, memoryProvider: memoryProvider, recall: { query in
-                await newStore.all().filter { $0.kind == .conversation && !($0.result ?? "").isEmpty &&
-                    ($0.prompt.localizedCaseInsensitiveContains(query) || ($0.result ?? "").localizedCaseInsensitiveContains(query)) }
-                    .map { RecallHit(date: $0.createdAt, prompt: $0.prompt, answer: $0.result ?? "") }
+                ConversationTools.recallConversations(query: query, in: await newStore.all())
             }, workRecall: { query in await estate.workRecall(query) },
                missions: missions, computer: computer,
                settings: VoiceSettings.registry(model: model, guest: guest),
@@ -178,6 +179,13 @@ struct DarvisMacApp: App {
             }
             let ds4Conversation = DS4Conversation(tools: tools); if estate.hasStudio { Task.detached { await ds4Conversation.warmUp() } }
             let claudeConversation = guest ? nil : claudeURL.map(makeClaude)
+            let localAgyURL = guest ? nil : AgentExecutables.installed("agy")
+            let agyURL = localAgyURL ?? (!guest && RemoteAgentConfig.isEnabled() ? RemoteAgentConfig.virtualExecutable(for: .antigravity) : nil)
+            let antigravityConversation = agyURL.map {
+                AntigravityConversation(executable: $0, localFallbackExecutable: localAgyURL, tools: tools,
+                                        workingDirectory: directory.appendingPathComponent("antigravity-conversation", isDirectory: true),
+                                        logDirectory: directory, environment: AntigravityConversation.chatEnvironment(), persistsSessions: !guest)
+            }
             let agentConnect = AgentConnectModel.shared
             let keyStore = agentConnect.store, keyTransport = agentConnect.transport, keyDefaults = agentConnect.defaults
             let engineChoices = ConversationModelChoice()
@@ -185,16 +193,19 @@ struct DarvisMacApp: App {
                 let deep = ModelPreferences.deepReasoning.value()
                 let turnPick = ConversationTurn.pick
                 let gptPicked = ConversationModelPick.effort(for: .gpt, turn: turnPick), claudePicked = ConversationModelPick.effort(for: .claude, turn: turnPick)
+                let antigravityPicked = ConversationModelPick.effort(for: .antigravity, turn: turnPick)
                 let gptEffort = ConversationPrompting.effort(for: prompt, chosen: gptPicked, deep: deep)
                 let claudeEffort = ConversationPrompting.effort(for: prompt, chosen: claudePicked, deep: deep)
+                let antigravityEffort = ConversationPrompting.effort(for: prompt, chosen: antigravityPicked, deep: deep)
                 let gptModel = ConversationModelPick.model(for: .gpt, turn: turnPick), claudeModel = ConversationModelPick.model(for: .claude, turn: turnPick)
-                let gptEffortPicked = gptPicked != nil, claudeEffortPicked = claudePicked != nil
+                let antigravityModel = ConversationModelPick.model(for: .antigravity, turn: turnPick)
+                let gptEffortPicked = gptPicked != nil, claudeEffortPicked = claudePicked != nil, antigravityEffortPicked = antigravityPicked != nil
                 let voice = ConversationTurn.spoken
                 let preferences = ModelPreferences.current
                 let (engine, perConversation) = MainConversationRoute.engine(choices: engineChoices, chain: chain, context: context,
                                                                              settings: preferences.conversation)
                 let named = ConversationTurn.turnEngine != nil
-                return try await MainConversationRoute.turn(engine: engine, prompt: prompt, history: context, chain: chain, keyEngine: { provider in
+                let result = try await MainConversationRoute.turn(engine: engine, prompt: prompt, history: context, chain: chain, keyEngine: { provider in
                     APIKeyConversation(provider: provider, store: keyStore, transport: keyTransport, defaults: keyDefaults)
                 }) { choice in
                 if guest {
@@ -226,39 +237,132 @@ struct DarvisMacApp: App {
                                                                  engines: engines, availability: AgentAvailability.current, onDelta: progress)
                 }
                 ConversationAnswer.requested(choice.rawValue)
-                if let darvisSelf, choice != .local, DarvisSelfCore.enabledSetting.value() {
+                let selfActive = darvisSelf != nil && DarvisSelfCore.enabledSetting.value()
+                var selfEngines: [DarvisSelfEngine: DarvisSelfCore.Engine] = [:]
+                if let server = conversationServer {
+                    selfEngines[.gpt] = { preset, key, prompt, history, catchUp, accepted, onDelta in
+                        let text = try await server.turn(chain: key, prompt: prompt, history: history, effort: gptEffortPicked ? gptEffort : preset.effort(base: gptEffort), voice: voice,
+                                                         catchUp: catchUp, model: preset.model ?? gptModel, onAccepted: accepted, onDelta: onDelta)
+                        ConversationAnswer.answered("gpt")
+                        return text
+                    }
+                }
+                if let claude = claudeConversation {
+                    selfEngines[.claude] = { preset, key, prompt, history, catchUp, accepted, onDelta in
+                        let text = try await claude.turn(chain: key, prompt: prompt, history: history, effort: claudeEffortPicked ? claudeEffort : preset.effort(base: claudeEffort), voice: voice,
+                                                         catchUp: catchUp, model: preset.model ?? claudeModel, onAccepted: accepted, onDelta: onDelta)
+                        ConversationAnswer.answered("claude")
+                        return text
+                    }
+                }
+                let fixedSelfEngines = selfEngines
+                let selfTokens: DarvisSelfCore.Tokens = { engine, key in
+                    engine == .gpt ? await conversationServer?.contextTokens(chain: key)
+                        : await claudeConversation?.contextTokens(chain: key)
+                }
+                let localHistory: @Sendable () async -> [ConversationMessage] = {
+                    guard selfActive else { return context }
+                    let since = await darvisSelf?.contextResetAt()
+                    return DS4Conversation.historyWithRecent(context, records: await newStore.all(), since: since)
+                }
+                let manuallyPicked = named || (perConversation && engineChoices.picked(chain))
+                if CortexConfig.autoRouteEnabled(), !manuallyPicked, choice != .local, choice != .antigravity {
+                    let turnID = ConversationTurn.id ?? UUID()
+                    let screenTurn = DarvisSelfCore.isScreenTurn(prompt)
+                    let connectors = CortexSwarmOrchestrator.Connectors(
+                        local: { onDelta in
+                            ConversationAnswer.answered("local")
+                            let history = await localHistory()
+                            let escalated = LocalEscalationFlag()
+                            let reply = try await ds4Conversation.turn(prompt: prompt, history: history, onDelta: onDelta) { p, h, d in
+                                await escalated.mark()
+                                let isScreen = DarvisSelfCore.isScreenTurn(p) || DS4Conversation.escalatedForScreen
+                                if let darvisSelf, selfActive {
+                                    return try await darvisSelf.turn(
+                                        prompt: p, turnID: turnID, screen: isScreen,
+                                        preferred: DarvisSelfPreset(engine: .gpt, model: isScreen ? (gptModel ?? DarvisSelfCore.screenPreset.model) : gptModel),
+                                        engines: fixedSelfEngines, tokens: selfTokens, onDelta: d
+                                    )
+                                }
+                                if let server = conversationServer {
+                                    ConversationAnswer.answered("gpt")
+                                    let model = gptModel ?? (isScreen ? DarvisSelfCore.screenPreset.model : nil)
+                                    return try await server.turn(chain: chain, prompt: p, history: h, effort: gptEffort, voice: voice, model: model, onDelta: d)
+                                }
+                                throw DarvisError.unsupported(AlexConversation.studioFailed)
+                            }
+                            if await !escalated.value, let darvisSelf, selfActive {
+                                await darvisSelf.noteExternalTurn(turnID: turnID, engine: .local)
+                            }
+                            return reply
+                        },
+                        claude: claudeConversation.map { claude in
+                            { modelID, effort, onDelta in
+                                let chosenEffort = claudeEffortPicked ? claudeEffort : effort
+                                if let darvisSelf, selfActive {
+                                    return try await darvisSelf.turn(
+                                        prompt: prompt, turnID: turnID, screen: screenTurn,
+                                        preferred: DarvisSelfPreset(engine: .claude, model: modelID, effort: chosenEffort),
+                                        engines: fixedSelfEngines, tokens: selfTokens, onDelta: onDelta
+                                    )
+                                }
+                                ConversationAnswer.answered("claude")
+                                return try await claude.turn(chain: chain, prompt: prompt, history: context, effort: chosenEffort, voice: voice, model: modelID, onDelta: onDelta)
+                            }
+                        },
+                        codex: conversationServer.map { server in
+                            { modelID, effort, onDelta in
+                                let chosenEffort = gptEffortPicked ? gptEffort : effort
+                                if let darvisSelf, selfActive {
+                                    return try await darvisSelf.turn(
+                                        prompt: prompt, turnID: turnID, screen: screenTurn,
+                                        preferred: DarvisSelfPreset(engine: .gpt, model: modelID, effort: chosenEffort),
+                                        engines: fixedSelfEngines, tokens: selfTokens, onDelta: onDelta
+                                    )
+                                }
+                                ConversationAnswer.answered("gpt")
+                                return try await server.turn(chain: chain, prompt: prompt, history: context, effort: chosenEffort, voice: voice, model: modelID, onDelta: onDelta)
+                            }
+                        },
+                        antigravity: antigravityConversation.map { agy in
+                            { modelID, effort, onDelta in
+                                let chosenEffort = antigravityEffortPicked ? antigravityEffort : effort
+                                ConversationAnswer.answered("antigravity")
+                                let reply = try await agy.turn(
+                                    chain: chain, prompt: prompt, history: context,
+                                    effort: chosenEffort, voice: voice, model: modelID ?? antigravityModel, onDelta: onDelta)
+                                if let darvisSelf, selfActive {
+                                    await darvisSelf.noteExternalTurn(turnID: turnID, engine: .antigravity)
+                                }
+                                return reply
+                            }
+                        }
+                    )
+                    let orchestrator = CortexSwarmOrchestrator(connectors: connectors)
+                    if let answer = try await orchestrator.turn(
+                        prompt: prompt,
+                        hasImages: !ConversationTurn.attachments.isEmpty,
+                        voice: voice,
+                        onDelta: progress
+                    ) {
+                        return answer
+                    }
+                }
+                if let darvisSelf, choice != .local, choice != .antigravity, selfActive {
                     let picked: DarvisSelfEngine? = !named && perConversation && engineChoices.picked(chain) ? DarvisSelfEngine(choice) : nil
-                    var engines: [DarvisSelfEngine: DarvisSelfCore.Engine] = [:]
-                    if let server = conversationServer {
-                        engines[.gpt] = { preset, key, prompt, history, catchUp, accepted, onDelta in
-                            let text = try await server.turn(chain: key, prompt: prompt, history: history, effort: gptEffortPicked ? gptEffort : preset.effort(base: gptEffort), voice: voice,
-                                                             catchUp: catchUp, model: preset.model ?? gptModel, onAccepted: accepted, onDelta: onDelta)
-                            ConversationAnswer.answered("gpt")
-                            return text
-                        }
-                    }
-                    if let claude = claudeConversation {
-                        engines[.claude] = { preset, key, prompt, history, catchUp, accepted, onDelta in
-                            let text = try await claude.turn(chain: key, prompt: prompt, history: history, effort: claudeEffortPicked ? claudeEffort : preset.effort(base: claudeEffort), voice: voice,
-                                                             catchUp: catchUp, model: preset.model ?? claudeModel, onAccepted: accepted, onDelta: onDelta)
-                            ConversationAnswer.answered("claude")
-                            return text
-                        }
-                    }
                     return try await darvisSelf.turn(prompt: prompt, turnID: ConversationTurn.id ?? UUID(),
                                                      named: named ? DarvisSelfEngine(choice) : nil,
                                                      screen: DarvisSelfCore.isScreenTurn(prompt),
                                                      preferred: picked.map { DarvisSelfPreset(engine: $0, model: $0 == .gpt ? gptModel : claudeModel) },
-                                                     engines: engines,
-                                                     tokens: { engine, key in
-                                                         engine == .gpt ? await conversationServer?.contextTokens(chain: key)
-                                                             : await claudeConversation?.contextTokens(chain: key)
-                                                     }, onDelta: progress)
+                                                     engines: fixedSelfEngines,
+                                                     tokens: selfTokens, onDelta: progress)
                 }
-                if choice != .claude, !named { ConversationAnswer.answered("local") }
+                if choice != .claude && choice != .antigravity, !named { ConversationAnswer.answered("local") }
                 let gptSession: GuestConversation.SessionEngine? = conversationServer.map { server in
                     { key, prompt, history, catchUp, accepted, onDelta in
-                        let text = try await server.turn(chain: key, prompt: prompt, history: history, effort: gptEffort, voice: voice, catchUp: catchUp, model: gptModel, onAccepted: accepted, onDelta: onDelta)
+                        let isScreen = DarvisSelfCore.isScreenTurn(prompt) || DS4Conversation.escalatedForScreen
+                        let model = gptModel ?? (isScreen ? DarvisSelfCore.screenPreset.model : nil)
+                        let text = try await server.turn(chain: key, prompt: prompt, history: history, effort: gptEffort, voice: voice, catchUp: catchUp, model: model, onAccepted: accepted, onDelta: onDelta)
                         ConversationAnswer.answered("gpt")
                         return text
                     }
@@ -270,16 +374,43 @@ struct DarvisMacApp: App {
                         return text
                     }
                 }
-                return try await AlexConversation.turn(chain: chain, prompt: prompt, history: context, choice: choice,
-                                                        gpt: gptSession, claude: claudeSession, ds4: ds4Conversation, named: named,
-                                                        onDelta: progress)
+                let antigravitySession: GuestConversation.SessionEngine? = antigravityConversation.map { agy in
+                    { key, prompt, history, catchUp, accepted, onDelta in
+                        let text = try await agy.turn(chain: key, prompt: prompt, history: history, effort: antigravityEffort, voice: voice, catchUp: catchUp, model: antigravityModel, onAccepted: accepted, onDelta: onDelta)
+                        ConversationAnswer.answered("antigravity")
+                        return text
+                    }
                 }
+                let directHistory = choice == .local ? await localHistory() : context
+                let directReply = try await AlexConversation.turn(chain: chain, prompt: prompt, history: directHistory, choice: choice,
+                                                                   gpt: gptSession, claude: claudeSession, antigravity: antigravitySession,
+                                                                   ds4: ds4Conversation, named: named, onDelta: progress)
+                if let darvisSelf, selfActive, let turnID = ConversationTurn.id {
+                    let answeredModel = ConversationAnswer.current?.source?.model
+                    let externalEngine: ModelPreferences.Conversation? = switch answeredModel {
+                    case "local": .local
+                    case "antigravity": .antigravity
+                    default: nil
+                    }
+                    await darvisSelf.noteExternalTurn(turnID: turnID, engine: externalEngine)
+                }
+                return directReply
+                }
+                if engine.agentProvider != nil, let darvisSelf, DarvisSelfCore.enabledSetting.value(), let turnID = ConversationTurn.id {
+                    await darvisSelf.noteExternalTurn(turnID: turnID, engine: nil)
+                }
+                return result
             }
             let conversation = LocalConversation(responder: respond, fastIntents: .system(
                 log: ProcessLog(directory: directory, name: "fast-intents"), stopWatch: { computer.stopWatch() }, lease: computer.screenLease),
                 begin: { chain in
-                    if let picked = ConversationTurn.pick?.pickedEngine, engineChoices.stored(chain) != picked || !engineChoices.picked(chain) {
-                        engineChoices.choose(picked, for: chain)
+                    if ConversationTurn.interactive, let submitted = ConversationTurn.submittedAt {
+                        computer.screenLease.clearHumanHold(submittedAt: submitted)
+                    }
+                    if let pick = ConversationTurn.pick, let picked = pick.pickedEngine,
+                       !engineChoices.isSupersededPhonePick(picked, pickedAt: pick.enginePickedAt, for: chain),
+                       engineChoices.stored(chain) != picked || !engineChoices.picked(chain) {
+                        engineChoices.choose(picked, for: chain, at: pick.enginePickedAt ?? Date())
                     }
                     engineChoices.bind(chain: chain, firstTurn: ConversationTurn.id == chain, requested: ConversationTurn.startEngine,
                                        settings: ModelPreferences.current.conversation)
@@ -346,22 +477,29 @@ struct DarvisMacApp: App {
             }
             if LaunchMode.isPlain { decisionPings = DecisionPingLive.start(open: { showDasksCard($0) }) }
             if LaunchMode.isPlain {
-                HomeDeckLive.start(open: { showDasksCard($0) }, openGoals: { [model] in
+                let openGoals: @MainActor (UUID?) -> Void = { [model] goalID in
+                    GoalCenter.shared.focusedGoalID = goalID
                     model.openSettings(page: .routines)
                     notchPanel.showSettings()
                     NSApp.activate()
-                })
+                }
+                notchPanel.onOpenDasks = { showDasksCard($0) }
+                notchPanel.onOpenGoals = openGoals
+                HomeDeckLive.start(open: { showDasksCard($0) }, openGoals: { openGoals(nil) })
             }
             if LaunchMode.isPlain { KeepAwakeLive.start(model: model) }
             if LaunchMode.isPlain { UsageLive.start(codex: codexURL, claude: claudeURL, client: client) }
             if LaunchMode.isPlain { AutoContinueTicker.shared.start(client) }
-            let qwenVoice = MachineQwenGenerator(), systemVoice = SystemVoiceGenerator(), cloudVoice = CloudVoiceGenerator()
+            let cortexVoice = CortexSpeechGenerator()
+            let qwenVoice = FallbackSpeechGenerator(primary: cortexVoice, fallback: MachineQwenGenerator(),
+                                                    primaryAvailable: { cortexVoice.isAvailable })
+            let systemVoice = SystemVoiceGenerator(), cloudVoice = CloudVoiceGenerator()
             HostSpeech.shared.currentGenerator = {
                 switch UserDefaults.standard.string(forKey: ReplyVoices.key("ko-KR")) {
-                case QwenSpeechOutput.voiceID where !guest: qwenVoice
-                case ReplyVoices.system: systemVoice
-                case CloudVoice.voiceID where CloudVoice.current() != nil: cloudVoice
-                default: nil
+                case CloudVoice.voiceID where CloudVoice.current() != nil: return cloudVoice
+                case QwenSpeechOutput.voiceID where !guest: return qwenVoice
+                case ReplyVoices.system: return CortexConfig.isEnabled() && !guest ? qwenVoice : systemVoice
+                default: return CortexConfig.isEnabled() && !guest ? qwenVoice : nil
                 }
             }
             if LaunchMode.isPlain, !DarvisProfile.isGuest { LocalAskSwitch.shared.bind(client) }
@@ -533,7 +671,13 @@ final class DarvisAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private actor LocalEscalationFlag {
+    private(set) var value = false
+    func mark() { value = true }
+}
+
 extension MachineQwenGenerator: HostVoiceGenerating {}
+extension FallbackSpeechGenerator: HostVoiceGenerating {}
 extension CloudVoiceGenerator: HostVoiceGenerating {}
 
 enum MenuBarFace {

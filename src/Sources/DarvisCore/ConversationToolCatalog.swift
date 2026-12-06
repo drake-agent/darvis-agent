@@ -39,7 +39,11 @@ public enum ConversationToolCatalog {
         .init("dasks_turns", .shared),
         .init("dasks_status", .shared, chip: searching),
         .init("dasks_ready", .shared, chip: searching),
+        .init("dasks_doing", .shared, chip: searching),
         .init("dasks_create_card", .shared, undo: .irreversible),
+        .init(DasksSteerDraft.toolName, .shared, undo: .irreversible),
+        .init(DasksStopDraft.toolName, .shared, undo: .irreversible),
+        .init(DasksPriorityDraft.toolName, .shared, undo: .irreversible),
 
         .init("look_at_screen", .computer, screen: .looks, chip: looking),
         .init("point_at", .computer, screen: .looks, chip: looking),

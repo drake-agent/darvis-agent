@@ -118,7 +118,7 @@ extension NotchPanelController {
 
     @discardableResult
     func swipe(_ sample: TaskSwipe.Sample, at point: CGPoint? = nil) -> Bool {
-        guard let model, isVisible, isExpanded, !choreographing, !model.showSettings, !model.showMemos, !model.showWorkPlan, !model.showCodexPrompt,
+        guard let model, isVisible, isExpanded, !choreographing, !showsOverview, !model.showSettings, !model.showMemos, !model.showWorkPlan, !model.showCodexPrompt,
               point.map({ $0.y > headerBottom }) ?? true, !overWorkerChips(point, model: model) else {
             swipeTracker = TaskSwipe.Tracker()
             if swipeStretch != 0 { swipeSettling = true; swipeStretch = 0 }
@@ -144,7 +144,8 @@ extension NotchPanelController {
     private func overWorkerChips(_ point: CGPoint?, model: DarvisViewModel) -> Bool {
         guard let point, let band = DarvisNotchWorkspace.chipsBand(model: model, chipsOn: WorkerChips.setting.value(),
                                                                          inboxShown: AgentInboxModel.shared.summary.line != nil,
-                                                                         askHeight: AgentInboxModel.shared.askRowHeight) else { return false }
+                                                                         askHeight: AgentInboxModel.shared.askRowHeight,
+                                                                         trayHeight: decisionTrayHeight) else { return false }
         return band.contains(point.y - headerBottom)
     }
 
@@ -165,6 +166,7 @@ extension NotchPanelController {
         model?.stopListening(reason: "panel closed")
         if cancelDraft, model?.showCodexPrompt == true || model?.isPreparingCodexPrompt == true { model?.cancelCodexDraft() }
         if cancelDraft, model?.showWorkPlan == true { model?.closeWorkPlan() }
+        showsOverview = false
         isVisible = false
         resetChoreo()
         fullscreenPoll?.cancel(); fullscreenPoll = nil
@@ -190,6 +192,7 @@ extension NotchPanelController {
     }
 
     func openConversation() {
+        showsOverview = false
         model?.showSettings = false
         expand()
     }
@@ -202,6 +205,7 @@ extension NotchPanelController {
     func showSettings() {
         guard model?.showCodexPrompt != true, model?.isSendingWorkPlan != true, model?.isSendingCodexPrompt != true else { return }
         if model?.showWorkPlan == true { model?.closeWorkPlan() }
+        showsOverview = false
         model?.showMemos = false
         model?.showSettings = true
         expand()
@@ -209,6 +213,7 @@ extension NotchPanelController {
 
     func showMemos() {
         guard model?.showCodexPrompt != true, model?.isSendingWorkPlan != true, model?.isSendingCodexPrompt != true else { return }
+        showsOverview = false
         model?.openMemos()
         expand()
     }

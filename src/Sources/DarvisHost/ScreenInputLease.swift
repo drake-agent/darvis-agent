@@ -51,6 +51,7 @@ public final class ScreenInputLease: @unchecked Sendable {
     }
 
     private enum Watch { case unknown, failed, working }
+    private enum HoldCause { case humanInput, explicitStop, systemBlock }
     private struct Holder {
         let owner: ScreenWorkOwner
         var touched: ContinuousClock.Instant
@@ -61,6 +62,7 @@ public final class ScreenInputLease: @unchecked Sendable {
     private let waitLimit: Duration
     private let idleRelease: Duration
     private let quietPeriod: Duration
+    private let humanQuietPeriod: Duration
     private let now: @Sendable () -> ContinuousClock.Instant
     private let lock = NSLock()
     private var holder: Holder?
@@ -71,13 +73,18 @@ public final class ScreenInputLease: @unchecked Sendable {
     private var currentEpoch = 0
     private var blocks: Set<HumanBlock> = []
     private var quietSince: ContinuousClock.Instant?
+    private var holdCause: HoldCause?
+    private var activeQuietPeriod: Duration
     private var watch: Watch
 
     public init(waitLimit: Duration = .seconds(45), idleRelease: Duration = .seconds(15), quietPeriod: Duration = .seconds(120),
+                humanQuietPeriod: Duration? = nil,
                 requiresWatch: Bool = false, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.waitLimit = waitLimit
         self.idleRelease = idleRelease
         self.quietPeriod = quietPeriod
+        self.humanQuietPeriod = humanQuietPeriod ?? quietPeriod
+        self.activeQuietPeriod = quietPeriod
         self.now = now
         self.watch = requiresWatch ? .unknown : .working
     }
@@ -99,24 +106,61 @@ public final class ScreenInputLease: @unchecked Sendable {
             let at = now()
             if quietSince != nil { quietSince = at; return false }
             let waiting = queue.contains { !$0.exempt }
+            let droppedIdle: Bool
+            if let held = holder, !held.exempt, holderIdle(at: .now) {
+                holder = nil
+                droppedIdle = true
+            } else {
+                droppedIdle = false
+            }
             guard let held = holder, !held.exempt else {
-                if waiting { startHold(at: at); return true }
+                if waiting { startHold(at: at, duration: humanQuietPeriod, cause: .humanInput); return true }
+                currentEpoch += 1
+                if droppedIdle { pump() }
                 return false
             }
             if pointerMove, at - held.granted <= moveGrace { return false }
-            startHold(at: at)
+            startHold(at: at, duration: humanQuietPeriod, cause: .humanInput)
             return true
         }
     }
 
-    public func humanStop() { lock.withLock { settleHold(); if quietSince == nil { startHold(at: now()) } else { quietSince = now() } } }
+    public func humanStop() {
+        lock.withLock {
+            settleHold()
+            if quietSince == nil { startHold(at: now(), duration: quietPeriod, cause: .explicitStop) }
+            else {
+                quietSince = now()
+                activeQuietPeriod = max(activeQuietPeriod, quietPeriod)
+                if holdCause != .systemBlock { holdCause = .explicitStop }
+            }
+        }
+    }
+
+    public func clearHumanHold(submittedAt: ContinuousClock.Instant? = nil) {
+        lock.withLock {
+            settleHold()
+            guard let since = quietSince, holdCause == .humanInput, blocks.isEmpty else { return }
+            let commandAt = submittedAt ?? now()
+            guard commandAt > since else { return }
+            quietSince = nil
+            holdCause = nil
+            currentEpoch += 1
+        }
+    }
 
     public func setBlocked(_ block: HumanBlock, _ on: Bool) {
         lock.withLock {
             settleHold()
             let at = now()
             if on { blocks.insert(block) } else { blocks.remove(block) }
-            if quietSince != nil { quietSince = at } else if on { startHold(at: at) }
+            if quietSince != nil {
+                quietSince = at
+                activeQuietPeriod = max(activeQuietPeriod, quietPeriod)
+                holdCause = .systemBlock
+            } else if on {
+                startHold(at: at, duration: quietPeriod, cause: .systemBlock)
+            }
         }
     }
 
@@ -226,17 +270,20 @@ public final class ScreenInputLease: @unchecked Sendable {
         return nil
     }
 
-    private func startHold(at instant: ContinuousClock.Instant) {
+    private func startHold(at instant: ContinuousClock.Instant, duration: Duration, cause: HoldCause) {
         currentEpoch += 1
         quietSince = instant
+        activeQuietPeriod = duration
+        holdCause = cause
         if let held = holder, !held.exempt { holder = nil }
         for waiter in queue where !waiter.exempt { resolve(waiter, .refused(Self.humanStopText)) }
         pump()
     }
 
     private func settleHold() {
-        guard let since = quietSince, blocks.isEmpty, now() - since >= quietPeriod else { return }
+        guard let since = quietSince, blocks.isEmpty, now() - since >= activeQuietPeriod else { return }
         quietSince = nil
+        holdCause = nil
         currentEpoch += 1
     }
 

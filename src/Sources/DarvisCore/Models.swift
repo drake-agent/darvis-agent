@@ -28,6 +28,7 @@ public struct AnswerSource: Codable, Sendable, Equatable {
         switch model {
         case "gpt": "GPT"
         case "claude": "Claude"
+        case "antigravity", "neon": "Antigravity"
         case "local": "로컬 모델"
         case "chatgpt": "ChatGPT"
         case "grok": "Grok"

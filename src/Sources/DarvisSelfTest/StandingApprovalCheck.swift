@@ -16,6 +16,8 @@ extension SelfTest {
         try Data(approvalFixture.utf8).write(to: codex)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: codex.path)
         try standingAnswerTable()
+        let traces = root.appendingPathComponent("traces")
+        TraceRecorder.shared.configure(directory: traces, enabled: true)
 
         let claudeSide = try standingHost(root: root, name: "claude-grant", codex: codex, claude: claude)
         let granted = try await standingRun(claudeSide, kind: .claude, prompt: "two", first: .acceptForSession)
@@ -24,7 +26,7 @@ extension SelfTest {
         try require(FileManager.default.fileExists(atPath: claudeSide.project.appendingPathComponent("second.txt").path),
                     "claude grant: the second file exists")
         let last = granted.final.approvalHistory?.last
-        try require(last?.automatic == true && last?.submission.decision == .acceptForSession
+        try require(last?.automatic == true && last?.submission.decision == .accept && last?.basis == .taskGrant
                     && last?.note == StandingApproval.grantNote, "claude grant: history ends with the automatic grant entry")
         print("PASS: claude grant answers the second file change")
 
@@ -43,7 +45,7 @@ extension SelfTest {
             let run = try await standingRun(ruled, kind: kind, prompt: prompt, first: nil)
             let entry = run.final.approvalHistory?.last
             try require(run.firstCard == nil && !run.laterCardShown && run.final.status == .completed && entry?.automatic == true
-                        && entry?.submission.decision == .accept && entry?.note == StandingApproval.ruleNote,
+                        && entry?.submission.decision == .accept && entry?.basis == .rule && entry?.note == StandingApproval.ruleNote,
                         "rule: a matching \(kind.rawValue) card is allowed by the rule with no card")
         }
         for rule in await ruled.host.approvalRules() { try await ruled.host.removeApprovalRule(rule.id) }
@@ -64,6 +66,7 @@ extension SelfTest {
         try require(deleting.laterCardShown && deleting.final.approvalHistory?.last?.submission.decision == .decline,
                     "codex grant: a delete card after a grant is shown, then declined")
         print("PASS: a grant ends with its run and never covers a delete")
+        try standingTracesCheck(traces)
         try await stopDuringRuleLookup(root: root, codex: codex, claude: claude)
         print("DARVIS_STANDING_APPROVAL_OK")
     }
@@ -153,8 +156,8 @@ extension SelfTest {
                 try require(answer == expected, "table: \(item.name) rule=\(ruleMatches) off=\(off) grant=\(grant) gave \(answer)")
             } } }
         }
-        try require(StandingApproval.Answer.ask.recorded == nil && StandingApproval.Answer.rule.recorded?.decision == .accept
-                    && StandingApproval.Answer.taskGrant.recorded?.decision == .acceptForSession, "table: recorded decisions")
+        try require(StandingApproval.Answer.ask.recorded == nil && StandingApproval.Answer.rule.recorded?.basis == .rule
+                    && StandingApproval.Answer.taskGrant.recorded?.basis == .taskGrant, "table: recorded bases")
         print("PASS: standing answer table \(cards.count * 8) cases")
     }
 
@@ -166,6 +169,22 @@ extension SelfTest {
         let host = HostClient(store: store, codexExecutable: codex, allowedProjects: [project], claudeExecutable: claude,
                               approvalDirectory: root.appendingPathComponent(name + "-rules"))
         return (host, store, project)
+    }
+
+    static func standingTracesCheck(_ traces: URL) throws {
+        TraceRecorder.shared.flush()
+        let results = try TraceCheck.check(path: traces)
+        TraceRecorder.shared.configure(directory: nil, enabled: nil)
+        for result in results { result.violations.forEach { print("     \(result.file.lastPathComponent): \($0)") } }
+        try require(!results.isEmpty && results.allSatisfy { $0.violations.isEmpty && $0.skipped == 0 },
+                    "standing runs keep every trace rule (\(results.count) traces)")
+        let events = try results.flatMap { try TraceRecorder.read($0.file).events }
+        let autos = events.filter { $0.kind == .approvalAuto && ($0.basis == "rule" || $0.basis == "taskGrant") }
+        let sent = Dictionary(events.filter { $0.kind == .approvalDispatch }.compactMap { e in e.request.map { ($0, e.text) } },
+                              uniquingKeysWith: { first, _ in first })
+        try require(Set(autos.compactMap(\.basis)) == ["rule", "taskGrant"]
+                    && autos.allSatisfy { auto in auto.request.map { (sent[$0] ?? nil) == auto.text } ?? false },
+                    "every rule and grant allow is recorded under the request and decision it was dispatched with (\(autos.count))")
     }
 
     static func historyShape(_ record: TaskRecord) -> [String] {

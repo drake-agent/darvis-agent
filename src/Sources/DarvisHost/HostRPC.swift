@@ -10,6 +10,7 @@ public enum HostRPC {
             let call = try JSONDecoder().decode(HostCall.self, from: data)
             switch call {
             case .taskSnapshot(let cursor): reply = .taskSnapshot(try await client.taskSnapshot(cursor: cursor))
+            case .taskDelta(let sinceRevision): reply = .taskDelta(try await client.taskDelta(sinceRevision: sinceRevision))
             case .resumeWorkPlan(let id, let generation): reply = .task(shown(try await client.resumeWorkPlan(id, generation: generation)))
             case .prepareWorkPlan(let goal): reply = .workPlan(try await client.prepareWorkPlan(goal))
             case .prepareCodexPrompt(let text, let project, let parent, let requestID):
@@ -19,6 +20,7 @@ public enum HostRPC {
             case .openCodexThread(let id): reply = .task(shown(try await client.openCodexThread(id)))
             case .info:
                 var info = await client.connectionInfo()
+                info.supportsTaskDelta = true
                 info.supportsAddressee = PhoneAddressee.bound != nil ? true : nil
                 info.supportsThoughts = HostThoughts.bound != nil ? true : nil
                 info.supportsPages = HostPages.bound != nil ? true : nil
@@ -30,6 +32,7 @@ public enum HostRPC {
                 info.supportsTodayEvents = HostTodayEvents.bound != nil ? true : nil
                 info.supportsTaskDetail = true
                 info.supportsPRCards = true
+                info.supportsMacStatus = true
                 info.supportsDecisionPush = HostDecisionPush.bound != nil ? true : nil
                 info.supportsCourier = AgentInboxSwitch.isEnabled ? true : nil
                 reply = .info(info)
@@ -71,6 +74,7 @@ public enum HostRPC {
             case .recover(let id): reply = .task(shown(try await client.recover(id)))
             case .decideApproval(let id, var submission):
                 submission.wholeDraft = nil
+                submission.fromPairedDevice = true
                 reply = .task(shown(try await client.decideApproval(id, submission: submission)))
             case .steer(let id, let text, let requestID): reply = .task(shown(try await client.steer(id, text: text, requestID: requestID)))
             case .steerAfterDone(let id, let text, let requestID):
@@ -124,6 +128,7 @@ public enum HostRPC {
                 reply = .prMerge(await TaskDetailRead.merge(taskID: id, repo: repo, number: number, head: head, tasks: try await client.listTasks()))
             case .rerunCI(let id, let repo, let number, let head):
                 reply = .ciRerun(await TaskDetailRead.rerunCI(taskID: id, repo: repo, number: number, head: head, tasks: try await client.listTasks()))
+            case .macStatus: reply = .macStatus(try await MacStatusRead.read())
             case .courierAsks:
                 guard AgentInboxSwitch.isEnabled else { throw DarvisError.unsupported("에이전트 세션 꺼짐") }
                 reply = .courierAsks(CourierDesk.shared.items())

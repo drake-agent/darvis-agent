@@ -1,12 +1,37 @@
 import SwiftUI
 import AppKit
+import Observation
 import DarvisCore
 import DarvisHost
 import DarvisUI
 
-@MainActor final class GoalCenter {
+@MainActor @Observable final class GoalCenter {
     static let shared = GoalCenter()
-    var heartbeat: GoalHeartbeat?
+    var heartbeat: GoalHeartbeat? {
+        didSet {
+            if let oldValue {
+                Task { await oldValue.setOnChange(nil) }
+            }
+            if let heartbeat {
+                Task { [weak self] in
+                    await heartbeat.setOnChange {
+                        Task { @MainActor in self?.refresh() }
+                    }
+                }
+            }
+            refresh()
+        }
+    }
+    var waitingGoals: [Goal] = []
+    var focusedGoalID: UUID?
+
+    func refresh() {
+        guard let heartbeat else { waitingGoals = []; return }
+        Task { @MainActor [weak self] in
+            let snapshot = await heartbeat.snapshot()
+            self?.waitingGoals = snapshot.goals.filter { $0.status.isOpen && $0.waitingOnAlex }
+        }
+    }
 }
 
 struct GoalSettingsView: View {
@@ -41,12 +66,15 @@ struct GoalSettingsView: View {
             if let snapshot, snapshot.goals.isEmpty {
                 Text("목표 없음 · 대화로 만들기").foregroundStyle(.darvisSecondary)
             }
-            ForEach(Self.ordered(snapshot?.goals ?? [])) { goal in
-                row(goal, heartbeat: heartbeat)
+            ForEach(Self.ordered(snapshot?.goals ?? [], focusedID: GoalCenter.shared.focusedGoalID)) { goal in
+                row(goal, heartbeat: heartbeat, focused: GoalCenter.shared.focusedGoalID == goal.id)
             }
             if let message { Text(message).font(.callout).foregroundStyle(.red) }
         } header: {
             Text(SettingsRowTitle.goals)
+        }
+        .onDisappear {
+            if live { GoalCenter.shared.focusedGoalID = nil }
         }
         .confirmationDialog("이 목표를 지울까요?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             presenting: removing) { goal in
@@ -57,7 +85,7 @@ struct GoalSettingsView: View {
         }
     }
 
-    private func row(_ goal: Goal, heartbeat: GoalHeartbeat) -> some View {
+    private func row(_ goal: Goal, heartbeat: GoalHeartbeat, focused: Bool = false) -> some View {
         let running = snapshot?.running == goal.id
         return VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
             HStack(alignment: .firstTextBaseline) {
@@ -90,7 +118,16 @@ struct GoalSettingsView: View {
             }
             .controlSize(.small)
         }
-        .darvisPadding(.vertical, .hairline)
+        .darvisPadding(.vertical, focused ? .compact : .hairline)
+        .darvisPadding(.horizontal, focused ? .compact : .hairline)
+        .background(
+            RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
+                .fill(focused ? DarvisTheme.attention(for: colorScheme).opacity(DarvisOpacity.wash.value) : .clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
+                .strokeBorder(focused ? DarvisTheme.attention(for: colorScheme).opacity(DarvisOpacity.disabled.value) : .clear, lineWidth: 1)
+        )
         .accessibilityElement(children: .contain)
     }
 
@@ -101,9 +138,12 @@ struct GoalSettingsView: View {
         }
     }
 
-    static func ordered(_ goals: [Goal]) -> [Goal] {
+    static func ordered(_ goals: [Goal], focusedID: UUID? = nil) -> [Goal] {
         goals.sorted { left, right in
-            left.status.isOpen != right.status.isOpen ? left.status.isOpen : left.createdAt > right.createdAt
+            if let focusedID, (left.id == focusedID) != (right.id == focusedID) {
+                return left.id == focusedID
+            }
+            return left.status.isOpen != right.status.isOpen ? left.status.isOpen : left.createdAt > right.createdAt
         }
     }
 

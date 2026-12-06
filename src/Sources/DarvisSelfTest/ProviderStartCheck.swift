@@ -130,7 +130,7 @@ for line in sys.stdin:
     if method=='initialized': continue
     if method=='initialize': emit({'id':v['id'],'result':{}})
     elif method=='thread/start':
-        assert v['params']['sandbox']=='read-only' and v['params']['approvalPolicy']=='on-request'
+        assert v['params'].get('permissions')=='darvis' and 'sandbox' not in v['params'] and v['params']['approvalPolicy']=='on-request'
         emit({'id':v['id'],'result':{'thread':{'id':'thread-'+str(os.getpid())},'model':'gpt-provider-test'}})
     elif method=='turn/start':
         mode=v['params']['input'][0]['text']

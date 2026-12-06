@@ -145,6 +145,20 @@ func handsFreeCheck() async throws {
     live.deliver("T7은 빠르고 튼튼해요", spoken: said)
     try require(heard == ["요즘 외장 SSD 뭐가 괜찮아?"] && live.lastDrop == "echo", "the listener sends real words and drops the rest")
 
+    live.deliver("네", spoken: said, voiced: 0.2)
+    try require(heard.count == 1 && live.lastDrop == "hallucination", "a bare 네 with no question is filler")
+    live.lastSpokenQuestion = { ("README도 고칠까요?", Date().addingTimeInterval(-2)) }
+    live.deliver("네", spoken: said, voiced: 0.5)
+    try require(heard.last == "네" && heard.count == 2, "a 네 right after Darvis asked is sent (\(heard))")
+    live.deliver("네", spoken: said, voiced: 0.2)
+    try require(heard.count == 2, "too little voice: still filler")
+    live.lastSpokenQuestion = { ("README도 고칠까요?", Date().addingTimeInterval(-9)) }
+    live.deliver("네", spoken: said, voiced: 0.5)
+    try require(heard.count == 2, "past the follow-up window: still filler")
+    live.lastSpokenQuestion = { nil }
+    heard.removeAll(); utterances.removeAll()
+    live.deliver("요즘 외장 SSD 뭐가 괜찮아?", spoken: said)
+
     let echoFile = try segmentFile()
     live.enqueue(.init(url: echoFile, spoken: ["지금 장바구니에 두 개 담겨 있네요."]))
     held.finish("지금 장바구니에 두 개 담겨 있네요")

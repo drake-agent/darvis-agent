@@ -5,7 +5,7 @@ import DarvisUI
 @MainActor func decisionPingCheck() async throws {
     defer {
         for board in Rig.boards { UserDefaults.standard.removeObject(forKey: DasksAnswered.key(for: board)) }
-        for suite in Rig.suites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        for suite in Rig.suites { ScratchDefaults.discard(suite) }
     }
     try decisionPingClockCheck()
     try decisionPingContentCheck()
@@ -132,7 +132,7 @@ private func noteCard(_ id: String) -> [String: Any] {
         } else {
             let suite = "darvis-decision-ping-\(UUID().uuidString)"
             Rig.suites.append(suite)
-            self.defaults = UserDefaults(suiteName: suite)!
+            self.defaults = ScratchDefaults.suite(suite)!
         }
         let passphrases = DasksPassphraseStore.memory(login ? "pw" : nil)
         self.passphrases = passphrases

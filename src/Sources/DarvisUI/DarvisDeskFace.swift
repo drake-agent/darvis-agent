@@ -268,12 +268,13 @@ public struct DarvisDeskMode: View {
         let showControls = now < controlsUntil || model.isListening
         let line = model.isListening || state == .thinking ? model.voiceStatus : (model.isSpeaking || now.timeIntervalSince(captionAt) < 6 ? caption : nil)
         let idleFor = now.timeIntervalSince(activeAt)
+        let revealControls = {
+            controlsUntil = Date().addingTimeInterval(4)
+            activeAt = Date()
+            now = Date()
+        }
         ZStack(alignment: .top) {
-            HoldToTalkButton(model: model, onPress: {
-                controlsUntil = Date().addingTimeInterval(4)
-                activeAt = Date()
-                now = Date()
-            }, tapToToggle: true) {
+            HoldToTalkButton(model: model, onPress: revealControls, tapToToggle: true) {
                 DarvisDeskFace(state: state, color: DarvisCharacterColor.body(colorHex), lowered: showControls || line != nil,
                                dimmed: idleFor > 300 ? 0.4 : idleFor > 60 ? 0.65 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -282,11 +283,12 @@ public struct DarvisDeskMode: View {
             HStack(alignment: .top, spacing: DarvisSpace.regular.value) {
                 Button(action: onExit) {
                     Image(systemName: "chevron.backward").font(.system(size: DarvisTextSize.heading.value, weight: .medium))
-                        .foregroundStyle(DarvisTheme.accentDark).frame(width: 44, height: 44)
+                        .foregroundStyle(DarvisTheme.accentDark).frame(width: DarvisTarget.minimum, height: DarvisTarget.minimum)
+                        .background(Circle().fill(Color.white.opacity(DarvisOpacity.edge.value)))
                 }
-                .accessibilityLabel("일반 화면으로 돌아가기")
-                .opacity(showControls ? 1 : 0)
-                .allowsHitTesting(showControls)
+                .buttonStyle(.darvisPress)
+                .accessibilityLabel("돌아가기")
+                .opacity(showControls ? 1 : DarvisOpacity.secondary.value)
                 DarvisDeskCaption(text: line ?? "")
                     .opacity(line == nil ? 0 : 1)
                 if let onCall {
@@ -295,15 +297,15 @@ public struct DarvisDeskMode: View {
                         onCall()
                     }
                     .foregroundStyle(DarvisTheme.accentDark)
-                    .disabled(!model.reachesMac)
-                    .opacity(showControls ? 1 : 0.5)
+                    .disabled(model.isDemo || model.remoteClient == nil)
+                    .opacity(showControls ? 1 : DarvisOpacity.secondary.value)
                 }
-                HoldToTalkButton(model: model, tapToToggle: true) {
+                HoldToTalkButton(model: model, onPress: revealControls, tapToToggle: true) {
                     Image(systemName: model.isListening ? "waveform" : "mic").font(.system(size: 22, weight: .medium))  // design-ok:
-                        .foregroundStyle(DarvisTheme.accentDark).frame(width: 44, height: 44)
+                        .foregroundStyle(DarvisTheme.accentDark).frame(width: DarvisTarget.minimum, height: DarvisTarget.minimum)
+                        .background(Circle().fill(model.isListening ? DarvisTheme.accentDark.opacity(DarvisOpacity.line.value * 2) : Color.white.opacity(DarvisOpacity.edge.value)))
                 }
-                .opacity(showControls ? 1 : 0)
-                .allowsHitTesting(showControls)
+                .opacity(showControls ? 1 : DarvisOpacity.secondary.value)
             }
             .darvisPadding(.horizontal, .regular)
             .darvisPadding(.top, .regular)

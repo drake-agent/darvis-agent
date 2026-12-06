@@ -8,9 +8,12 @@ import DarvisHost
 @MainActor @Observable
 final class NotchPanelController {
     @ObservationIgnored var boardNote: (id: UUID, open: () -> Void)?
+    @ObservationIgnored var onOpenDasks: ((String) -> Void)?
+    @ObservationIgnored var onOpenGoals: ((UUID?) -> Void)?
     var isVisible = false
     var isExpanded = false
     var isPeeking = false
+    var showsOverview = false
     var selectedTaskID: UUID?
     static let minimizeIdle = Setting("darvis.notch.minimizeIdle", default: true)
     var minimizesWhenIdle = NotchPanelController.minimizeIdle.value()
@@ -19,8 +22,9 @@ final class NotchPanelController {
     var size = CGSize(width: 380, height: 76)
     var expandedSize = CGSize(width: 700, height: 580)
     var workspaceHeight: CGFloat?
+    @ObservationIgnored var decisionTrayHeight: CGFloat = 0
     var expandedHeight: CGFloat {
-        guard model?.showSettings != true, model?.showMemos != true, model?.showCodexPrompt != true, model?.showWorkPlan != true, let workspaceHeight else {
+        guard !showsOverview, model?.showSettings != true, model?.showMemos != true, model?.showCodexPrompt != true, model?.showWorkPlan != true, let workspaceHeight else {
             return expandedSize.height
         }
         return min(expandedSize.height, max(300, headerBottom + 24 + workspaceHeight + (plugins?.shown == nil ? 0 : HaloPluginNotchRow.rowHeight)))
@@ -106,6 +110,8 @@ final class NotchPanelController {
     var foldedHeight: CGFloat = 32
     @ObservationIgnored var satelliteFrames: [CGFloat: CGRect] = [:]
     var bar: BubbleBar.Bar?
+    @ObservationIgnored var autoPeekedKeys: Set<String> = []
+    @ObservationIgnored var barCustomIdleTimeout: Duration?
     @ObservationIgnored var barIdle: Task<Void, Never>?
     @ObservationIgnored var barLeave: Task<Void, Never>?
     @ObservationIgnored var barDone: Task<Void, Never>?
@@ -142,6 +148,9 @@ final class NotchPanelController {
     var swipeLeftEdge = true
     var swipeSettling = false
     @ObservationIgnored var swipeTracker = TaskSwipe.Tracker()
+    @ObservationIgnored var detached: DetachedConversationController?
+    @ObservationIgnored var tearStart: CGPoint?
+    @ObservationIgnored var handedTaskID: UUID?
     @ObservationIgnored let resultCard = ResultCardController()
     @ObservationIgnored var seenAgentStatuses: [UUID: TaskStatus]?
     @ObservationIgnored var seenReviewStates: [UUID: CrossReviewState.State] = [:]
@@ -166,6 +175,7 @@ final class NotchPanelController {
         window.title = "Darvis 패널"
         window.isReleasedWhenClosed = false
         window.isOpaque = false; window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: .darkAqua)
         window.acceptsMouseMovedEvents = true
         window.hasShadow = false
         window.hidesOnDeactivate = false; window.isFloatingPanel = true
@@ -173,7 +183,9 @@ final class NotchPanelController {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.onEscape = { [weak self] in
             guard let self else { return }
-            if self.bar != nil { self.barEscape() } else { self.hide() }
+            if self.bar != nil { self.barEscape() }
+            else if self.showsOverview { self.showsOverview = false; self.refreshContentSize() }
+            else { self.hide() }
         }
         window.onReturn = { [weak self] in
             guard let self, self.bar?.phase == .asking else { return false }
@@ -190,8 +202,12 @@ final class NotchPanelController {
             let point = hosting.convert(location, from: nil)
             self.pullPressed(at: point)
             self.pressBegan(at: point)
+            self.tearPressed(at: point)
         }
-        window.onMouseDragged = { [weak self] _ in self?.pullDragged() }
+        window.onMouseDragged = { [weak self] _ in
+            self?.pullDragged()
+            self?.tearDragged()
+        }
         window.endsPull = { [weak self] in
             guard let self else { return false }
             if self.pullReleased() { return true }
@@ -199,6 +215,7 @@ final class NotchPanelController {
             return self.pullOwesMouseUp
         }
         window.onMouseUp = { [weak self] in
+            self?.tearStart = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self?.pressEnded() }
         }
         window.sharingType = Self.hidesFromCapture ? .none : .readOnly
@@ -246,6 +263,10 @@ final class NotchPanelController {
 
     func show(expanded: Bool = false, activate: Bool = true) {
         guard let panel else { return }
+        if expanded, routesToDetached() {
+            if !isVisible { show(expanded: false, activate: false) }
+            return
+        }
         resetChoreo()
         let open = expanded || model?.showCodexPrompt == true || model?.showWorkPlan == true || model?.showSettings == true || model?.showMemos == true
         if open != isExpanded { motionDeadline = CACurrentMediaTime() + Self.motionLimit }
@@ -259,6 +280,7 @@ final class NotchPanelController {
 
     func expand() {
         hoverExit?.cancel()
+        if routesToDetached() { return }
         guard isVisible else { show(expanded: true); return }
         clearBar(); endSpeakHover(); updateKeyRefusal()
         panel?.makeKeyAndOrderFront(nil)
@@ -267,6 +289,7 @@ final class NotchPanelController {
 
     func collapse() {
         guard model?.showCodexPrompt != true, model?.showWorkPlan != true, model?.isSendingCodexPrompt != true else { return }
+        showsOverview = false
         model?.stopListening(reason: "panel collapsed")
         play(expanding: false)
     }
@@ -427,10 +450,14 @@ struct NotchPanelContent: View {
                                                                 minimalTopClearance: controller.minimalTopClearance))
             ZStack {
             DarvisPanelHeader(model: model, expanded: controller.isExpanded,
-                              onExpand: { controller.expand() }, onConversation: { controller.openConversation() },
+                              onExpand: { controller.expand() }, onConversation: { controller.showsOverview = false; controller.openConversation() },
                               onCollapse: { controller.collapse() }, onClose: { controller.hide() },
                               onCharacterPress: { characterPressedAt = Date() },
-                              rowHeight: controller.headerRowHeight, titleMaxWidth: controller.headerTitleMaxWidth)
+                              rowHeight: controller.headerRowHeight, titleMaxWidth: controller.headerTitleMaxWidth,
+                              onDetach: controller.conversationPageShown && !controller.showsOverview ? { controller.detach() } : nil,
+                              showingOverview: controller.showsOverview,
+                              overviewHasWaiting: NotchFoldedWaitingDot.snapshot(model: model).hasWaiting,
+                              onToggleOverview: { controller.toggleOverview() })
                 .opacity(NotchStage.headerOpacity(minimal: controller.isMinimal))
                 .allowsHitTesting(!controller.isMinimal)
                 .accessibilityHidden(controller.isMinimal)
@@ -520,15 +547,25 @@ struct NotchPanelContent: View {
         .onChange(of: agentLiveMode) { _, _ in controller.syncLiveLine() }
         .onChange(of: barTaskKey) { _, _ in controller.syncBar() }
         .onAppear { controller.syncLiveLine() }
-        .onChange(of: model.hasPendingDecision) { _, _ in controller.refreshContentSize(); controller.syncApprovalAlert() }
+        .onChange(of: model.hasPendingDecision) { _, _ in
+            controller.refreshContentSize()
+            controller.syncApprovalAlert()
+            controller.offerDecisionAutoPeek()
+        }
+        .onChange(of: AgentInboxModel.shared.asks.map(\.id)) { _, _ in
+            controller.syncBar()
+            controller.offerDecisionAutoPeek()
+        }
         .onChange(of: DarvisApprovalAlert.pendingTask(in: model)?.pendingApproval?.id) { _, _ in controller.syncApprovalAlert() }
         .onChange(of: model.decidingTaskID) { _, _ in controller.syncApprovalAlert() }
         .onChange(of: model.showSettings) { _, _ in controller.syncApprovalAlert() }
         .onChange(of: model.showCodexPrompt) { _, visible in
+            if visible { controller.showsOverview = false }
             if visible && controller.isVisible { controller.expand() }
             else { controller.refreshContentSize() }
         }
         .onChange(of: model.showWorkPlan) { _, visible in
+            if visible { controller.showsOverview = false }
             if visible && controller.isVisible { controller.expand() }
             else { controller.refreshContentSize() }
         }
@@ -549,13 +586,28 @@ struct NotchPanelContent: View {
         } else if model.showSettings {
             settings()
                 .transition(DarvisNotchMotion.swap(reduceMotion: motionReduced))
+        } else if controller.showsOverview {
+            NotchOverviewPage(model: model, controller: controller)
+                .transition(DarvisNotchMotion.swap(reduceMotion: motionReduced))
         } else {
             VStack(spacing: 0) {
             if let plugins = controller.plugins { HaloPluginNotchRow(plugins: plugins) }
-            DarvisNotchWorkspace(model: model, expanded: controller.isExpanded,
-                                 presentsPrompts: controller.isVisible && controller.isExpanded,
-                                 selectedTaskID: $controller.selectedTaskID,
-                                 onContentHeightChange: controller.updateWorkspaceHeight)
+            DarvisNotchWorkspace(
+                model: model,
+                expanded: controller.isExpanded,
+                presentsPrompts: controller.isVisible && controller.isExpanded,
+                selectedTaskID: $controller.selectedTaskID,
+                onContentHeightChange: controller.updateWorkspaceHeight,
+                onTrayHeightChange: { controller.decisionTrayHeight = $0 },
+                dasks: LaunchMode.isPlain ? DasksTurnsModel.shared : nil,
+                goals: LaunchMode.isPlain ? GoalCenter.shared.waitingGoals : [],
+                offers: LaunchMode.isPlain ? PlateOfferDesk.shared : nil,
+                onOpenDasks: { id in controller.onOpenDasks?(id) },
+                onOpenGoal: { controller.onOpenGoals?($0) }
+            )
+            .onChange(of: controller.isExpanded) { _, expanded in
+                if expanded && LaunchMode.isPlain { GoalCenter.shared.refresh() }
+            }
                 .scaleEffect(x: 1 + (controller.swipeLeftEdge ? -controller.swipeStretch : controller.swipeStretch), y: 1,
                              anchor: controller.swipeLeftEdge ? .trailing : .leading)
                 .animation(controller.swipeSettling && !motionReduced ? TaskSwipe.snap : nil, value: controller.swipeStretch)
@@ -564,7 +616,9 @@ struct NotchPanelContent: View {
         }
     }
 
-    private var pageKey: Int { model.showWorkPlan ? 1 : model.showMemos ? 2 : model.showSettings ? 3 : 0 }
+    private var pageKey: Int {
+        model.showWorkPlan ? 1 : model.showMemos ? 2 : model.showSettings ? 3 : controller.showsOverview ? 4 : 0
+    }
 
     private var miniatureButton: some View {
         Button { controller.openStrip() } label: {
@@ -591,8 +645,15 @@ struct NotchPanelContent: View {
                 .frame(width: controller.size.width, height: controller.size.height, alignment: .leading)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(miniatureLabel)
-            .accessibilityValue(controller.shownStrip?.text ?? miniatureLiveText ?? miniatureStatus)
+            .accessibilityValue(miniatureAccessibilityValue)
             .help(controller.shownLive?.recording == true ? miniatureLabel : "")
+    }
+
+    private var miniatureAccessibilityValue: String {
+        let base = controller.shownStrip?.text ?? miniatureLiveText ?? miniatureStatus
+        let waiting = NotchFoldedWaitingDot.snapshot(model: model).count
+        guard waiting > 0 else { return base }
+        return base.isEmpty ? "결재함 \(waiting)건 대기" : "\(base) · 결재함 \(waiting)건 대기"
     }
 
     private var miniatureLiveText: String? {
@@ -670,23 +731,6 @@ struct NotchPanelContent: View {
     }
 }
 
-private struct ResultCardSync: ViewModifier {
-    var model: DarvisViewModel
-    var controller: NotchPanelController
-    private var agentStatusKey: [String] {
-        model.tasks.filter { $0.kind.isCodingAgent }.map {
-            "\($0.id.uuidString)|\($0.status.rawValue)|\($0.crossReview?.state.rawValue ?? "")|\($0.fanIn == nil ? 0 : $0.fanIn?.shownAt == nil ? 1 : 2)|\($0.compareOutcome == nil ? 0 : $0.compareOutcome?.shownAt == nil ? 1 : 2)|\($0.attention?.kind.rawValue ?? "")|\($0.attention?.answer?.rawValue ?? "")"
-        }
-    }
-    func body(content: Content) -> some View {
-        content
-            .onAppear { controller.syncResultCard() }
-            .onChange(of: agentStatusKey) { _, _ in controller.syncResultCard() }
-            .onChange(of: controller.isExpanded) { _, open in if !open { controller.showWaitingSpot(); controller.syncFanInSummary(model.tasks) } }
-            .onChange(of: controller.isVisible) { _, visible in if !visible { controller.showWaitingSpot(); controller.syncFanInSummary(model.tasks) } }
-    }
-}
-
 private struct ChoreoBlur: ViewModifier {
     let active: Bool
     var blurs = true
@@ -741,7 +785,6 @@ private struct NotchTuck: ViewModifier {
 
 private struct NotchShell: AnimatableModifier {
     @AppStorage(DarvisNotchLook.glassIntensity) private var glassIntensity: Double
-    @AppStorage(NotchSatellites.setting) private var satellitesEnabled: Bool
     @AppStorage(DarvisNotchLookTiles.Display.notched.setting) private var lookNotched: String
     @AppStorage(DarvisNotchLookTiles.Display.plain.setting) private var lookPlain: String
     @AppStorage(DarvisNotchLookTiles.Display.external.setting) private var lookExternal: String
@@ -792,32 +835,26 @@ private struct NotchShell: AnimatableModifier {
                             DarvisNotchShape()
                                 .fill(DarvisNotchStyle.canvas.opacity(shellOpacity))
                         }
-                        .overlay {
-                            NotchVoiceLight(listening: controller.isExpanded && model.isListening
-                                            && model.answerSpeechTarget == nil)
-                        }
                         .overlay(alignment: .top) {
-                            let band = controller.shownBandHeight, fade = DarvisSpace.section.value
                             LinearGradient(stops: [.init(color: .black, location: 0),
-                                                   .init(color: .black, location: band / (band + fade)),
+                                                   .init(color: .black, location: 0.72),
                                                    .init(color: .clear, location: 1)],
                                            startPoint: .top, endPoint: .bottom)
-                                .frame(height: band + fade)
+                                .frame(height: max(controller.shownBandHeight + DarvisSpace.section.value, height))
                                 .mask(alignment: .top) {
                                     DarvisNotchShape().frame(width: width, height: height)
                                 }
                         }
+                        .overlay {
+                            NotchVoiceLight(listening: controller.isExpanded && model.isListening
+                                            && model.answerSpeechTarget == nil)
+                        }
                 }
             }
             .overlay {
-                if !controller.isMinimal {
-                    if !reduceTransparency {
-                        DarvisNotchShape.edge.stroke(.white.opacity(0.22), lineWidth: 1)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                    if controller.isExpanded || !satellitesEnabled {
-                        NotchActivityTrack(model: model, topInset: controller.shownBandHeight)
-                    }
+                if !controller.isMinimal, !reduceTransparency {
+                    DarvisNotchShape.edge.stroke(.white.opacity(DarvisOpacity.edge.value), lineWidth: 1)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .onGeometryChange(for: DrawnShell.self) { DrawnShell(rect: $0.frame(in: .named("notch-host")), progress: progress) } action: {

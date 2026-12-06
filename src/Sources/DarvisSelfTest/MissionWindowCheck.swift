@@ -40,8 +40,9 @@ extension SelfTest {
             ["finish": "회원 글 하나를 표에 적었어요."]]
         let browser = WindowStubBrowser()
         let front = WindowStubFront()
+        let inactivity: TimeInterval = 30
         let run = try MissionRun(root: root, name: "window", scenario: scenario, browser: browser, mode: "chrome",
-                                 budgets: .init(inactivity: 24), front: front)
+                                 budgets: .init(inactivity: inactivity), front: front)
         let record = try await run.host.submit(.init(kind: .mission, prompt: "임무: 카페 회원 글 찾아 줘", target: "Chrome"))
         let paused = try await run.wait(record.id) { $0.mission?.needsPerson != nil }
         let releases = await browser.releases
@@ -53,7 +54,10 @@ extension SelfTest {
         try await refused({ try await run.host.missionShot(record.id) }, "로그인 화면", "mission window: no picture while a password field shows")
         try await require(browser.shots == 0, "mission window: nothing was captured on the login page")
 
-        try await Task.sleep(for: .seconds(25))
+        let waitStart = ContinuousClock.now
+        try await Task.sleep(for: .seconds(inactivity + 1))
+        let waitedFor = ContinuousClock.now - waitStart
+        try require(waitedFor > .seconds(inactivity), "mission window: the login wait (\(waitedFor)) is longer than the inactivity budget (else this check proves nothing)")
         let waited = try await requireRecord(run.store, record.id)
         try require(waited.status == .running && waited.mission?.needsPerson != nil,
                     "mission window: time spent waiting for a person does not trip the inactivity budget")
@@ -117,12 +121,14 @@ extension SelfTest {
         try await refused({ try await run.host.missionResume(record.id) }, "다시 맡기는 중", "mission window: a second resume while one runs is refused")
         try await first
         let resumed = try await run.wait(record.id) { $0.mission?.rows.count == 1 }
+        try await waitFor { (try? run.replies())?["after"] != nil }
         let replies = try run.replies()
         let login = replies["login"]?["result"] as? [String: Any]
         let reads = await browser.reads
-        try require(resumed.mission?.needsPerson == nil && login?["success"] as? Bool == true
-                    && (replies["after"]?["result"] as? [String: Any])?["success"] as? Bool == true && reads == 6,
-                    "mission window: on a normal page the state clears, the paused step gets the page and the mission takes its next step")
+        try require(resumed.mission?.needsPerson == nil && login?["success"] as? Bool == true && reads == 6,
+                    "mission window: on a normal page the state clears and the paused step gets the page")
+        try require((replies["after"]?["result"] as? [String: Any])?["success"] as? Bool == true,
+                    "mission window: after the resume the mission takes its next step")
 
         try await waitFor { await browser.slowOpen }
         try await Task.sleep(for: .seconds(2.1))
@@ -193,11 +199,14 @@ extension SelfTest {
         let browser = WindowStubBrowser()
         let run = try MissionRun(root: root, name: "window-cached", scenario: scenario, browser: browser, mode: "chrome",
                                  budgets: .init(personWait: 3), front: WindowStubFront())
+        await browser.holdBoard()
         let record = try await run.host.submit(.init(kind: .mission, prompt: "임무: 그림 뒤 로그인", target: "Chrome"))
         try await waitFor { await browser.slowOpen }
+        await browser.finishSlow()
+        try await waitFor { await browser.boardOpen }
         let shot = try await run.host.missionShot(record.id)
         try await require(browser.shots == 1 && !shot.jpeg.isEmpty, "mission window: a working mission is pictured once")
-        await browser.finishSlow()
+        await browser.releaseBoard()
         _ = try await run.wait(record.id) { $0.mission?.needsPerson != nil }
         try require(Date().timeIntervalSince(shot.takenAt) < MissionShot.minimumInterval,
                     "mission window: the pause came within the picture's 2 s reuse window (else this check proves nothing)")
@@ -284,10 +293,13 @@ actor WindowStubBrowser: MissionBrowser {
     private(set) var reads = 0
     private(set) var shots = 0
     private(set) var slowOpen = false
+    private(set) var boardOpen = false
     private var queued: [Read] = []
     private var info = MissionWindowInfo(url: SelfTest.windowBoard, state: "normal", tabActive: true, split: false, sensitive: false)
     private var slowGate: CheckedContinuation<Void, Never>?
     private var shotGate: CheckedContinuation<Void, Never>?
+    private var boardGate: CheckedContinuation<Void, Never>?
+    private var holdsBoard = false
     private var windowFails = false
     private var nextShot = Shot.normal
 
@@ -299,9 +311,17 @@ actor WindowStubBrowser: MissionBrowser {
     func releaseShot() { shotGate?.resume(); shotGate = nil }
     func queueRead(_ read: Read) { queued.append(read) }
     func finishSlow() { slowGate?.resume(); slowGate = nil }
+    func holdBoard() { holdsBoard = true }
+    func releaseBoard() { boardGate?.resume(); boardGate = nil; holdsBoard = false }
 
     func open(_ url: URL, note: String) async throws -> MissionPage {
-        if url.absoluteString == SelfTest.windowBoard { throw MissionBrowserError.sensitive }
+        if url.absoluteString == SelfTest.windowBoard {
+            if holdsBoard {
+                boardOpen = true
+                await withCheckedContinuation { boardGate = $0 }
+            }
+            throw MissionBrowserError.sensitive
+        }
         if url.absoluteString == SelfTest.windowSlow {
             slowOpen = true
             await withCheckedContinuation { slowGate = $0 }

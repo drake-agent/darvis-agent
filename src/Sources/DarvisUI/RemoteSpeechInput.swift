@@ -15,6 +15,7 @@ final class RemoteSpeechInput: SpeechInput {
     private var generation = 0
     private var limit: Task<Void, Never>?
     private var partials: OnDevicePartials?
+    private let prefiller = CortexPartialPrefiller()
 
     private var early = false
     private var earlyExpiry: Task<Void, Never>?
@@ -22,7 +23,7 @@ final class RemoteSpeechInput: SpeechInput {
     private var summary: String?
 
     init(transcriber: (any HandsFreeTranscribing)? = nil) {
-        self.transcriber = transcriber ?? RemoteWhisperTranscriber()
+        self.transcriber = transcriber ?? CortexSpeechTranscriber()
         prewarm()
     }
 
@@ -84,8 +85,10 @@ final class RemoteSpeechInput: SpeechInput {
         self.directory = directory
         let capture = try WhisperCapture(url: directory.appendingPathComponent("input.caf"), format: format)
         self.capture = capture
+        prefiller.reset()
         let partials = OnDevicePartials { [weak self] text in
             guard let self, current == self.generation, self.isCapturing else { return }
+            self.prefiller.consider(text)
             self.onText?(text)
         }
         self.partials = partials

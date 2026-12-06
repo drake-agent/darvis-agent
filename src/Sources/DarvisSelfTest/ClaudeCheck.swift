@@ -308,6 +308,7 @@ marker = os.path.join(os.getcwd(), 'marker')
 log = os.path.join(os.getcwd(), 'wire.log')
 allowed = threading.Event()
 answered = threading.Event()
+answered2 = threading.Event()
 def take(line):
     try: message = json.loads(line)
     except ValueError: return
@@ -319,6 +320,7 @@ def take(line):
     if decision.get('behavior') == 'allow' and response.get('request_id') == 'perm1':
         open(marker, 'a').close(); allowed.set()
     if response.get('request_id') == 'perm1': answered.set()
+    if response.get('request_id') == 'perm2': answered2.set()
 # stdin is read raw from here on, and a read and the logging of what it brought happen under one lock, so the TERM
 # handler below can log every line Darvis wrote before it stopped the fake.
 busy = threading.Lock()
@@ -357,6 +359,11 @@ if mode == 'lapsed':
     sys.stdout.flush()
     # Log every response until Darvis closes stdin (it does on the result), so a late one is still seen.
     reading.join(10); os._exit(0)
+if mode == 'relapse':
+    # The first card's answer (the expiry's deny) is followed at once by a second card; its answer finishes the run.
+    answered.wait(60)
+    emit({'type':'control_request','request_id':'perm2','request':{'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'touch '+marker+'2'}}})
+    answered2.wait(60); finish()
 if mode == 'accept-continue':
     allowed.wait(60); finish()
 if mode == 'stream-approval':

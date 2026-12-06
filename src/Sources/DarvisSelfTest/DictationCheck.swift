@@ -89,8 +89,8 @@ func dictationCheck() async throws {
 
     await run("D5", "edited rules apply at the very next dictation; unreadable rules use the seed without overwrite") {
         let suite = "darvis.selftest.dictation.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+        defer { ScratchDefaults.discard(suite) }
         try require(DictationStyles.load(defaults) == .seed, "nothing saved: the seed")
         @MainActor func styleAtNextDictation(_ bundle: String) async -> [DictationStyle] {
             let h = DeliveryHarness(front: bundle, rules: { DictationStyles.load(defaults) })

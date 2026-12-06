@@ -46,10 +46,11 @@ extension EnvironmentValues {
 
 struct ApprovalOutcomeLine: View {
     let exchange: CodexApprovalExchange
+    static let notSent = "안 보냄"
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let declined = exchange.submission.decision == .decline
+        let declined = exchange.submission.decision == .decline || exchange.lapsed == true
         HStack(alignment: .firstTextBaseline, spacing: DarvisSpace.compact.value) {
             Image(systemName: declined ? "xmark" : "checkmark").font(.caption.weight(.bold))
                 .foregroundStyle(declined ? DarvisTheme.error(for: scheme) : DarvisTheme.success(for: scheme))
@@ -62,8 +63,9 @@ struct ApprovalOutcomeLine: View {
 
     private var text: String {
         var parts = [(exchange.automatic == true ? "자동 · " : "") + exchange.submission.decision.title]
+        if exchange.lapsed == true { parts.append(Self.notSent); return parts.joined(separator: " · ") }
         parts.append(exchange.sentAt == nil ? "전달 확인 필요" : "전달됨")
-        if exchange.submission.decision == .acceptAlways { parts.append("해제: 설정 › 권한") }
+        if exchange.submission.decision == .acceptAlways { parts.append(exchange.note ?? "해제: 설정 › 권한") }
         return parts.joined(separator: " · ")
     }
 }

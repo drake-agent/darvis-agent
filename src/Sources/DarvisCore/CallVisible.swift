@@ -374,6 +374,7 @@ public final class CallVisibleSession {
         case flash(CallVisibleFace, phase: CallRoutingPhase, until: Date)
     }
     private var card = Card.idle
+    private var flashAfterSend = false
     private var lastToken: UInt64 = 0
 
     private func freshToken() -> UInt64 {
@@ -421,6 +422,7 @@ public final class CallVisibleSession {
     public private(set) var decisionToCardMs: Int?
     public private(set) var continueJobID: String?
     private var jobs: [CallJobSnapshot] = []
+    private var declinedFollowUp: String?
 
     public init() {}
 
@@ -485,7 +487,7 @@ public final class CallVisibleSession {
     public func fire(now: Date) -> CallVisibleSend? {
         guard case .countdown(let send, let started, _) = card else { return nil }
         guard now.timeIntervalSince(started) + 0.001 >= CallVisible.countdown else { return nil }
-        flash(.closed("보냄"), .sent, now: now)
+        flash(.closed("보냄"), .sent, afterSend: true, now: now)
         return send
     }
 
@@ -496,7 +498,7 @@ public final class CallVisibleSession {
 
     public func sendNow(token: UInt64, now: Date) -> CallVisibleSend? {
         guard case .countdown(let send, _, let face) = card, face.token == token, !send.risky else { return nil }
-        flash(.sent, .sentNow, now: now)
+        flash(.sent, .sentNow, afterSend: true, now: now)
         return send
     }
 
@@ -507,7 +509,7 @@ public final class CallVisibleSession {
 
     public func confirmHeld(token: UInt64, now: Date) -> CallVisibleSend? {
         guard case .held(let send, let shown) = card, shown == token else { return nil }
-        flash(.sent, .sentNow, now: now)
+        flash(.sent, .sentNow, afterSend: true, now: now)
         return send
     }
 
@@ -530,6 +532,45 @@ public final class CallVisibleSession {
         return id
     }
 
+    public func lineOnCard(_ text: String, typed: Bool) -> CallCardLine {
+        switch card {
+        case .idle, .status:
+            return .route
+        case .countdown(let send, _, _):
+            if isCancelWord(text) || SpokenApprovalAnswer.normalized(text) == "지금보내기" { return .control }
+            if case .cancel = send.kind { return .keep(reason: CallCardReason.justSent) }
+            return .join
+        case .held(let send, _):
+            if isCancelWord(text) { return .control }
+            let klass = SpokenApprovalGate.actionClass(in: send.body)
+            let tapOnly = SpokenApprovalGate.tapOnlyClass(in: send.body)
+            switch SpokenApprovalAnswer.hear(text, actionClass: klass, tapOnly: tapOnly, typed: typed) {
+            case .answer(let answer) where answer.choice != 3 || Self.startsWithNo(text) || answer.followUp == nil: return .control
+            default: return .keep(reason: CallCardReason.held)
+            }
+        case .picker:
+            if isCancelWord(text) || pickerIndex(text, typed: typed) != nil { return .control }
+            return .keep(reason: CallCardReason.picker)
+        case .flash:
+            return holdsLines && !typed ? .keep(reason: CallCardReason.justSent) : .route
+        }
+    }
+
+    public var holdsLines: Bool {
+        switch card {
+        case .countdown, .held, .picker: true
+        case .flash: flashAfterSend
+        case .idle, .status: false
+        }
+    }
+
+    public func restartCountdown(_ send: CallVisibleSend, now: Date) {
+        guard case .countdown = card else { return }
+        var shown = send
+        shown.say = CallVisible.oneLine(send.body)
+        showCountdown(shown, now: now)
+    }
+
     public func hear(_ text: String, typed: Bool, now: Date) -> CallVisibleHear {
         switch card {
         case .held(let send, _): hearHeld(text, send: send, typed: typed, now: now)
@@ -539,8 +580,9 @@ public final class CallVisibleSession {
         }
     }
 
-    private func flash(_ face: CallVisibleFace, _ phase: CallRoutingPhase, now: Date) {
+    private func flash(_ face: CallVisibleFace, _ phase: CallRoutingPhase, afterSend: Bool = false, now: Date) {
         card = .flash(face, phase: phase, until: now.addingTimeInterval(CallVisible.sentHold))
+        flashAfterSend = afterSend
     }
 
     private func showCountdown(_ send: CallVisibleSend, now: Date) {
@@ -622,9 +664,23 @@ public final class CallVisibleSession {
             if typed { return commitHeld(send, now: now) }
             if (klass == .pay || klass == .delete) && tapOnly == nil { return commitHeld(send, now: now) }
             return .taken
+        case .answer(let answer) where answer.choice == 3 && Self.startsWithNo(text):
+            cancel(now: now)
+            declinedFollowUp = answer.followUp
+            return .taken
         default:
             return .taken
         }
+    }
+
+    static func startsWithNo(_ text: String) -> Bool {
+        let flat = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return flat.range(of: #"^(?:아니|아뇨|안\s*돼|하지\s*마|no(?=$|[\s,.!?]))"#, options: .regularExpression) != nil
+    }
+
+    public func takeDeclinedFollowUp() -> String? {
+        defer { declinedFollowUp = nil }
+        return declinedFollowUp
     }
 
     private func pick(_ index: Int, now: Date) -> CallVisibleHear {
@@ -653,7 +709,7 @@ public final class CallVisibleSession {
     }
 
     private func commitHeld(_ send: CallVisibleSend, now: Date) -> CallVisibleHear {
-        flash(.sent, .sentNow, now: now)
+        flash(.sent, .sentNow, afterSend: true, now: now)
         return .commit(send)
     }
 

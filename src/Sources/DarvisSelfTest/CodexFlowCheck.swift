@@ -146,7 +146,7 @@ else:
   v=json.loads(line);method=v.get('method');p=v.get('params',{})
   if method=='initialize':emit({'id':v['id'],'result':{}})
   elif method in ['thread/start','thread/resume']:
-   assert p['sandbox']=='read-only' and p['approvalPolicy']=='on-request'
+   assert p.get('permissions')=='darvis' and 'sandbox' not in p and p['approvalPolicy']=='on-request'
    with open('developer.jsonl','a') as f:f.write(json.dumps(p.get('developerInstructions',''),ensure_ascii=False)+'\n')
    thread=p.get('threadId',str(uuid.uuid4()));emit({'id':v['id'],'result':{'thread':{'id':thread}}})
   elif method=='turn/start':

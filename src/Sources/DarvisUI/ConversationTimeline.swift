@@ -86,6 +86,27 @@ package enum TimelineItem: Identifiable {
         }.map { rows[$0] }
     }
 
+    package static func conversationChain(ending task: TaskRecord, in tasks: [TaskRecord], limit: Int = 30) -> [TaskRecord] {
+        func chains(_ record: TaskRecord) -> Bool { record.kind == .conversation || record.agentConversation == true }
+        guard chains(task) else { return [task] }
+        var chain = [task], seen: Set<UUID> = [task.id], current = task
+        while chain.count < limit, let parentID = current.parentTaskID, seen.insert(parentID).inserted,
+              let parent = tasks.first(where: { $0.id == parentID }), chains(parent) {
+            chain.append(parent)
+            current = parent
+        }
+        return chain.reversed()
+    }
+
+    package static func focused(_ task: TaskRecord, in tasks: [TaskRecord]) -> [TimelineItem] {
+        let chain = conversationChain(ending: task, in: tasks)
+        return chain.flatMap { turn -> [TimelineItem] in
+            let asked: [TimelineItem] = chain.count > 1
+                ? turn.messages.first(where: { $0.role == .user }).map { [.message($0)] } ?? [] : []
+            return asked + [.work(turn)] + turn.messages.filter { $0.role == .system }.map(TimelineItem.message)
+        }
+    }
+
     package static func inserting(_ cards: [PhoneChatCard], into rows: [TimelineItem], since: Date?) -> [TimelineItem] {
         guard !cards.isEmpty else { return rows }
         var result = rows

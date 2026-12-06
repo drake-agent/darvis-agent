@@ -71,9 +71,9 @@ extension CallWindowController {
     fileprivate func typed(_ text: String) -> Bool {
         guard let selection = model?.captureCallJobSelection() else { return false }
         if mergeIntoCountdown(text, endedAt: Date().addingTimeInterval(VoiceActivityDetector.Config.callEndSilence)) { return true } // pattern-ok:
-        let owned = visible.blocksUtterance
-        let took = consumeVisible(text, typed: true)
-        if owned || took { return true }
+        let now = Date()
+        let line = HandsFreeUtterance(text: text, approvalID: nil, startedAt: now, voiced: 0, endedAt: now, selection: selection)
+        if handleCardLine(text, heard: line, typed: true) { return true }
         if state.showsHeardColumn { _ = gate?.recordSent(text) }
         if state.layout == .canvas {
             let now = Date()
@@ -113,7 +113,8 @@ extension CallWindowController {
     }
 
     func ensureDesk() {
-        desk.setWriter(judgeLuna?.writer ?? judgeWriter)
+        let baseWriter = judgeLuna?.writer ?? judgeWriter
+        desk.setWriter(CortexRouterClient.shared.frontDeskWriter(fallback: baseWriter))
         desk.setJobs(model?.callJobs.snapshots(activeOnly: false) ?? [])
     }
 

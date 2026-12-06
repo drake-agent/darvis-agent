@@ -63,10 +63,36 @@ public actor HostClient: DarvisClient {
     }
 
     private let taskSnapshots = TaskListSnapshots()
+    private var liveOverlayVersion: UInt64 = 0
+    private var lastDeltaStamp: (storeVersion: UInt64, liveVersion: UInt64, revision: UInt64)?
 
     public func taskSnapshot(cursor: UUID?) async throws -> TaskSnapshotPage {
         if let cursor { return try await taskSnapshots.next(cursor) }
-        return try await taskSnapshots.start(listTasks())
+        let storeVersion = await store.version()
+        let liveVersion = liveOverlayVersion
+        let page = try await taskSnapshots.start(listTasks())
+        if running.isEmpty, let rev = page.revision, liveOverlayVersion == liveVersion, await store.version() == storeVersion {
+            lastDeltaStamp = (storeVersion, liveVersion, rev)
+        } else {
+            lastDeltaStamp = nil
+        }
+        return page
+    }
+    public func taskDelta(sinceRevision: UInt64?) async throws -> TaskDeltaReply {
+        if running.isEmpty, let since = sinceRevision, let stamp = lastDeltaStamp,
+           since == stamp.revision, liveOverlayVersion == stamp.liveVersion,
+           await store.version() == stamp.storeVersion {
+            return TaskDeltaReply(revision: stamp.revision, unchanged: true)
+        }
+        let storeVersion = await store.version()
+        let liveVersion = liveOverlayVersion
+        let reply = try await taskSnapshots.delta(listTasks(), sinceRevision: sinceRevision)
+        if running.isEmpty, !reply.fullRequired, liveOverlayVersion == liveVersion, await store.version() == storeVersion {
+            lastDeltaStamp = (storeVersion, liveVersion, reply.revision)
+        } else {
+            lastDeltaStamp = nil
+        }
+        return reply
     }
     let store: TaskStore
     let codexExecutable: URL?
@@ -76,6 +102,8 @@ public actor HostClient: DarvisClient {
     let workers: WorkerLedger?
     let codexInactivityTimeout: Int
     let codexInterruptGrace: Int
+    let sessionClock: SessionClock
+    let codexLaunchOverride: CodexLaunch?
     let keepGoingEnabled: Bool
     var teamRunEnabled: (@Sendable () -> Bool)?
     package func setTeamRun(_ read: (@Sendable () -> Bool)?) { teamRunEnabled = read }
@@ -91,36 +119,38 @@ public actor HostClient: DarvisClient {
     var autoContinuePassing = false
     var withoutStandingRules: Set<UUID> = []
     var spokenRequests: Set<UUID> = []
+    var submittedAt: [UUID: ContinuousClock.Instant] = [:]
     var startEngines: [UUID: ConversationEngine] = [:]
     var turnPicks: [UUID: ConversationTurnPick] = [:]
     var turnEngines: [UUID: ConversationEngine] = [:]
     var localAskIDs: Set<UUID> = []
-    var running: [UUID: RunningTask] = [:]
+    var running: [UUID: RunningTask] = [:] { didSet { liveOverlayVersion &+= 1 } }
     private var recoveries: [UUID: Task<TaskRecord, Error>] = [:]
     private var steerGates: [UUID: (task: UUID, gate: AppLaunchGate)] = [:]
     var sessionFileGrants: [UUID: ObjectIdentifier] = [:]
     var launchGates: [UUID: AppLaunchGate] = [:]
     var stoppedRuns: [UUID: AnyObject] = [:]
-    var persistenceFaults: [UUID: String] = [:]
+    var persistenceFaults: [UUID: String] = [:] { didSet { liveOverlayVersion &+= 1 } }
     var steerAfterWaiting: Set<UUID> = []
     var reads: [UUID: Task<Void, Never>] = [:]
     let conversation: LocalConversation
     var conversations: [UUID: Task<Void, Never>] = [:]
-    var liveSteps: [UUID: [AgentStep]] = [:]
+    var liveSteps: [UUID: [AgentStep]] = [:] { didSet { liveOverlayVersion &+= 1 } }
     var liveStepOrder: [UUID] = []
-    var liveStepSummaries: [UUID: AgentStepSummary] = [:]
+    var liveStepSummaries: [UUID: AgentStepSummary] = [:] { didSet { liveOverlayVersion &+= 1 } }
     var loggedSteps: [UUID: [AgentStep]] = [:]
-    var livePlans: [UUID: [AgentPlanItem]] = [:]
-    var liveNarrations: [UUID: String] = [:]
-    private var liveConversationSteps: [UUID: [ConversationStep]] = [:]
-    private var liveConversationPlans: [UUID: ConversationPlan] = [:]
+    var livePlans: [UUID: [AgentPlanItem]] = [:] { didSet { liveOverlayVersion &+= 1 } }
+    var liveNarrations: [UUID: String] = [:] { didSet { liveOverlayVersion &+= 1 } }
+    private var liveConversationSteps: [UUID: [ConversationStep]] = [:] { didSet { liveOverlayVersion &+= 1 } }
+    private var liveConversationPlans: [UUID: ConversationPlan] = [:] { didSet { liveOverlayVersion &+= 1 } }
     private var liveWorkOrder: [UUID] = []
     var conversationStanding: [UUID: Set<String>] = [:]
     private var changeListeners: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var lastChange = Date.distantPast
     private var deferredChange: Task<Void, Never>?
     var conversationApprovals: [UUID: (id: UUID, continuation: CheckedContinuation<ConversationConfirmation, Error>)] = [:]
-    var conversationDecisionHandedOff: [UUID: UUID] = [:]
+    var handedOffDecisions: Set<HandedOffDecision> = []
+    struct HandedOffDecision: Hashable { let task: UUID; let approval: UUID }
     var conversationSpokenDecision: [UUID: Bool] = [:]
     var wholeDraftAccepted: [UUID: [UUID]] = [:]
     var dispatchReserved: Set<UUID> = []
@@ -165,7 +195,7 @@ public actor HostClient: DarvisClient {
     var instructionWatches: [UUID: InstructionSnapshot] = [:]
     var instructionComparing: Set<UUID> = []
     var instructionWindows = InstructionWindows()
-    var instructionChanges: [UUID: [InstructionChange]] = [:]
+    var instructionChanges: [UUID: [InstructionChange]] = [:] { didSet { liveOverlayVersion &+= 1 } }
     var instructionChangesLoaded = false
     static let missionStoppedResult = "임무를 멈췄어요. 여기까지 찾은 내용은 표에 남아 있어요."
     public init(store: TaskStore, codexExecutable: URL?, allowedProjects: [URL], chromePortName: String = ChromeTabReader.portName,
@@ -179,8 +209,11 @@ public actor HostClient: DarvisClient {
                 screenContext: (@Sendable () async -> (frontmost: String?, chromeURL: String?))? = nil,
                 moment: MomentContext? = nil, keepGoing: Bool = true,
                 claudeApprovalWindow: Duration = .seconds(600), chromeTabConfirmationWindow: TimeInterval = 60,
-                workers: WorkerLedger? = nil, teamRun: (@Sendable () -> Bool)? = nil) {
+                workers: WorkerLedger? = nil, teamRun: (@Sendable () -> Bool)? = nil, sessionClock: SessionClock = .live,
+                codexLaunchOverride: CodexLaunch? = nil) {
         self.store = store; self.codexExecutable = codexExecutable
+        self.sessionClock = sessionClock
+        self.codexLaunchOverride = codexLaunchOverride
         self.claudeExecutable = claudeExecutable
         self.chromePortName = chromePortName
         self.pageNetwork = pageNetwork
@@ -267,6 +300,10 @@ public actor HostClient: DarvisClient {
         guard current.directory == saved.directory else { throw DarvisError.unsupported("대화 폴더 바뀜 · 대화 목록에서 다시 고르기") }
     }
     public func approvalRules() async -> [ApprovalRule] { await rules?.all() ?? [] }
+    package func seedApprovalRule(_ request: CodexApprovalRequest, project: String) async throws {
+        guard let rules else { throw DarvisError.unsupported("자동 허용 규칙 파일 열기 실패") }
+        try await rules.add(request, project: project)
+    }
     public func removeApprovalRule(_ id: UUID) async throws { try await rules?.remove(id) }
     public func addApprovalRule(kind: CodexApprovalKind, command: String?, folder: URL) async throws {
         guard let rules else { throw DarvisError.unsupported("자동 허용 규칙 파일 열기 실패") }
@@ -452,6 +489,7 @@ public actor HostClient: DarvisClient {
     }
 
     func accept(_ request: TaskRequest, standingRules: Bool = true) async throws -> TaskRecord {
+        let receivedAt = ContinuousClock.now
         try beginMigrationOperation(admission: true)
         defer { migrationOperations -= 1 }
         try refuseCodingSecret(request)
@@ -561,6 +599,7 @@ public actor HostClient: DarvisClient {
         }
         submitted.insert(record.id)
         if record.kind == .conversation, request.spoken == true { spokenRequests.insert(record.requestID) }
+        if record.kind == .conversation, standingRules { submittedAt[record.requestID] = receivedAt }
         if record.kind == .conversation, let startEngine { startEngines[record.requestID] = startEngine }
         if record.kind == .conversation, let turnEngine { turnEngines[record.requestID] = turnEngine }
         if record.kind == .conversation, let pick = request.conversationPick { turnPicks[record.requestID] = pick }
@@ -731,7 +770,7 @@ public actor HostClient: DarvisClient {
         }
         for (_, pending) in steerGates where pending.task == id { _ = pending.gate.cancel() }
         TraceRecorder.shared.record(.init(trace: id, kind: .cancel, source: "host"))
-        if let delay = TimingFaults.shared.delay("host.cancel") { try? await Task.sleep(for: delay) }
+        if let delay = TimingFaults.shared.delay("host.cancel", task: id) { try? await Task.sleep(for: delay) }
         if let hold = TimingFaults.shared.hold("host.cancel.processed") { await hold(id) }
         let record = try await store.cancel(id)
         if record.kind == .conversation { withRunning(id) { $0.partialResult = nil }; notifyChanged() }
@@ -819,6 +858,7 @@ public actor HostClient: DarvisClient {
     private func acceptFollowUp(_ id: UUID, text: String, requestID: UUID, spoken: Bool, attachments: [PointingAttachment],
                                 handover: Bool = false, turnEngine: ConversationEngine? = nil,
                                 pick: ConversationTurnPick? = nil) async throws -> TaskRecord {
+        let receivedAt = ContinuousClock.now
         try beginMigrationOperation(admission: !handover)
         defer { migrationOperations -= 1 }
         guard let previous = await store.get(id) else { throw DarvisError.missingTask }
@@ -840,6 +880,7 @@ public actor HostClient: DarvisClient {
             guard record.status == .queued, !submitted.contains(record.id) else { return record }
             submitted.insert(record.id)
             if spoken { spokenRequests.insert(record.requestID) }
+            submittedAt[record.requestID] = receivedAt
             if let named { turnEngines[record.requestID] = named }
             if let pick { turnPicks[record.requestID] = pick }
             conversations[record.id] = scheduleExecution(record)
@@ -884,6 +925,7 @@ public actor HostClient: DarvisClient {
         guard let current = await store.get(id) else { throw DarvisError.missingTask }
         if let previous = current.inputHistory?.first(where: { $0.submission.requestID == submission.requestID }) {
             guard previous.submission == submission else { throw DarvisError.replayConflict }
+            if previous.lapsed == true { throw DarvisError.approvalLapsed }
             return current
         }
         guard let session = running[id]?.codex, let inputGate = running[id]?.inputGate, inputGate.id == submission.inputID else {
@@ -893,6 +935,12 @@ public actor HostClient: DarvisClient {
             return await store.get(id) ?? current
         }
         do { try await session.answer(submission, gate: inputGate.gate) }
+        catch DarvisError.approvalLapsed {
+            do { try await store.markAnswerLapsed(id, requestID: submission.requestID) }
+            catch { persistenceFaults[id] = "답변을 보내지 않았지만 기록을 갱신하지 못했어요." }
+            dropGate(\.inputGate, for: id, ifStill: submission.inputID)
+            throw DarvisError.approvalLapsed
+        }
         catch {
             await session.cancel()
             throw error
@@ -907,12 +955,15 @@ public actor HostClient: DarvisClient {
 
     public static let wholeDraftOnly = "이 확인은 Mac 화면의 확인 카드에서만 허용할 수 있어요. 거절은 여기서도 돼요."
 
+    public static let maskedOnMac = "폰에서 숨긴 내용이 있는 확인은 Mac에서만 허용할 수 있어요. 거절은 여기서도 돼요."
+
     public func decideApproval(_ id: UUID, submission: CodexApprovalSubmission) async throws -> TaskRecord {
         try beginMigrationOperation(admission: false)
         defer { migrationOperations -= 1 }
         guard let current = await store.get(id) else { throw DarvisError.missingTask }
         if let previous = current.approvalHistory?.first(where: { $0.submission.requestID == submission.requestID }) {
             guard previous.submission == submission else { throw DarvisError.replayConflict }
+            if previous.lapsed == true { throw DarvisError.approvalLapsed }
             return current
         }
         guard running[id]?.codex != nil || running[id]?.claude != nil || running[id]?.chrome != nil || running[id]?.acp != nil
@@ -924,18 +975,30 @@ public actor HostClient: DarvisClient {
            submission.wholeDraft != true || submission.spoken == true {
             throw DarvisError.unsupported(Self.wholeDraftOnly)
         }
+        if submission.decision != .decline, current.pendingApproval?.diffCut == true {
+            throw DarvisError.unsupported(CodexFileChange.cutRefusal)
+        }
+        if submission.fromPairedDevice == true, submission.decision != .decline,
+           current.pendingApproval.map(PhoneTaskFilter.approvalWasMasked) ?? true {
+            throw DarvisError.unsupported(Self.maskedOnMac)
+        }
         if submission.decision == .acceptForSession || submission.decision == .acceptAlways {
             let conversationStanding = current.kind == .conversation && submission.decision == .acceptForSession
                 && current.pendingApproval.map(CallApproval.offersStanding) == true
             guard conversationStanding || (current.kind.isCodingAgent && current.pendingApproval?.offersStandingDecisions(conversation: false) == true)
             else { throw DarvisError.invalidRequest }
         }
+        if submission.decision == .acceptAlways, let approval = current.pendingApproval, let project = current.projectPath, let rules,
+           !(await rules.admits(approval, project: project)) {
+            throw DarvisError.unsupported(ApprovalRules.fullRefusal)
+        }
         guard try await store.claimApproval(id, generation: current.generation, submission: submission) else {
             return await store.get(id) ?? current
         }
         if let afterApprovalClaimed { await afterApprovalClaimed() }
-        if let delay = TimingFaults.shared.delay("host.decide") { try? await Task.sleep(for: delay) }
+        if let delay = TimingFaults.shared.delay("host.decide", task: id) { try? await Task.sleep(for: delay) }
         if current.kind == .conversation { notifyChanged() }
+        var sendError: Error?
         do {
             if let session = running[id]?.claude {
                 try await session.decideApproval(submission, gate: gate.gate)
@@ -950,8 +1013,7 @@ public actor HostClient: DarvisClient {
                                  stillRunning: running[id]?.codex === session)
             }
             else if [.conversation, .workPlan, .readChromeTab].contains(current.kind), current.pendingApproval?.id == submission.approvalID {
-                let handedOff = conversationDecisionHandedOff[id] == submission.approvalID
-                if handedOff { conversationDecisionHandedOff.removeValue(forKey: id) }
+                let handedOff = handedOffDecisions.remove(HandedOffDecision(task: id, approval: submission.approvalID)) != nil
                 let waiting = conversationApprovals[id]?.id == submission.approvalID
                 if waiting || handedOff {
                     let delivered = waiting ? deliverConversationDecision(id, submission: submission) : true
@@ -962,17 +1024,26 @@ public actor HostClient: DarvisClient {
             }
             else { throw DarvisError.staleGeneration }
         }
-        catch DarvisError.approvalLapsed { throw DarvisError.approvalLapsed }
-        catch {
+        catch { sendError = error }
+        if let sendError {
+            let outcome = ApprovalDecide.sent(error: sendError)
+            if outcome == .lapsed || outcome == .notSentStop {
+                do { try await store.markApprovalLapsed(id, requestID: submission.requestID) }
+                catch { persistenceFaults[id] = "결정을 보내지 않았지만 기록을 갱신하지 못했어요." }
+                if current.kind == .conversation { notifyChanged() }
+            }
+            if outcome == .lapsed { dropGate(\.approvalGate, for: id, ifStill: submission.approvalID); throw DarvisError.approvalLapsed }
             await running[id]?.claude?.cancel(); await running[id]?.codex?.cancel(); await running[id]?.chrome?.cancel(); await running[id]?.acp?.cancel()
-            throw error
+            throw sendError
         }
-        do { try await store.markApprovalSent(id, requestID: submission.requestID); if current.kind == .conversation { notifyChanged() } }
-        catch { persistenceFaults[id] = "결정을 전달했지만 기록을 갱신하지 못했어요. 자동 재전송하지 않습니다." }
+        var ruleNote: String?
         if submission.decision == .acceptAlways, let approval = current.pendingApproval,
            let project = current.projectPath, let rules {
-            try await rules.add(approval, project: project)
+            do { try await rules.add(approval, project: project) }
+            catch { ruleNote = ApprovalRules.unsavedAfterAllow }
         }
+        do { try await store.markApprovalSent(id, requestID: submission.requestID, note: ruleNote); if current.kind == .conversation { notifyChanged() } }
+        catch { persistenceFaults[id] = "결정을 전달했지만 기록을 갱신하지 못했어요. 자동 재전송하지 않습니다." }
         dropGate(\.approvalGate, for: id, ifStill: submission.approvalID)
         return await store.get(id) ?? current
     }

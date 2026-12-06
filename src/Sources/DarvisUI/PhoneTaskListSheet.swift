@@ -8,14 +8,17 @@ public struct PhoneTaskListSheet: View {
     var onClose: () -> Void
     var showsClose = true
     var onOpenTask: ((UUID) -> Void)?
+    var onJumpToTask: ((UUID) -> Void)?
+    @Bindable private var dasks = DasksTurnsModel.shared
     @State private var path: [UUID] = []
+    @State private var showDasks = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.calendar) private var calendar
 
     public init(model: DarvisViewModel, inbox: AgentInboxModel, onClose: @escaping () -> Void, showsClose: Bool = true,
-                onOpenTask: ((UUID) -> Void)? = nil) {
+                onOpenTask: ((UUID) -> Void)? = nil, onJumpToTask: ((UUID) -> Void)? = nil) {
         self.model = model; self.inbox = inbox; self.onClose = onClose
-        self.showsClose = showsClose; self.onOpenTask = onOpenTask
+        self.showsClose = showsClose; self.onOpenTask = onOpenTask; self.onJumpToTask = onJumpToTask
     }
 
     private var sections: [PhoneTaskList.Section] {
@@ -23,11 +26,19 @@ public struct PhoneTaskListSheet: View {
         return PhoneTaskList.sections(tasks: model.tasks, phone: phone, now: Date(), calendar: calendar)
     }
 
+    private var dasksTurns: [DasksTurn] {
+        DarvisProfile.isGuest ? [] : dasks.turns
+    }
+
     public var body: some View {
         NavigationStack(path: $path) {
             let sections = sections
+            let turns = dasksTurns
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: DarvisSpace.section.value) {
+                    if !turns.isEmpty {
+                        dasksSection(turns)
+                    }
                     ForEach(sections) { section in
                         PhoneTaskSectionView(section: section) { row in
                             self.row(row, waits: section.group == .continuing)
@@ -37,8 +48,23 @@ public struct PhoneTaskListSheet: View {
                 .padding(.horizontal, DarvisTheme.horizontalPadding).darvisPadding(.vertical, .regular)
                 .frame(maxWidth: 560).frame(maxWidth: .infinity)
             }
+            .refreshable {
+                model.refresh()
+                if !DarvisProfile.isGuest { await dasks.refresh() }
+            }
             .overlay {
-                if sections.isEmpty { ContentUnavailableView("작업 없음", systemImage: "checklist") }
+                if sections.isEmpty && turns.isEmpty {
+                    ContentUnavailableView {
+                        Label("작업 없음", systemImage: "checklist")
+                    } description: {
+                        Text("진행 중인 작업 · 외부 확인이 여기에 보임")
+                    } actions: {
+                        if !model.isDemo {
+                            Button("새로고침") { model.refresh() }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
             }
             .darvisCanvas()
             .navigationTitle("작업")
@@ -51,16 +77,77 @@ public struct PhoneTaskListSheet: View {
                 } }
             }
             .navigationDestination(for: UUID.self) { id in
-                if let task = model.tasks.first(where: { $0.id == id }) {
-                    DarvisConversationView(model: model, showsHeader: false, presentsPrompts: false, focusedTaskID: id)
+                if let task = model.task(id: id) {
+                    DarvisConversationView(model: model, showsHeader: false, presentsPrompts: true, focusedTaskID: id)
                         .navigationTitle(Text(verbatim: task.title))
                         .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if let onJumpToTask {
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    Button("대화에서 보기") {
+                                        onJumpToTask(id)
+                                        onClose()
+                                    }
+                                    .font(.callout)
+                                }
+                            }
+                        }
                 } else {
                     ContentUnavailableView("작업 없음", systemImage: "checklist").darvisCanvas()
                 }
             }
+            .sheet(isPresented: $showDasks) {
+                DasksTurnPanel(model: dasks, onBack: { showDasks = false })
+                    .background(DarvisTheme.notchCanvas.ignoresSafeArea())
+                    .environment(\.colorScheme, .dark)
+                    .presentationDetents([.large, .medium])
+                    .presentationDragIndicator(.visible)
+            }
         }
         .tint(DarvisTheme.accent(for: scheme))
+    }
+
+    private func dasksSection(_ turns: [DasksTurn]) -> some View {
+        VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+            HStack {
+                Text("정할 것")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.darvisSecondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Text(verbatim: "\(turns.count)개")
+                    .font(.caption.monospacedDigit()).foregroundStyle(DarvisTheme.attention(for: scheme))
+            }
+            ForEach(turns.prefix(5)) { turn in
+                Button {
+                    dasks.focus(turn)
+                    showDasks = true
+                } label: {
+                    HStack(spacing: DarvisSpace.regular.value) {
+                        Circle().fill(DarvisTheme.attention(for: scheme)).frame(width: 8, height: 8)  // design-ok:
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: DarvisSpace.hairline.value) {
+                            Text("Dasks").font(.caption).foregroundStyle(.darvisSecondary).lineLimit(1)
+                            Text(verbatim: turn.card.titleKo ?? turn.card.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                        }
+                        Spacer(minLength: DarvisSpace.compact.value)
+                        Text("결정 필요").font(.caption.weight(.semibold)).foregroundStyle(DarvisTheme.attention(for: scheme)).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.darvisSecondary)
+                            .accessibilityHidden(true)
+                    }
+                    .darvisPadding(.regular)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).fill(DarvisTheme.cardFill(for: scheme)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.phoneRow(cornerRadius: DarvisRadius.field.value))
+            }
+            if turns.count > 5 {
+                Button("모두 보기") { showDasks = true }
+                    .font(.callout.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: DarvisTarget.minimum)
+                    .buttonStyle(.bordered)
+            }
+        }
     }
 
     @ViewBuilder private func row(_ row: PhoneTaskList.Row, waits: Bool) -> some View {

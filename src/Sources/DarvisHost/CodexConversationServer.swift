@@ -16,6 +16,7 @@ public actor CodexConversationServer {
     private var toolCalls = 0
     private var turnPrompt = ""
     private var turnRecordID: UUID?
+    private var turnChainID: UUID?
     private var usedComputer = false
     private var screenshots: [URL] = []
     private var toolTasks: [RPCRequestKey: Task<Void, Never>] = [:]
@@ -25,6 +26,8 @@ public actor CodexConversationServer {
     private var deadlineTimer: Task<Void, Never>?
     private var turnClockForTesting: TimeInterval?
     private var serverPID: pid_t?
+    private var remoteTarget: RemoteAgentConfig.Target?
+    private var remoteCwd: String?
     private var input: FileHandle?
     private var reader: Task<Void, Never>?
     private var directory: URL?
@@ -102,6 +105,7 @@ public actor CodexConversationServer {
         let momentAllowed = ConversationTurn.momentAllowed
         turnPrompt = prompt
         turnRecordID = ConversationTurn.id
+        turnChainID = ConversationTurn.chain
         usedComputer = false
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -192,9 +196,10 @@ public actor CodexConversationServer {
             if textInstructions == nil, existing != nil, let soul = DarvisSoul.changedFiles(sent: soulReceipts[chain], current: soulNow) { payload["soul"] = soul }
             if !momentAllowed() { payload["moment"] = nil }
             let text = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+            let imagePaths = await RemoteAgentTransport.resolvedImagePaths(pointed.map(\.path), target: remoteTarget)
             let turn = try await call("turn/start", ["threadId": id, "model": model, "effort": effort,
                                                       "environments": [], "runtimeWorkspaceRoots": [],
-                                                      "input": [["type": "text", "text": text]] + pointed.map { ["type": "localImage", "path": $0.path] }])
+                                                      "input": [["type": "text", "text": text]] + imagePaths.map { ["type": "localImage", "path": $0] }])
             onAccepted?()
             sentMemoryVersions[chain] = memory.version
             if let record = profilePlan.record { sentProfileDigests[chain] = record }
@@ -223,9 +228,13 @@ public actor CodexConversationServer {
         var arguments = ConversationPrompting.arguments
         if textInstructions != nil { arguments += ["-c", "web_search=\"disabled\""] }
         for setting in extraConfig { arguments += ["-c", setting] }
-        var environment = sealedEnvironment ?? ProcessInfo.processInfo.environment
-        environment["PATH"] = AgentExecutables.childPath()
-        let spawned = try ProcessGroup.spawn(executable: AgentExecutables.direct(executable), arguments: arguments,
+        remoteTarget = RemoteAgentConfig.target(for: executable, expected: .codex)
+        let remoteLaunch = remoteTarget.flatMap { RemoteAgentTransport.launch(target: $0, mode: "conversation", arguments: arguments) }
+        remoteCwd = remoteLaunch == nil ? nil : "/tmp"
+        var environment = remoteLaunch?.environment ?? sealedEnvironment ?? ProcessInfo.processInfo.environment
+        if remoteLaunch == nil { environment["PATH"] = AgentExecutables.childPath() }
+        let spawned = try ProcessGroup.spawn(executable: remoteLaunch?.executable ?? AgentExecutables.direct(executable),
+                                             arguments: remoteLaunch?.arguments ?? arguments,
                                              environment: environment, directory: directory, failure: Self.spawnFailure)
         adopt(spawned, token: UUID(), notifyDeath: true)
         _ = try await call("initialize", ["clientInfo": ["name": "darvis-conversation", "version": "0.1"],
@@ -268,7 +277,7 @@ public actor CodexConversationServer {
             guard let directory else { throw Self.isolationFailure }
             var configuration: [String: Any] = [
                 "model": model, "modelProvider": "openai", "allowProviderModelFallback": false,
-                "cwd": directory.path, "environments": [], "runtimeWorkspaceRoots": [],
+                "cwd": remoteCwd ?? directory.path, "environments": [], "runtimeWorkspaceRoots": [],
                 "selectedCapabilityRoots": [], "dynamicTools": tools.lunaDefinitions, "ephemeral": true,
                 "sandbox": "read-only", "approvalPolicy": "never",
                 "config": ["mcp_servers": disabledServers],
@@ -421,13 +430,13 @@ public actor CodexConversationServer {
             call = try ConversationTools.parse(tool, arguments: params["arguments"], allowComputer: tools.computer != nil)
         } catch { replyTool(key, error.localizedDescription, success: false); return }
         if let activity, let tool = params["tool"] as? String { Task { await activity(tool) } }
-        let turnContext = turnRecordID
+        let turnContext = turnRecordID, chainContext = turnChainID
         let reporter = work, tool = params["tool"] as? String ?? ""
         let identity = (token: turnToken, thread: threadID, turn: turnID)
-        toolTasks[key] = Task { await self.runTool(key, call, turn: turnContext, identity: identity, work: reporter, tool: tool) }
+        toolTasks[key] = Task { await self.runTool(key, call, turn: turnContext, chain: chainContext, identity: identity, work: reporter, tool: tool) }
     }
 
-    private func runTool(_ key: RPCRequestKey, _ call: ConversationToolCall, turn: UUID?,
+    private func runTool(_ key: RPCRequestKey, _ call: ConversationToolCall, turn: UUID?, chain: UUID? = nil,
                          identity: (token: UUID, thread: String, turn: String),
                          work: ConversationWorkReporter? = nil, tool: String = "") async {
         func stillThisTurn() -> Bool {
@@ -443,10 +452,10 @@ public actor CodexConversationServer {
             return
         }
         let step = ConversationWork.step(for: call, tool: tool)
-        if let trace = turn { TraceRecorder.shared.record(.init(trace: trace, kind: .toolCall, source: "luna", name: tool, text: "\(call)")) }
         await work?.started(step)
         do {
             guard stillThisTurn(), !timedOut else { throw CancellationError() }
+            if let trace = turn { TraceRecorder.shared.record(.init(trace: trace, kind: .toolCall, source: "luna", name: tool, text: "\(call)")) }
             if case .computer(let action) = call, let computer = tools.computer {
                 var gate: ComputerControl.Confirm?
                 if confirm != nil {
@@ -459,7 +468,9 @@ public actor CodexConversationServer {
                 let done = try await computer.perform(action, prompt: turnPrompt, confirm: gate, approvalWindow: tools.confirmationWindow, owner: owner)
                 outcome = (done.text, done.success, done.image)
             } else {
-                let done = try await ConversationTurn.$id.withValue(turn) { try await perform(call) }
+                let done = try await ConversationTurn.$id.withValue(turn) {
+                    try await ConversationTurn.$chain.withValue(chain) { try await perform(call) }
+                }
                 outcome = (done.text, done.success, nil)
             }
         }
@@ -470,7 +481,7 @@ public actor CodexConversationServer {
         await work?.finished(step.id, ConversationWork.resultLine(for: call, text: outcome.text, success: outcome.success), outcome.success, outcome.image)
         toolTasks.removeValue(forKey: key)
         guard stillThisTurn() else { return }
-        replyTool(key, outcome.text, success: outcome.success, image: outcome.image)
+        await replyToolWithOptionalImage(key, outcome.text, success: outcome.success, image: outcome.image)
     }
 
     private func confirmComputer(_ approval: CodexApprovalRequest) async throws -> ConversationConfirmation {
@@ -554,13 +565,14 @@ public actor CodexConversationServer {
         if confirmationQueue.isEmpty { confirming = false } else { confirmationQueue.removeFirst().resume(returning: true) }
     }
 
-    private func replyTool(_ key: RPCRequestKey, _ text: String, success: Bool, image: Data? = nil) {
-        var text = text
-        if let image {
-            if steerScreenshot(image) { text += " 캡처 이미지는 바로 다음 입력으로 첨부했어요." }
-            else { text = "화면 캡처를 전달하지 못했어요."; return reply(key, ["result": ["contentItems": [["type": "inputText", "text": text]], "success": false]]) }
-        }
+    private func replyTool(_ key: RPCRequestKey, _ text: String, success: Bool) {
         reply(key, ["result": ["contentItems": [["type": "inputText", "text": ConversationTools.limited(text)]], "success": success]])
+    }
+
+    private func replyToolWithOptionalImage(_ key: RPCRequestKey, _ text: String, success: Bool, image: Data? = nil) async {
+        guard let image else { return replyTool(key, text, success: success) }
+        guard await steerScreenshot(image) else { return replyTool(key, "화면 캡처를 전달하지 못했어요.", success: false) }
+        replyTool(key, text + " 캡처 이미지는 바로 다음 입력으로 첨부했어요.", success: success)
     }
 
     public func steerLiveTurn(text: String, record: UUID) -> Bool {
@@ -574,16 +586,24 @@ public actor CodexConversationServer {
         } catch { return false }
     }
 
-    private func steerScreenshot(_ image: Data) -> Bool {
+    private func steerScreenshot(_ image: Data) async -> Bool {
         guard let directory, let threadID, let turnID else { return false }
-        let file = directory.appendingPathComponent("screen-\(UUID().uuidString).jpg")
-        guard (try? ProtectedFile.replace(file, with: image, protectionClass: ProtectedFile.untilFirstUnlock)) != nil else { return false } // pattern-ok:
-        screenshots.append(file)
+        let imagePath: String
+        if let remote = remoteTarget {
+            guard let staged = await RemoteAgentTransport.stageData(image, ext: "jpg", host: remote.host) else { return false }
+            imagePath = staged
+        } else {
+            let file = directory.appendingPathComponent("screen-\(UUID().uuidString).jpg")
+            guard (try? ProtectedFile.replace(file, with: image, protectionClass: ProtectedFile.untilFirstUnlock)) != nil else { return false } // pattern-ok:
+            screenshots.append(file)
+            imagePath = file.path
+        }
+        guard self.threadID == threadID, self.turnID == turnID else { return false }
         nextID += 1
         ignoredReplies.insert(nextID)
         do {
             try send(CodexRPC.request(id: nextID, method: "turn/steer", params: ["threadId": threadID, "expectedTurnId": turnID,
-                      "input": [["type": "text", "text": "[look_at_screen 화면 캡처]"], ["type": "localImage", "path": file.path]]]))
+                      "input": [["type": "text", "text": "[look_at_screen 화면 캡처]"], ["type": "localImage", "path": imagePath]]]))
             return true
         } catch { return false }
     }
@@ -653,6 +673,7 @@ public actor CodexConversationServer {
         usedComputer = false
         turnPrompt = ""
         turnRecordID = nil
+        turnChainID = nil
         confirm = nil
     }
 

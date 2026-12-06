@@ -547,6 +547,18 @@ public final class CallJobRegistry {
         return false
     }
 
+    public func amendHeld(_ id: String, text: String) -> Bool {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !migrationDraining, persistenceError == nil, !words.isEmpty,
+              let index = jobs.firstIndex(where: { $0.id == id && $0.held == true && $0.state == .queued && $0.taskID == nil }),
+              !(isDurable && SecretText.scrub(words) != words) else { return false }
+        var next = jobs
+        next[index].text = words
+        next[index].usesScreen = CallJobScreen.usesScreen(words)
+        next[index].openingID = UUID()
+        return persist(candidate: next) && persistenceError == nil
+    }
+
     public func wouldStart(_ id: String) -> Bool {
         guard let job = job(id), job.state == .queued else { return false }
         if job.usesScreen && screenBusy { return false }

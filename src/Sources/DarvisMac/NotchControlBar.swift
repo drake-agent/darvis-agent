@@ -72,7 +72,13 @@ struct NotchControlBar: View {
         .accessibilityHidden(true)
     }
 
-    private var isCommand: Bool { if case .approve = bar.content { return true } else { return false } }
+    private var isCommand: Bool {
+        switch bar.content {
+        case .approve: return true
+        case .agentAsk(let ask): return !ask.isDecision
+        default: return false
+        }
+    }
 
     private var runningText: some View {
         HStack(spacing: NotchPanelController.liveTimerGap) {
@@ -137,6 +143,7 @@ struct NotchControlBar: View {
         switch (bar.content, bar.phase) {
         case (.reply(let question, _, _, _), .asking): return "\(agentName) 질문: \(question)"
         case (.approve(let command, _, _), .asking): return "\(agentName) 실행 확인: \(command)"
+        case (.agentAsk(let ask), .asking): return "\(ask.agent.name) 확인: \(ask.title ?? ask.detail)"
         case (.running, .asking): return "\(agentName) \(controller.barVerb)"
         default: return "\(agentName) \(BubbleBar.text(bar))"
         }

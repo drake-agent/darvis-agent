@@ -319,7 +319,7 @@ public enum PhoneTaskFilter {
         case .usage(let snapshot): return .usage(usage(snapshot))
         case .agentInbox(let view): return .agentInbox(agentInbox(view))
         case .todayEvents(let value): return .todayEvents(todayEvents(value))
-        case .task, .tasks, .taskSnapshot: return reply
+        case .task, .tasks, .taskSnapshot, .taskDelta: return reply
         case .page, .pages: return reply
         case .speech: return reply
         case .acknowledged: return reply
@@ -330,6 +330,7 @@ public enum PhoneTaskFilter {
         case .prMerge: return reply
         case .ciRerun(.refused(let reason)): return .ciRerun(.refused(text(reason)))
         case .ciRerun: return reply
+        case .macStatus: return reply
         case .thoughts, .thoughtPart: return reply
         case .missionShot: return reply
         case .courierAsks: return reply
@@ -381,7 +382,8 @@ public enum PhoneTaskFilter {
             ask.sessionID = text(ask.sessionID)
             ask.tool = text(ask.tool)
             ask.cwd = text(ask.cwd)
-            ask.detail = ask.macOnly == true ? SecretText.Strict.hiddenLine : text(ask.detail)
+            ask.input = nil
+            ask.detail = ask.macOnly == true ? (ask.fullView == true ? AgentInbox.fullViewLine : SecretText.Strict.hiddenLine) : text(ask.detail)
             ask.title = ask.macOnly == true ? nil : ask.title.map(text)
             return ask
         }
@@ -456,6 +458,10 @@ public enum PhoneTaskFilter {
             return reading
         }
         return copy
+    }
+
+    public static func approvalWasMasked(_ request: CodexApprovalRequest) -> Bool {
+        approval(request) != request
     }
 
     private static func approval(_ request: CodexApprovalRequest) -> CodexApprovalRequest {

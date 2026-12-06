@@ -15,6 +15,9 @@ package enum CallPalette {
     package static let accent = tone(night: DarvisTheme.accentDarkRGB, day: DarvisTheme.accentLightRGB)
     package static let onAccent = tone(night: DarvisTheme.canvasDarkRGB, day: (255, 255, 255))
     package static let sentInk = tone(night: (11, 12, 20), day: (246, 247, 242))
+    package static let stickyFill = tone(night: (238, 214, 134), day: (246, 224, 146))
+    package static let stickyInk = tone(night: (24, 22, 16), day: (28, 24, 14))
+    package static let browserCursor = tone(night: (92, 200, 255), day: (14, 132, 212))
 
     package static let groupHues: [Color] = [
         tone(night: (181, 146, 255), day: (104, 62, 196)), tone(night: (86, 206, 214), day: (14, 116, 124)),

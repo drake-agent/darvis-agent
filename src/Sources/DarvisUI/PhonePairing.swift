@@ -12,12 +12,21 @@ import DarvisCore
     public var showThoughts = false
     public let thoughts = PhoneThoughts()
     public var showPages = false
+    @ObservationIgnored public var pendingPresentation: (@MainActor () -> Void)?
+    public func flushPendingPresentation() {
+        guard let next = pendingPresentation else { return }
+        pendingPresentation = nil
+        next()
+    }
     public let pages = PhonePages()
     public let agentPush = PhoneAgentPush()
     public var pushMacs: [PhoneAgentPush.Mac] {
         macs.compactMap { computer in
             (makeClient(computer.endpoint) as? any AgentPushTarget).map { PhoneAgentPush.Mac(key: computer.id, target: $0) }
         }
+    }
+    public var statusMacs: [MacStatusMac] {
+        macs.map { MacStatusMac(id: $0.id, name: $0.name, source: makeClient($0.endpoint) as? any MacStatusSource) }
     }
     public let taskActivity = PhoneTaskActivity()
     public func activityTarget(_ id: UUID) -> (any TaskActivityTarget)? {
@@ -115,6 +124,9 @@ import DarvisCore
             computers = remaining; selectedID = nextID; error = nil
             activateSelection()
             PhoneThoughtCache(base: thoughtsBase, computer: old.endpoint.identity).removeAll()
+            PhoneTaskCache(base: thoughtsBase, computer: old.endpoint.identity).remove()
+            PairedTransport.dropPool(for: old.endpoint)
+            RemoteClient.invalidateCachedInfo(for: old.endpoint)
             return true
         } catch { self.error = "연결 지우기 실패 · 기존 목록 유지"; return false }
     }
@@ -147,6 +159,8 @@ import DarvisCore
         } else {
             let session = makeModel()
             session.configure(client: makeClient(computer.endpoint), label: computer.name)
+            session.attachTaskCache(PhoneTaskCache(base: thoughtsBase, computer: computer.endpoint.identity))
+            session.macStatusMacs = { [weak self] in self?.statusMacs ?? [] }
             models[computer.id] = session
             model.stopSpeaking()
             model = session
@@ -171,6 +185,8 @@ import DarvisCore
                 catch { self.error = "Mac 연결 저장 실패 · 기존 선택 유지"; return }
                 let session = makeModel()
                 session.configure(client: client, label: computer.name, projectPath: info.projectPath ?? "")
+                session.attachTaskCache(PhoneTaskCache(base: thoughtsBase, computer: computer.endpoint.identity))
+                session.macStatusMacs = { [weak self] in self?.statusMacs ?? [] }
                 computers = next; selectedID = computer.id
                 model.stopSpeaking()
                 models[computer.id] = session; model = session

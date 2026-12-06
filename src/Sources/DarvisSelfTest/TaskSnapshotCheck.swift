@@ -74,6 +74,28 @@ extension SelfTest {
         let emptyHost = SnapshotReplyScript([.taskSnapshot(.init(snapshotID: UUID(), records: [], nextCursor: nil))])
         let empty = RemoteClient(endpoint: endpoint, transport: { data, _ in try await emptyHost.reply(data) })
         try require(try await empty.listTasks().isEmpty, "empty snapshot is a complete valid list")
+
+        let deltaClient = RemoteClient(endpoint: endpoint, transport: { data, _ in try await HostRPC.handle(data, client: host) })
+        let initial = try await deltaClient.syncTasks(sinceRevision: nil)
+        guard case .full(let rev0?, let initialRecords) = initial, initialRecords.count == 102 else {
+            throw CheckError.failed("delta sync initial full snapshot failed")
+        }
+        let unchanged = try await deltaClient.syncTasks(sinceRevision: rev0)
+        guard case .unchanged(let rev1) = unchanged, rev1 == rev0 else {
+            throw CheckError.failed("delta sync unchanged failed")
+        }
+        _ = try await store.update(originals[1].id, generation: 0, status: .completed, result: "delta updated")
+        let delta = try await deltaClient.syncTasks(sinceRevision: rev1)
+        guard case .delta(let rev2, let upserted, let removed) = delta,
+              rev2 > rev1, upserted.count == 1, upserted[0].id == originals[1].id,
+              upserted[0].result == "delta updated", removed.isEmpty else {
+            throw CheckError.failed("delta sync single-record upsert failed")
+        }
+        let fallback = try await deltaClient.syncTasks(sinceRevision: rev2 + 99)
+        guard case .full(let rev3?, let fullRecords) = fallback, rev3 == rev2, fullRecords.count == 102 else {
+            throw CheckError.failed("delta sync unknown revision fallback failed")
+        }
+        print("PASS: task delta sync (unchanged, single-record upsert, unknown-revision fallback)")
         print("TASK_SNAPSHOT_OK")
     }
 }

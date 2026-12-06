@@ -52,4 +52,55 @@ extension ConversationTools {
             + personal + work.prefix(5).map(\.line)
         return lines.isEmpty ? "관련된 지난 대화나 기억을 찾지 못했어요." : ConversationTools.limited(lines.joined(separator: "\n"))
     }
+
+    private static let recentRecallTerms: Set<String> = [
+        "방금", "방금전", "아까", "직전", "최근", "이전", "다시", "last", "recent", "earlier", "previous", "just"
+    ]
+
+    private static let recallAliases: [[String]] = [
+        ["카카오톡", "카톡", "kakaotalk"],
+        ["크롬", "chrome"],
+        ["사파리", "safari"],
+        ["텍스트편집기", "텍스트 편집기", "textedit"],
+        ["슬랙", "slack"],
+        ["유튜브", "youtube"],
+        ["노션", "notion"],
+        ["터미널", "terminal"],
+    ]
+
+    public static func recallConversations(query: String, in records: [TaskRecord],
+                                           excluding currentTurn: UUID? = ConversationTurn.id) -> [RecallHit] {
+        let finished = records.filter { record in
+            guard record.kind == .conversation, record.id != currentTurn,
+                  let result = record.result, !result.isEmpty else { return false }
+            return !SecretText.containsCredentials(record.prompt) && !SecretText.containsCredentials(result)
+        }
+        func makeHit(_ record: TaskRecord) -> RecallHit {
+            RecallHit(date: record.createdAt, prompt: SecretText.scrub(record.prompt), answer: SecretText.scrub(record.result ?? ""))
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = trimmed.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        if trimmed.isEmpty || (!tokens.isEmpty && tokens.allSatisfy { recentRecallTerms.contains($0.lowercased()) }) {
+            return finished.sorted { $0.createdAt > $1.createdAt }.prefix(5).map(makeHit)
+        }
+        let meaningful = tokens.count > 1 ? tokens.filter { $0.count >= 2 && !recentRecallTerms.contains($0.lowercased()) } : tokens
+        let queryGroups: [[String]] = (meaningful.isEmpty ? tokens : meaningful).map { token in
+            let lower = token.lowercased()
+            if let group = recallAliases.first(where: { $0.contains(where: { $0.lowercased() == lower || lower.contains($0.lowercased()) }) }) {
+                return Array(Set([token] + group))
+            }
+            return [token]
+        }
+        let scored: [(score: Int, record: TaskRecord)] = finished.compactMap { record in
+            let haystack = SecretText.scrub(record.prompt) + "\n" + SecretText.scrub(record.result ?? "")
+            var score = haystack.localizedCaseInsensitiveContains(trimmed) ? 10 : 0
+            for group in queryGroups {
+                if group.contains(where: { haystack.localizedCaseInsensitiveContains($0) }) { score += 1 }
+            }
+            return score > 0 ? (score, record) : nil
+        }
+        return scored.sorted { a, b in a.score != b.score ? a.score > b.score : a.record.createdAt > b.record.createdAt }
+            .prefix(5)
+            .map { makeHit($0.record) }
+    }
 }

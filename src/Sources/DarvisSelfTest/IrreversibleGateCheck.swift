@@ -4,7 +4,8 @@ import DarvisHost
 
 extension SelfTest {
     static let irreversibleTools: Set<String> = ["forget", "delete_routine", "delete_trigger", "change_setting", "undo_setting",
-                                                 "create_event", "textedit_write", "dasks_create_card", "dispatch_coding",
+                                                 "create_event", "textedit_write", "dasks_create_card", "dasks_steer",
+                                                 "dasks_stop_card", "dasks_reprioritize", "dispatch_coding",
                                                  "compare_agents", "compare_pick"]
     static let irreversibleWhenGated: Set<String> = ["live_page", "click", "press_element", "press_key", "type_text"]
 
@@ -225,7 +226,7 @@ extension SelfTest {
 
     private static func irreversibleSettings() -> (SettingsRegistry, UserDefaults) {
         let suiteName = "darvis-irreversible-gate-\(UUID().uuidString)"
-        let suite = UserDefaults(suiteName: suiteName)!
+        let suite = ScratchDefaults.suite(suiteName)!
         let specs: [SettingSpec] = [
             SettingSpec(id: "agent_work_mode", label: "에이전트 작업 모드", risk: .direct, kind: .toggle(defaultValue: false), key: "gate.agent"),
             SettingSpec(id: "glass_intensity", label: "유리 레벨", risk: .direct,

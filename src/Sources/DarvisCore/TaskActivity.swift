@@ -13,12 +13,16 @@ public enum TaskActivity {
         public var done: Int?
         public var total: Int?
         public var light: Light
-        public init(label: String = TaskActivity.label, word: String, done: Int? = nil, total: Int? = nil, light: Light) {
-            self.label = label; self.word = word; self.done = done; self.total = total; self.light = light
+        public var waitingCount: Int?
+        public init(label: String = TaskActivity.label, word: String, done: Int? = nil, total: Int? = nil,
+                    light: Light, waitingCount: Int? = nil) {
+            self.label = label; self.word = word; self.done = done; self.total = total
+            self.light = light; self.waitingCount = waitingCount
         }
 
         public var isValid: Bool {
             guard label == TaskActivity.label, TaskStatus.allCases.contains(where: { $0.title == word }) else { return false }
+            if let waitingCount, !(1...99).contains(waitingCount) { return false }
             switch (done, total) {
             case (nil, nil): return true
             case (let done?, let total?): return total > 0 && total <= AgentPlan.limit && done >= 0 && done <= total
@@ -27,7 +31,7 @@ public enum TaskActivity {
         }
     }
 
-    public static let stateKeys: Set<String> = ["label", "word", "done", "total", "light"]
+    public static let stateKeys: Set<String> = ["label", "word", "done", "total", "light", "waitingCount"]
 
     public static func follows(_ record: TaskRecord) -> Bool {
         followsKind(record) && !record.status.isTerminal
@@ -52,8 +56,9 @@ public enum TaskActivity {
         return (items.filter { $0.status == .completed }.count, items.count)
     }
 
-    public static func state(_ record: TaskRecord, keeping previous: State? = nil) -> State {
-        var state = State(word: record.status.title, light: light(record.status))
+    public static func state(_ record: TaskRecord, keeping previous: State? = nil, waitingCount: Int? = nil) -> State {
+        let boundedWaiting = waitingCount.flatMap { $0 > 0 ? min($0, 99) : nil }
+        var state = State(word: record.status.title, light: light(record.status), waitingCount: boundedWaiting)
         if let count = count(record.agentPlan) {
             state.done = count.done; state.total = count.total
         } else if record.agentPlan == nil, let previous {

@@ -15,6 +15,9 @@ public enum HostThoughts {
     nonisolated(unsafe) private static var store: ThoughtStore?
     nonisolated(unsafe) private static var measured: [String: [Double]] = [:]
     nonisolated(unsafe) private static var phoneHashes: [String: String] = [:]
+    private struct FileStamp: Equatable { let mtimeSec: Int; let mtimeNsec: Int; let size: Int64 }
+    private struct CachedEntry { let stamp: FileStamp; let entry: Entry? }
+    nonisolated(unsafe) private static var entryCache: [String: CachedEntry] = [:]
 
     public static var bound: ThoughtStore? { lock.withLock { store } }
 
@@ -23,7 +26,7 @@ public enum HostThoughts {
             guard !DarvisProfile.isGuest || base.lastPathComponent == DarvisProfile.supportFolderName else { return nil }
             return ThoughtStore(base: base)
         }
-        lock.withLock { store = next; measured = [:]; phoneHashes = [:] }
+        lock.withLock { store = next; measured = [:]; phoneHashes = [:]; entryCache = [:] }
     }
 
     static func list(offset: Int) throws -> HostReply {
@@ -70,16 +73,38 @@ public enum HostThoughts {
 
     private static func records(in store: ThoughtStore) -> [Entry] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: store.root.path)) ?? []
-        return names.compactMap { name -> Entry? in
+        var activeKeys = Set<String>(minimumCapacity: names.count)
+        let result: [Entry] = names.compactMap { name -> Entry? in
             guard let id = UUID(uuidString: name) else { return nil }
-            let folder = open(store.folder(id).path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let folderPath = store.folder(id).path
+            let folder = open(folderPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard folder >= 0 else { return nil }
             defer { close(folder) }
-            guard let file = try? readFile(in: folder, name: ThoughtStore.recordName, offset: 0, limit: recordCap),
-                  file.data.count == file.total, let record = decode(file.data), record.id == id, !record.isMeeting else { return nil }
-            return Entry(record: record, data: file.data)
+            var info = stat()
+            guard fstatat(folder, ThoughtStore.recordName, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+            let stamp = FileStamp(mtimeSec: info.st_mtimespec.tv_sec, mtimeNsec: info.st_mtimespec.tv_nsec, size: info.st_size)
+            activeKeys.insert(folderPath)
+            if let cached = lock.withLock({ entryCache[folderPath] }), cached.stamp == stamp {
+                return cached.entry
+            }
+            let parsed: Entry?
+            if let file = try? readFile(in: folder, name: ThoughtStore.recordName, offset: 0, limit: recordCap),
+               file.data.count == file.total, let record = decode(file.data), record.id == id, !record.isMeeting {
+                parsed = Entry(record: record, data: file.data)
+            } else {
+                parsed = nil
+            }
+            lock.withLock { entryCache[folderPath] = CachedEntry(stamp: stamp, entry: parsed) }
+            return parsed
         }
         .sorted { $0.record.startedAt > $1.record.startedAt }
+        lock.withLock {
+            if entryCache.count > activeKeys.count + 32 {
+                entryCache = entryCache.filter { activeKeys.contains($0.key) }
+            }
+        }
+        return result
     }
 
     static func phoneBytes(_ record: ThoughtRecord) throws -> Data {

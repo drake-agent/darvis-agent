@@ -5,8 +5,8 @@ import DarvisUI
 
 func voiceSettingsCheck() async throws {
     let suiteName = "darvis-voice-settings-check-\(UUID().uuidString)"
-    guard let suite = UserDefaults(suiteName: suiteName) else { throw CheckError.failed("isolated defaults suite") }
-    defer { suite.removePersistentDomain(forName: suiteName) }
+    guard let suite = ScratchDefaults.suite(suiteName) else { throw CheckError.failed("isolated defaults suite") }
+    defer { ScratchDefaults.discard(suiteName) }
     let pages = LockedBox<[String]>([])
     let oneLanguage = LockedBox(false)
     let reduceTransparency = LockedBox(false)
@@ -35,7 +35,8 @@ func voiceSettingsCheck() async throws {
                     options: ModelPreferences.Speech.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .xai ? ["xai", "grok", "그록"] : []) },
                     followUp: keepOne),
         SettingSpec(id: "conversation_model", label: "대화 모델", risk: .confirm, kind: .choice(defaultValue: "gpt"), key: ModelPreferences.conversationKey,
-                    options: ModelPreferences.Conversation.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .claude ? ["클로드"] : []) }),
+                    options: ModelPreferences.Conversation.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .claude ? ["클로드"] : ($0 == .local ? ["로컬"] : [])) },
+                    followUp: SettingsRegistry.followActiveConversationEngine),
         SettingSpec(id: "hide_from_capture", label: "화면 캡처에서 노치 숨기기", risk: .confirm, kind: .toggle(defaultValue: false), key: "darvis.notch.hideFromCapture"),
         SettingSpec(id: "approval_rules", label: "자동 허용 규칙", risk: .critical, kind: .locked(page: "권한"), key: nil),
         SettingSpec(id: "api_keys", label: "API 키", risk: .critical, kind: .locked(page: "음성"), key: nil)
@@ -217,6 +218,28 @@ func voiceSettingsCheck() async throws {
 
     let allowed = Set(specs.compactMap { $0.key() })
     try require(Set(snapshot().keys).isSubset(of: allowed), "only keys named by the registry were written (\(snapshot().keys.sorted()))")
+
+    let activeChain = UUID()
+    let choices = ConversationModelChoice(defaults: suite)
+    _ = choices.bind(chain: activeChain, firstTurn: true, requested: nil, settings: .claude)
+    try require(choices.stored(activeChain) == .claude && !choices.picked(activeChain), "active chain starts bound to Claude from Settings")
+    let movedToGPT = try await ConversationTurn.$chain.withValue(activeChain) {
+        try await tools.performConfirmed(.settings(.change(setting: "conversation_model", value: "gpt")), confirm: { _ in .accepted })
+    }
+    try require(movedToGPT == "대화 모델: Claude → GPT" && choices.stored(activeChain) == .gpt && choices.isSupersededPhonePick(.claude, for: activeChain),
+                "switching an active Claude chain when global is already GPT reports Claude → GPT and supersedes stale Claude phone pick (\(movedToGPT))")
+    let switched = try await ConversationTurn.$chain.withValue(activeChain) {
+        try await tools.performConfirmed(.settings(.change(setting: "conversation_model", value: "로컬")), confirm: { _ in .accepted })
+    }
+    let resolvedAfter = choices.resolution(chain: activeChain, firstTurn: false, settings: .local, requested: nil)
+    try require(suite.string(forKey: ModelPreferences.conversationKey) == "local"
+                && choices.stored(activeChain) == .local && choices.picked(activeChain)
+                && choices.isSupersededPhonePick(.claude, pickedAt: Date().addingTimeInterval(-60), for: activeChain)
+                && choices.isSupersededPhonePick(.gpt, pickedAt: nil, for: activeChain)
+                && !choices.isSupersededPhonePick(.claude, pickedAt: Date().addingTimeInterval(60), for: activeChain)
+                && !choices.isSupersededPhonePick(.antigravity, for: activeChain)
+                && resolvedAfter.engine == .local,
+                "changing conversation_model inside a conversation updates its bound engine immediately, blocks stale phone picks, and honors newer explicit re-picks (\(switched))")
 
     for phrase in ["에이전트 작업 모드 켜줘", "유리 더 진하게 해줘", "유리 좀 더 진하게", "목소리 시스템 음성으로 바꿔줘", "목소리 시스템 음성으로 바꿔"] {
         let taken = [

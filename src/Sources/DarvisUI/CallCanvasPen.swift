@@ -8,10 +8,15 @@ package final class CallCanvasPenState {
         package let id: UUID
         package var points: [CGPoint]
         package var mark: UUID?
+        package var marks: [UUID]
         package var fadeFrom: Date?
 
-        package init(id: UUID = UUID(), points: [CGPoint], mark: UUID?, fadeFrom: Date?) {
-            self.id = id; self.points = points; self.mark = mark; self.fadeFrom = fadeFrom
+        package init(id: UUID = UUID(), points: [CGPoint], mark: UUID?, marks: [UUID]? = nil, fadeFrom: Date?) {
+            self.id = id; self.points = points
+            let resolved = marks ?? (mark.map { [$0] } ?? [])
+            self.mark = mark ?? resolved.first
+            self.marks = resolved
+            self.fadeFrom = fadeFrom
         }
     }
 
@@ -19,7 +24,9 @@ package final class CallCanvasPenState {
     package var strokes: [Stroke] = []
     package var drawing: [CGPoint] = []
     @ObservationIgnored package var nodes: [String: CanvasNodeFrame] = [:]
+    @ObservationIgnored package var liveAliases: Set<String> = []
     @ObservationIgnored package var onStroke: ((CGRect) -> UUID?)?
+    @ObservationIgnored package var onStrokePoints: (([CGPoint], CGRect) -> [UUID])?
 
     package struct TextStroke: Identifiable, Equatable {
         package let id: UUID
@@ -62,7 +69,9 @@ package final class CallCanvasPenState {
 
     package func target(_ box: CGRect) -> CanvasNodeFrame? { CanvasMark.target(box, nodes: Array(nodes.values)) }
 
-    package var liveNodes: Set<String> { Set(nodes.keys) }
+    package func targets(_ points: [CGPoint]) -> [CanvasNodeFrame] { CanvasMark.targets(points: points, nodes: Array(nodes.values)) }
+
+    package var liveNodes: Set<String> { Set(nodes.keys).union(liveAliases) }
 
     func add(_ point: CGPoint) { drawing.append(point) }
 
@@ -70,13 +79,27 @@ package final class CallCanvasPenState {
         let points = drawing
         drawing = []
         guard let box = CanvasMark.box(points) else { return }
-        let mark = onStroke?(box)
-        strokes.append(Stroke(id: UUID(), points: points, mark: mark, fadeFrom: mark == nil ? now : nil))
+        let made: [UUID]
+        if let onStrokePoints {
+            made = onStrokePoints(points, box)
+        } else if let one = onStroke?(box) {
+            made = [one]
+        } else {
+            made = []
+        }
+        strokes.append(Stroke(id: UUID(), points: points, mark: made.first, marks: made, fadeFrom: made.isEmpty ? now : nil))
     }
 
     package func rode(_ marks: [UUID], at: Date) {
-        for index in strokes.indices where strokes[index].mark.map(marks.contains) == true { strokes[index].fadeFrom = at }
-        for index in textStrokes.indices where textStrokes[index].mark.map(marks.contains) == true { textStrokes[index].fadeFrom = at }
+        let ridden = Set(marks)
+        for index in strokes.indices {
+            let strokeMarks = strokes[index].marks
+            let hit = strokeMarks.isEmpty
+                ? strokes[index].mark.map(ridden.contains) == true
+                : strokeMarks.contains(where: ridden.contains)
+            if hit { strokes[index].fadeFrom = at }
+        }
+        for index in textStrokes.indices where textStrokes[index].mark.map(ridden.contains) == true { textStrokes[index].fadeFrom = at }
     }
 
     package func prune(now: Date = Date()) {
@@ -154,7 +177,7 @@ struct CallCanvasPenLayer: View {
         .foregroundStyle(CallPalette.onAccent)
         .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .hairline)
         .background(Capsule().fill(CallPalette.red))
-        .darvisPadding(.top, .compact)
+        .padding(.top, CallCanvasTopBarMetrics.clearance)
         .allowsHitTesting(false)
         .accessibilityLabel("리드라인 켜짐")
     }

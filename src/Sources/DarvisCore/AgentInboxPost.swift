@@ -34,7 +34,8 @@ extension AgentInbox {
     public static func ask(_ request: AskRequest, to endpoint: Endpoint, wait: TimeInterval = askWait + 2) -> Decision? {
         guard let body = try? JSONEncoder().encode(request), body.count <= maxBodyBytes,
               let (code, reply) = exchange(body: body, to: endpoint, token: endpoint.token, path: askPath, timeout: 1, replyTimeout: wait),
-              code == 200, let answer = try? JSONDecoder().decode(AskReply.self, from: reply) else { return nil }
+              code == 200, let answer = try? JSONDecoder().decode(AskReply.self, from: reply),
+              replyMatches(answer, request) else { return nil }
         return answer.decision
     }
 

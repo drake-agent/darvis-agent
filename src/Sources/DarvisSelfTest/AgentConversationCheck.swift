@@ -18,8 +18,8 @@ extension SelfTest {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = "darvis-project-check-\(UUID())"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ScratchDefaults.suite(suite)!
+        defer { ScratchDefaults.discard(suite) }
         ProjectSelection.save(root, defaults: defaults)
         try require(ProjectSelection.restore(defaults: defaults) == root.resolvingSymlinksInPath().standardizedFileURL, "chosen project restored")
         ProjectSelection.save(root.appendingPathComponent("absent"), defaults: defaults)
@@ -134,8 +134,8 @@ extension SelfTest {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = "darvis-named-turn-\(UUID())"
-        let defaults = try unwrapOrFail(UserDefaults(suiteName: suite), "defaults")
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try unwrapOrFail(ScratchDefaults.suite(suite), "defaults")
+        defer { ScratchDefaults.discard(suite) }
         let choices = ConversationModelChoice(defaults: defaults)
         let log = NamedTurnLog()
         let conversation = LocalConversation(responder: { prompt, context, chain, _ in

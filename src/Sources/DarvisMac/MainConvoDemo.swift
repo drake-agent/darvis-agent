@@ -13,7 +13,7 @@ import DarvisUI
     private var last: TaskRecord?
 
     init() {
-        choiceDefaults = UserDefaults(suiteName: suite) ?? .standard
+        choiceDefaults = ScratchDefaults.suite(suite) ?? .standard
         agents.soundEnabled = false
         model.offersConversationEngines = true
         model.isConnected = true
@@ -24,7 +24,7 @@ import DarvisUI
         model.keyEngineConnected = { agents.isConnected($0) }
     }
 
-    deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    deinit { ScratchDefaults.discard(suite) }
 
     func connectKeys() async {
         for (provider, key) in [(AgentProvider.chatGPT, "sk-mock-demo-00000000000000c3D4"), (.grok, "xai-mock-demo-0000000000000e5F6")] {

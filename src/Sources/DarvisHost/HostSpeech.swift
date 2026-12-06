@@ -61,8 +61,7 @@ public final class HostSpeech {
             if available > 0 || current.done {
                 let size = min(available, Self.maxPart)
                 let part = current.pcm.subdata(in: offset..<(offset + size))
-                let done = (current.done || current.failed) && offset + size == current.pcm.count
-                if done && !current.failed { job = nil }
+                let done = current.done && offset + size == current.pcm.count
                 return (part, done)
             }
             let remaining = deadline.remainingSeconds

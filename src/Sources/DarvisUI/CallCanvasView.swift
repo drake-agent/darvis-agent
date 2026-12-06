@@ -91,7 +91,7 @@ package enum CallCanvasMetrics {
     static let panelTop: CGFloat = CallCanvasNodeMetrics.turnHeight + CallCanvasNodeMetrics.rowGap
     static let dotStep: CGFloat = 22
     static let lineHeight: CGFloat = 56
-    static let lineWidth: CGFloat = 640
+    static let lineWidth: CGFloat = 680
     static let lineFace: CGFloat = 32
     static let pills = 2
     package static let pillText = 28
@@ -132,6 +132,8 @@ package struct CallCanvasView<Work: View>: View {
     @State private var viewport = CallCanvasViewport()
     @State private var width: CGFloat = 0
     @State private var size: CGSize = .zero
+    @State private var expiryTick = Date()
+    @State private var expandedDeliverables: Set<UUID> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(model: DarvisViewModel, call: CallWindowState, caption: String, faceState: DarvisCharacterState, color: DarvisRGB,
@@ -165,6 +167,7 @@ package struct CallCanvasView<Work: View>: View {
         let unblocked: [CallCanvasAgent]
         let variants: [CallCanvasVariantRow]
         let agents: [CallCanvasAgent]
+        let deliverables: [CanvasDeliverable]
         let pages: [LivePage]
         let edges: [CanvasEdge]
         let all: [CallCanvasAgent]
@@ -181,9 +184,11 @@ package struct CallCanvasView<Work: View>: View {
         let unblocked = CanvasCompare.excluding(all, compares)
         let variants = CallCanvasVariantRow.rows(in: jobs, since: since, seen: seen)
         let inRows = CallCanvasVariantRow.shown(variants)
+        let now = call.frozenNow ?? expiryTick
+        let deliverables = CanvasDesk.deliverables(in: jobs, since: since, now: now, excludingTaskIDs: inRows)
         let pages = board.pages(call.canvasPages)
         return Shown(cards: cards, board: board, jobs: jobs, since: since, seen: seen, compares: compares, unblocked: unblocked,
-                     variants: variants, agents: unblocked.filter { !inRows.contains($0.id) }, pages: pages,
+                     variants: variants, agents: unblocked.filter { !inRows.contains($0.id) }, deliverables: deliverables, pages: pages,
                      edges: CanvasGraph.edges(cards: cards, agents: unblocked, pages: pages, tasks: model.tasks, compares: compares),
                      all: all,
                      asks: CallCanvasAsk.asks(cards: cards, agents: all, tasks: model.tasks, compares: compares, waited: model.approvalShownAt))
@@ -197,10 +202,22 @@ package struct CallCanvasView<Work: View>: View {
 
     package var body: some View {
         let shown = shown
+        let now = call.frozenNow ?? expiryTick
+        let nextExpiry = call.frozenNow == nil ? CanvasDesk.nextExpiry(in: shown.jobs, now: now) : nil
+        let canvasTray = DecisionTray.snapshot(.init(
+            tasks: shown.jobs,
+            asks: call.isStill ? [] : AgentInboxModel.shared.asks,
+            sessions: call.isStill ? [] : AgentInboxModel.shared.summary.waiting,
+            now: now
+        ))
         let detail = detail(shown)
         let asking = !shown.asks.isEmpty
         CanvasSurface(viewport: $viewport, lift: CallCanvasMetrics.lineHeight + DarvisSpace.compact.value, home: { _ in home(asking: asking) },
-                      frozen: detail != nil, coveredTop: CallCanvasTopBarMetrics.clearance) { viewport in
+                      frozen: detail != nil || call.canvasBrowser.focusedTileID != nil,
+                      coveredTop: CallCanvasTopBarMetrics.clearance,
+                      onUserPan: {
+                          if call.canvasBrowser.runState.isActive { call.canvasBrowser.autoFollow = false }
+                      }) { viewport in
             world(shown, scale: viewport.scale)
         } over: { viewport in
             ZStack {
@@ -214,7 +231,7 @@ package struct CallCanvasView<Work: View>: View {
             }
         } accessory: {
             ZStack {
-                CallCanvasTopBar(model: model, call: call)
+                CallCanvasTopBar(model: model, call: call, now: now)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .darvisPadding(.regular)
                 if let since = call.canvasSince, !since.isDone {
@@ -223,11 +240,24 @@ package struct CallCanvasView<Work: View>: View {
                         .padding(.top, CallCanvasTopBarMetrics.clearance)
                         .transition(.opacity)
                 }
+                VStack(alignment: .trailing, spacing: DarvisSpace.compact.value) {
+                    CanvasBrowserActivityPanel(workspace: call.canvasBrowser, frozenNow: call.frozenNow,
+                                               isStill: call.isStill, onFocusTile: { focusBrowserTile($0) })
+                    if call.canvasViewMode == .deliverables && canvasTray.hasWaiting {
+                        CallCanvasDecisionHUD(
+                            snapshot: canvasTray,
+                            onFocusTask: { focusCanvasTask($0, deliverables: shown.deliverables) },
+                            onOpenExternal: { openExternalDecision($0) }
+                        )
+                    }
+                    if call.canvasBoard != nil {
+                        CallCanvasBriefPanel(brief: call.canvasBoard?.brief ?? CanvasBoardBrief(), call: call)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .darvisPadding(.regular)
+                .padding(.top, CallCanvasTopBarMetrics.clearance)
                 if call.canvasBoard != nil {
-                    CallCanvasBriefPanel(brief: call.canvasBoard?.brief ?? CanvasBoardBrief(), call: call)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .darvisPadding(.regular)
-                        .padding(.top, CallCanvasTopBarMetrics.clearance)
                     CallCanvasDraftPanel(call: call)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                         .darvisPadding(.roomy)
@@ -242,9 +272,20 @@ package struct CallCanvasView<Work: View>: View {
                                         onAction: act, onClose: { call.closeDetail() })
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
                 }
+                if call.canvasBrowser.barOpen || call.canvasBrowser.hasContent {
+                    CanvasBrowserLaunchBar(workspace: call.canvasBrowser, isStill: call.isStill)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, CallCanvasMetrics.lineHeight + DarvisSpace.roomy.value + DarvisSpace.compact.value)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
                 line
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .darvisPadding(.bottom, .roomy)
+                if let focusedID = call.canvasBrowser.focusedTileID,
+                   let focusedTile = call.canvasBrowser.tile(id: focusedID) {
+                    CanvasBrowserFocusOverlay(workspace: call.canvasBrowser, tile: focusedTile)
+                        .transition(.opacity)
+                }
                 CallCanvasApprovalKeys(model: model, shown: CallWindowState.shownApproval(
                     tasks: model.tasks, since: call.since, lite: false, liteCard: .none, layout: .canvas, visible: true,
                     detail: detail == nil ? nil : call.canvasDetail))
@@ -257,6 +298,58 @@ package struct CallCanvasView<Work: View>: View {
             let shift = CallCanvasAskMetrics.band * viewport.scale * (now ? 1 : -1)
             withAnimation(call.animates(reduceMotion: reduceMotion) ? .smooth(duration: 0.3) : nil) { viewport.pan.height += shift }
         }
+        .onChange(of: call.canvasBrowser.followTarget?.token) { _, _ in
+            if let tileID = call.canvasBrowser.followTarget?.tileID, call.canvasBrowser.autoFollow {
+                focusBrowserTile(tileID)
+            }
+        }
+        .task(id: nextExpiry) {
+            guard let expiry = nextExpiry else { return }
+            let wait = max(0.05, expiry.timeIntervalSince(Date()) + 0.05) // pattern-ok:
+            try? await Task.sleep(for: .seconds(wait))
+            if !Task.isCancelled { expiryTick = Date() }
+        }
+    }
+
+    private func centerViewport(on frame: CGRect) {
+        let top = CallCanvasTopBarMetrics.clearance, bottom = CallCanvasMetrics.lineHeight + DarvisSpace.roomy.value
+        let band = CGRect(x: 0, y: top, width: size.width, height: max(size.height - top - bottom, 0))
+        withAnimation(call.animates(reduceMotion: reduceMotion) ? .smooth(duration: 0.4) : nil) {
+            viewport = viewport.centered(on: frame, in: band)
+        }
+    }
+
+    private func focusBrowserTile(_ tileID: UUID) {
+        guard let tile = call.canvasBrowser.tile(id: tileID) else { return }
+        centerViewport(on: tile.frame)
+    }
+
+    private func focusCanvasTask(_ taskID: UUID, deliverables: [CanvasDeliverable]) {
+        if let match = deliverables.first(where: { $0.taskIDs.contains(taskID) || $0.id == taskID }) {
+            expandedDeliverables.insert(match.id)
+            let key = CanvasDeliverableLayout.cardKey(for: match)
+            if let frame = call.canvasNodeRects[key] ?? call.canvasNodeRects[CanvasGraph.agentID(taskID)] {
+                centerViewport(on: frame)
+                return
+            }
+        } else if let frame = call.canvasNodeRects[CanvasGraph.agentID(taskID)] {
+            centerViewport(on: frame)
+            return
+        }
+        call.onOpenTask?(taskID)
+    }
+
+    private func openExternalDecision(_ item: DecisionItem) {
+        switch item.source {
+        case .agentSession(let sessionID):
+            if let session = AgentInboxModel.shared.summary.waiting.first(where: { $0.id == sessionID }) {
+                AgentInboxModel.shared.open?(session)
+            } else {
+                AgentInboxModel.shared.openFirst()
+            }
+        default:
+            AgentInboxModel.shared.openFirst()
+        }
     }
 
     private func nextChange() {
@@ -265,11 +358,7 @@ package struct CallCanvasView<Work: View>: View {
         let target = since.next { nodes[$0] != nil }
         call.canvasSince = since
         guard let target, let frame = nodes[target] else { return }
-        let top = CallCanvasTopBarMetrics.clearance, bottom = CallCanvasMetrics.lineHeight + DarvisSpace.roomy.value
-        let band = CGRect(x: 0, y: top, width: size.width, height: max(size.height - top - bottom, 0))
-        withAnimation(call.animates(reduceMotion: reduceMotion) ? .smooth(duration: 0.4) : nil) {
-            viewport = viewport.centered(on: frame, in: band)
-        }
+        centerViewport(on: frame)
     }
 
     private func act(_ action: CanvasDetail.Action) {
@@ -303,11 +392,21 @@ package struct CallCanvasView<Work: View>: View {
                         lead: CallCanvasDiagramBlock.width(laid), compares: compares, diagramFrames: boxes, onPick: { run, entry in
                 model.sendCanvasLine(CanvasCompare.pickLine(run, entry))
                 call.onCanvasPicked?(CanvasCompare.pickLine(run, entry))
-            }, onOpen: { call.openDetail($0) }, asks: shown.asks, askInitial: CallCanvasMyNode.userInitial)
+            }, onOpen: { call.openDetail($0) }, asks: shown.asks, askInitial: CallCanvasMyNode.userInitial,
+                        onOpenTask: call.onOpenTask, viewMode: call.canvasViewMode, deliverables: shown.deliverables,
+                        model: model, expandedDeliverables: expandedDeliverables, onToggleDeliverable: { id in
+                withAnimation(call.animates(reduceMotion: reduceMotion) ? .easeOut(duration: 0.16) : nil) {
+                    if expandedDeliverables.contains(id) { expandedDeliverables.remove(id) }
+                    else { expandedDeliverables.insert(id) }
+                }
+            }, hasBrowserContent: call.canvasBrowser.hasContent)
             if call.canvasBoard != nil, !call.canvasBoardCards.isEmpty {
                 CallCanvasCardRow(cards: call.canvasBoardCards, call: call, scale: scale)
             }
             CallCanvasBoardOrphans(pictures: board.orphans, top: CallCanvasBoardOrphans.top(laid ?? call.canvasDiagram))
+            if call.canvasBrowser.hasContent {
+                CanvasBrowserWorldLayer(workspace: call.canvasBrowser, scale: scale, isStill: call.isStill)
+            }
         }
     }
 
@@ -360,6 +459,20 @@ package struct CallCanvasView<Work: View>: View {
                          listening: call.hearing || model.isListening, animates: call.animates(reduceMotion: reduceMotion),
                          preview: call.previewLevels, bars: 18)
                 .accessibilityHidden(true)
+            if let onCanvasPen = call.onCanvasPen {
+                Button { onCanvasPen(!call.canvasPen.on) } label: {
+                    Image(systemName: "pencil.tip")
+                        .font(.system(size: DarvisTextSize.body.value, weight: .semibold))
+                        .foregroundStyle(call.canvasPen.on ? CallPalette.onAccent : CallPalette.red)
+                        .frame(width: 40, height: 40) // design-ok:
+                        .background(Circle().fill(call.canvasPen.on ? CallPalette.red : CallPalette.dim.opacity(DarvisOpacity.wash.value)))
+                        .overlay(Circle().strokeBorder(call.canvasPen.on ? Color.clear : CallPalette.line))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(call.canvasPen.on ? "펜 끄기" : "펜 켜기")
+                .help("펜 · ⌃⌥L")
+            }
             CallRoundButton(symbol: call.muted ? "mic.slash.fill" : "mic.fill", on: false, label: call.muted ? "마이크 켜기" : "마이크 끄기", action: onMute)
             CallRoundButton(symbol: "phone.down.fill", on: false, label: "통화 끝내기 · esc", fill: CallPalette.red, action: onEnd)
                 .keyboardShortcut(.cancelAction)

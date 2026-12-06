@@ -40,12 +40,16 @@ struct CodexApprovalForm: View {
                 VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
                     DecisionButtons(
                         secondary: [DecisionAction(CodexApprovalDecision.decline.title, identifier: "approval-decline") { onDecision(.decline) }],
-                        primary: DecisionAction("허용", accessibilityLabel: CodexApprovalDecision.accept.title,
+                        primary: request.diffCut ? nil : DecisionAction("허용", accessibilityLabel: CodexApprovalDecision.accept.title,
                                                 identifier: "approval-accept") { onDecision(.accept) },
                         leading: { if !locked { standingMenu } },
                         accessory: { countdown(expired: expired) })
                     .tallOnMac(true)
                     .disabled(locked)
+                    if request.diffCut {
+                        Text(CodexFileChange.cutNote)
+                            .font(.callout).foregroundStyle(.darvisSecondary)
+                    }
                     if expired {
                         Text("확인 시간 지남 · 새로 오면 다시 표시")
                             .font(.callout).foregroundStyle(.darvisSecondary)
@@ -62,7 +66,7 @@ struct CodexApprovalForm: View {
             DisclosureGroup("허용 범위") {
                 VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
                     Text(scope)
-                    Text("‘허용’: 이번 한 번만")
+                    if !request.diffCut { Text("‘허용’: 이번 한 번만") }
                     if offersStandingDecisions {
                         Text("‘\(CodexApprovalDecision.acceptAlways.title)’: 이 명령·폴더, 또는 이 프로젝트 전체 파일 변경은 다음부터 자동")
                     }

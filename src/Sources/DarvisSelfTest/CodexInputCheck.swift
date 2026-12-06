@@ -149,7 +149,7 @@ for line in sys.stdin:
         assert v['params']['capabilities']['experimentalApi'] is True
         emit({'id':v['id'],'result':{}})
     elif method=='thread/start':
-        assert v['params']['sandbox']=='read-only' and v['params']['approvalPolicy']=='on-request'
+        assert v['params'].get('permissions')=='darvis' and 'sandbox' not in v['params'] and v['params']['approvalPolicy']=='on-request'
         emit({'id':v['id'],'result':{'thread':{'id':'input-thread'}}})
     elif method=='turn/start':
         mode=v['params']['input'][0]['text']

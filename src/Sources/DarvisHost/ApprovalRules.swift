@@ -27,7 +27,7 @@ public actor ApprovalRules {
         if FileManager.default.fileExists(atPath: file.path) {
             rules = try JSONDecoder().decode([ApprovalRule].self, from: Data(contentsOf: file))
         } else { rules = [] }
-        guard rules.count <= 200 else { throw DarvisError.invalidRequest }
+        guard rules.count <= Self.limit else { throw DarvisError.invalidRequest }
         Self.moveToUntilFirstUnlock(file)
     }
     public func all() -> [ApprovalRule] { rules }
@@ -37,7 +37,7 @@ public actor ApprovalRules {
 
     public static func rule(_ rule: ApprovalRule, matches request: CodexApprovalRequest, project: String) -> Bool {
         guard rule.kind == request.kind else { return false }
-        if rule.kind == .fileChange { return rule.project == resolved(project) && !request.deletesFiles }
+        if rule.kind == .fileChange { return rule.project == resolved(project) && request.standingCoversFileChange }
         guard rule.kind == .command, let ruleCommand = rule.command, let command = request.command,
               let ruleFolder = rule.cwd, let cwd = request.cwd else { return false }
         let folderMatches = rule.includeSubfolders == true
@@ -135,11 +135,33 @@ public actor ApprovalRules {
 
     public func add(_ request: CodexApprovalRequest, project: String) throws {
         guard [.command, .fileChange].contains(request.kind) else { throw DarvisError.invalidRequest }
-        try insert(ApprovalRule(id: UUID(), kind: request.kind,
-                                command: request.kind == .command ? request.command : nil,
-                                cwd: request.kind == .command ? request.cwd : nil,
-                                project: request.kind == .fileChange ? Self.resolved(project) : nil,
-                                createdAt: Date()))
+        try insert(Self.rule(for: request, project: project))
+    }
+
+    public static let limit = 200
+    public static let fullRefusal = ApprovalDecide.rulesFullRefusal
+    public static let unsavedAfterAllow = "허용은 보냈지만 항상 허용 규칙을 저장하지 못했어요. 다음에도 물어볼게요."
+
+    public func admits(_ request: CodexApprovalRequest, project: String) -> Bool {
+        guard [.command, .fileChange].contains(request.kind) else { return false }
+        return Self.admits(Self.rule(for: request, project: project), into: rules)
+    }
+
+    static func admits(_ rule: ApprovalRule, into rules: [ApprovalRule]) -> Bool {
+        rules.contains(where: { same($0, rule) }) || rules.count < limit
+    }
+
+    private static func same(_ a: ApprovalRule, _ b: ApprovalRule) -> Bool {
+        a.kind == b.kind && a.command == b.command && a.cwd == b.cwd && a.project == b.project
+            && (a.matchPrefix ?? false) == (b.matchPrefix ?? false)
+    }
+
+    private static func rule(for request: CodexApprovalRequest, project: String) -> ApprovalRule {
+        ApprovalRule(id: UUID(), kind: request.kind,
+                     command: request.kind == .command ? request.command : nil,
+                     cwd: request.kind == .command ? request.cwd : nil,
+                     project: request.kind == .fileChange ? resolved(project) : nil,
+                     createdAt: Date())
     }
 
     public func addManual(kind: CodexApprovalKind, command: String?, folder: URL) throws {
@@ -164,9 +186,8 @@ public actor ApprovalRules {
     }
 
     private func insert(_ rule: ApprovalRule) throws {
-        guard rules.count < 200 else { throw DarvisError.unsupported("자동 허용 규칙 최대 200개") }
-        guard !rules.contains(where: { $0.kind == rule.kind && $0.command == rule.command && $0.cwd == rule.cwd && $0.project == rule.project
-            && ($0.matchPrefix ?? false) == (rule.matchPrefix ?? false) }) else { return }
+        guard !rules.contains(where: { Self.same($0, rule) }) else { return }
+        guard Self.admits(rule, into: rules) else { throw DarvisError.unsupported("자동 허용 규칙 최대 200개") }
         try persist(rules + [rule]); rules.append(rule)
     }
     public func remove(_ id: UUID) throws {

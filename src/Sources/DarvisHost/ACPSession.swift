@@ -29,6 +29,7 @@ public actor ACPSession {
     private let log: ProcessLog
 
     private var pid: pid_t?
+    private var remoteCwd: String?
     private var input: FileHandle?
     private var reader: Task<Void, Never>?
     private var groupStop: Task<Bool, Never>?
@@ -86,8 +87,21 @@ public actor ACPSession {
             return
         }
         do {
-            let spawned = try ProcessGroup.spawn(executable: executable, arguments: arguments, environment: environment,
+            let spawned: ProcessGroup.Spawned
+            if let remote = RemoteAgentConfig.target(for: executable, expected: .antigravity) {
+                let resolvedCwd = await RemoteAgentTransport.resolveCwd(project.path, target: remote)
+                self.remoteCwd = resolvedCwd
+                guard let launch = RemoteAgentTransport.launch(target: remote, mode: "acp", arguments: arguments, cwd: resolvedCwd) else {
+                    await abort("\(worker) 원격 실행 준비에 실패했어요.")
+                    return
+                }
+                spawned = try ProcessGroup.spawn(executable: launch.executable, arguments: launch.arguments,
+                                                 environment: launch.environment, directory: project, failure: "\(worker) 실행 실패")
+            } else {
+                self.remoteCwd = nil
+                spawned = try ProcessGroup.spawn(executable: executable, arguments: arguments, environment: environment,
                                                  directory: project, failure: "\(worker) 실행 실패")
+            }
             pid = spawned.pid
             ledgerTag?.spawned(spawned.pid)
             input = FileHandle(fileDescriptor: spawned.stdin, closeOnDealloc: true)
@@ -152,6 +166,7 @@ public actor ACPSession {
         var sendError: Error?, lapsed = false
         guard gate.dispatch({
             if approvalExpired() { lapsed = true; return }
+            gate.recordDispatch(submission, source: "acp")
             do { try respond(pending.wireID, result: Self.outcome(option)) } catch { sendError = error }
         }) else { throw DarvisError.staleGeneration }
         if lapsed { throw DarvisError.approvalLapsed }
@@ -204,6 +219,10 @@ public actor ACPSession {
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             guard !line.allSatisfy({ $0 == 32 || $0 == 13 || $0 == 9 }) else { continue }
             armDeadline()
+            if let expiryEvent {
+                await expiryEvent.value
+                if finished || failure != nil || cancelling { return }
+            }
             do { try await receiveLine(line) }
             catch { await abort("\(worker)의 응답 형식을 확인하지 못했어요."); return } // copy:prompt
             if finished || failure != nil || cancelling { return }
@@ -269,10 +288,17 @@ public actor ACPSession {
             await onEvent(.started(id))
             let offer = ACPModelOffer(result)
             if !offer.names.isEmpty { await onEvent(.models(offer.names)) }
-            guard let model, offer.current != model else { try sendPrompt(prompt); return }
-            guard offer.names.contains(model), let change = offer.change(to: model, session: id) else {
+            guard let requested = model else { try sendPrompt(prompt); return }
+            let resolved = offer.names.contains(requested) ? requested
+                : offer.names.first(where: { $0.hasPrefix(requested + "-") })
+            guard let chosen = resolved else {
                 let list = offer.names.isEmpty ? "모델을 고를 수 없는 에이전트예요" : "있는 모델: " + offer.names.prefix(8).joined(separator: ", ") // copy:prompt
-                await abort("\(worker)에 모델 \(model)이(가) 없어요. \(list)"); return // copy:prompt
+                await abort("\(worker)에 모델 \(requested)이(가) 없어요. \(list)"); return // copy:prompt
+            }
+            guard offer.current != chosen else { try sendPrompt(prompt); return }
+            guard let change = offer.change(to: chosen, session: id) else {
+                let list = offer.names.isEmpty ? "모델을 고를 수 없는 에이전트예요" : "있는 모델: " + offer.names.prefix(8).joined(separator: ", ") // copy:prompt
+                await abort("\(worker)에 모델 \(requested)이(가) 없어요. \(list)"); return // copy:prompt
             }
             try call(.setModel, change.method, change.params)
         case .setModel:
@@ -283,7 +309,7 @@ public actor ACPSession {
     }
 
     private func newSession() throws {
-        try call(.newSession, "session/new", ["cwd": project.path, "mcpServers": [Any]()])
+        try call(.newSession, "session/new", ["cwd": remoteCwd ?? project.path, "mcpServers": [Any]()])
     }
 
     private func loginMethod() -> String? {
@@ -405,8 +431,12 @@ public actor ACPSession {
         permission = nil
         do { try respond(pending.wireID, result: Self.outcome(pending.reject)) } catch { await abort("실행 확인 시간이 지났어요."); return } // copy:prompt
         armDeadline()
-        await onEvent(.approvalResolved(id))
+        let event = Task { [onEvent] in await onEvent(.approvalResolved(id)) }
+        expiryEvent = event
+        await event.value
+        if expiryEvent == event { expiryEvent = nil }
     }
+    private var expiryEvent: Task<Void, Never>?
 
     private func update(_ params: [String: Any]) async throws {
         guard params["sessionId"] as? String == sessionID, let update = params["update"] as? [String: Any] else { return }

@@ -7,8 +7,8 @@ func callRecapCheck() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("darvis-call-recap-check-\(UUID())", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let suite = "darvis-call-recap-check-\(UUID())"
-    let defaults = try unwrapOrFail(UserDefaults(suiteName: suite), "a scratch defaults suite")
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = try unwrapOrFail(ScratchDefaults.suite(suite), "a scratch defaults suite")
+    defer { ScratchDefaults.discard(suite) }
     let store = CallRecapStore(directory: root.appendingPathComponent("alex", isDirectory: true))
     let ended = Date(timeIntervalSince1970: 1_800_000_000)
 

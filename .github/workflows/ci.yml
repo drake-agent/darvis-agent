@@ -145,16 +145,16 @@ jobs:
             [ "$passed" -eq "$#" ]
           }
           lane_b_modes=(
-            --call-stop --call-visible --call-intake --call-jobs --call-results --call-speech --call-wrapup
+            --call-stop --call-visible --call-intake --call-turn-taking --call-jobs --call-results --call-speech --call-wrapup
             --call-steer --call-pool --call-work --addressee --front-desk --hands-free --call-echo --mac-presence
-            --voice-state --live-dictation
+            --voice-state --live-dictation --call-short-answer
             --agent-modes --codex-flow --claude --claude-failure-reasons --claude-approval --approval --codex-input --dasks-turns --dasks-questions
             --approval-rules-protection --instruction-changes --coding-stop-cascade --worker-ledger --bot-conversation
             --mission --mission-window --outbound-refusal --reading-focus
           )
           lane_d_modes=(
-            --approval-binding --barge-fuzz --chrome-tab --inactivity --keep-going --phone-addressee --phone-call-wake
-            --phone-thoughts --phone-voice --preview-actions --recovery --continue-run --auto-continue --research-open --rpc --timing --transport
+            --approval-binding --approval-races --barge-fuzz --chrome-tab --inactivity --keep-going --phone-addressee --phone-call-wake --barge-in-duck
+            --phone-thoughts --phone-voice --phone-voice-network --xai-reconnect-policy --preview-actions --recovery --continue-run --auto-continue --research-open --rpc --timing --transport --phone-understanding
             --accessibility-grant --action-ledger --app-control --capture-selection --code-trace --engine-writers
             --health-check --health-check-regress --health-login-quiet --keep-awake --own-window-click --pasteboard
             --point-ask --text-grab-clipboard --window-tiling --invariants --machine-registry --team-run
@@ -163,17 +163,17 @@ jobs:
           lane_e_modes=(
             --acp-worker --agent-connect --agent-conversation --agent-session-bridge --answer-reactions --app-preview
             --approval-race  --bluey --character-cpu-frame --bot-profiles --bot-reference --browser --call-canvas --call-lite --canvas-node-shape --canvas-element-edit --canvas-ask --canvas-viewport --canvas-skeleton
-            --call-recap --call-stt  --chat-env --chrome-connect --chrome-interaction
-            --coding-intent --coding-secret --coding-variants --composer-light --conversation --conversation-streaming
+            --call-recap --call-stt  --chat-env --chrome-connect --chrome-interaction --call-submit-retry
+            --coding-intent --coding-secret --coding-variants --composer-light --notch-follow-target --conversation --conversation-streaming
             --conversation-tools --courier-crypto --courier-keys --courier-relay --credential-filter --dasks-report-back --dasks-window --dispatch-coding
             --ds4-conversation --gate-p1 --guest-learn --guest-profile --hands-free-file --home-deck --intent --irreversible-gate --main-convo-model --model-pick
             --memory --memory-provider --memory-tool-gate --mission-redirect --mission-url-policy --model-choice --network-server-headless --phone-secret
             --phone-secret-urls --process --process-group --process-log --prompt-parts --reader --research --routines
             --runtime-p1 --secret-diff --secret-rule --fixed-bug-properties --session-readers --settings-index --settings-pin --signal-watch
-            --standing-approval --steer --steer-after --stop-cascade --storage-startup
+            --standing-approval --approval-scope --steer --steer-after --stop-cascade --storage-startup
             --swarm-commit --swarm-persistence --swarm-restart --task-outputs
             --text-grab --text-grab-history-damage --thought-memo --trace-branch --trace-timeline --user-profile --vm-faults
-            --voice-settings --work-draft --work-plan --work-plan-text
+            --voice-settings --work-draft --work-plan --work-plan-text --decision-tray --canvas-deliverable --canvas-browser
           )
           ( run_lane "$bin_b" "$lanes/home-b" "$lanes/out-b" "${lane_b_modes[@]}" > "$lanes/b.log" 2>&1 ) &
           lane_b=$!
@@ -208,16 +208,22 @@ jobs:
           lane_f=$!
 
           failed=""
+          wait "$lane_a" || true
+          rc_a="$(cat "$lanes/a.rc" 2>/dev/null || true)"
+          if [ "$rc_a" != 0 ]; then
+            /usr/bin/python3 -B scripts/ci-lane-a-error.py "$lanes/a.log" "$rc_a" 2>/dev/null || {
+              msg="$(sed -n 's/.*CheckError\.failed("\(.*\)")[[:space:]]*$/\1/p' "$lanes/a.log" 2>/dev/null | tail -n 1 | cut -c 1-400)"
+              echo "::error::default suite failed: ${msg:-no failure message} (rc=${rc_a:-none})" | sed 's/%/%25/g'
+            }
+          fi
+          echo "::group::darvis-selftest (default suite, lane A)"
+          cat "$lanes/a.log"
+          echo "::endgroup::"
+
           wait "$lane_b"; rc_b=$?
           cat "$lanes/b.log"
           if [ "$rc_b" != 0 ]; then failed="$failed lane-b(rc=$rc_b)"; fi
           grep -qx DARVIS_READING_FOCUS_RULES_OK "$lanes/out-b/reading-focus.log" || failed="$failed --reading-focus(marker)"
-
-          wait "$lane_a" || true
-          echo "::group::darvis-selftest (default suite, lane A)"
-          cat "$lanes/a.log"
-          echo "::endgroup::"
-          rc_a="$(cat "$lanes/a.rc" 2>/dev/null || true)"
           if [ "$rc_a" != 0 ]; then failed="$failed default(rc=${rc_a:-none})"; fi
 
           wait "$lane_c"; rc_c=$?

@@ -358,8 +358,8 @@ extension SelfTest {
 
     private static func blueyDS4Check() throws {
         let names = ConversationTools.openAIChatDefinitions.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
-        try require(names == ConversationTools.names && names.count == 19 && Set(names).isDisjoint(with: ConversationTools.computerNames),
-                    "DS4 tool definitions are the same 19 tools, without computer tools")
+        try require(names == ConversationTools.names && names.count == 23 && Set(names).isDisjoint(with: ConversationTools.computerNames),
+                    "DS4 tool definitions are the same 23 tools, without computer tools")
         let lunaPlain = ConversationTools().lunaDefinitions.compactMap { $0["name"] as? String }
         let lunaComputer = ConversationTools(computer: ComputerControl(driver: FakeComputerDriver())).lunaDefinitions.compactMap { $0["name"] as? String }
         try require(lunaPlain == ConversationTools.names && lunaComputer == ConversationTools.names + ConversationTools.computerNames + [ConversationTools.planName],

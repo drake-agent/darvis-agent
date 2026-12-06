@@ -357,6 +357,8 @@ struct CallCanvasMovable: ViewModifier {
     let store: any CanvasMoveStore
     let scale: CGFloat
     var name: String = ""
+    var penID: String? = nil
+    var aliasIDs: [String] = []
     var onClick: (() -> Void)? = nil
     @GestureState private var live: CGSize = .zero
     @State private var passed = false
@@ -364,18 +366,28 @@ struct CallCanvasMovable: ViewModifier {
     @State private var size: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var activePenID: String { penID ?? id }
+    private var allRestedIDs: [String] {
+        var out = [id]
+        for alias in aliasIDs where alias != id && !out.contains(alias) { out.append(alias) }
+        return out
+    }
+
     func body(content: Content) -> some View {
         let moved = store.canvasMoves[id] ?? .zero
         let dragging = live != .zero
-        let placed = CanvasNodeKind(nodeID: id).flatMap { kind in
-            size == .zero ? nil : CanvasNodeFrame(id: id, kind: kind, name: name,
+        let targetPenID = activePenID
+        let restedIDs = allRestedIDs
+        let placed = CanvasNodeKind(nodeID: targetPenID).flatMap { kind in
+            size == .zero ? nil : CanvasNodeFrame(id: targetPenID, kind: kind, name: name,
                                                   frame: CGRect(origin: CGPoint(x: at.x + moved.width, y: at.y + moved.height), size: size))
         }
         let rested = size == .zero ? nil : CGRect(origin: CGPoint(x: at.x + moved.width, y: at.y + moved.height), size: size)
+        let hasSinceDot = restedIDs.contains { store.canvasSinceDots.contains($0) }
         content
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .overlay(alignment: .topTrailing) {
-                if store.canvasSinceDots.contains(id) {
+                if hasSinceDot {
                     Circle().fill(CallPalette.corona)
                         .frame(width: DarvisSpace.compact.value, height: DarvisSpace.compact.value)
                         .darvisPadding(.compact)
@@ -410,18 +422,43 @@ struct CallCanvasMovable: ViewModifier {
                 })
             .onChange(of: dragging) { _, now in if !now { store.canvasLive[id] = nil } }
             .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8), value: dragging)
-            .onChange(of: placed, initial: true) { _, frame in store.canvasPlaced(id, frame: frame) }
-            .onChange(of: rested, initial: true) { _, frame in store.canvasRested(id, frame: frame) }
+            .onChange(of: targetPenID) { old, _ in
+                if old != targetPenID { store.canvasPlaced(old, frame: nil) }
+                store.canvasPlaced(targetPenID, frame: placed)
+            }
+            .onChange(of: placed, initial: true) { _, frame in store.canvasPlaced(targetPenID, frame: frame) }
+            .onChange(of: restedIDs) { old, new in
+                for removed in Set(old).subtracting(new) {
+                    store.canvasRested(removed, frame: nil)
+                    store.canvasLiveAlias(removed, present: false)
+                }
+                for key in new {
+                    store.canvasRested(key, frame: rested)
+                    store.canvasLiveAlias(key, present: rested != nil)
+                }
+            }
+            .onChange(of: rested, initial: true) { _, frame in
+                for key in restedIDs {
+                    store.canvasRested(key, frame: frame)
+                    store.canvasLiveAlias(key, present: frame != nil)
+                }
+            }
             .preference(key: CanvasWorldBoundsKey.self,
                         value: size == .zero ? .null : CGRect(origin: CGPoint(x: at.x + moved.width, y: at.y + moved.height), size: size))
-            .onDisappear { store.canvasPlaced(id, frame: nil); store.canvasRested(id, frame: nil) }
+            .onDisappear {
+                store.canvasPlaced(targetPenID, frame: nil)
+                for key in restedIDs {
+                    store.canvasRested(key, frame: nil)
+                    store.canvasLiveAlias(key, present: false)
+                }
+            }
     }
 }
 
 extension View {
     func canvasMovable(_ id: String, at: CGPoint, store: any CanvasMoveStore, scale: CGFloat, name: String = "",
-                       onClick: (() -> Void)? = nil) -> some View {
-        modifier(CallCanvasMovable(id: id, at: at, store: store, scale: scale, name: name, onClick: onClick))
+                       penID: String? = nil, aliasIDs: [String] = [], onClick: (() -> Void)? = nil) -> some View {
+        modifier(CallCanvasMovable(id: id, at: at, store: store, scale: scale, name: name, penID: penID, aliasIDs: aliasIDs, onClick: onClick))
     }
 }
 

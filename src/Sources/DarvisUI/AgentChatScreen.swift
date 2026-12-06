@@ -15,11 +15,13 @@ public struct AgentChatScreen: View {
     @Bindable private var room: AgentRoomStore
     @Bindable private var offers: PlateOfferDesk
     private let canvas: WorkCanvasState
+    private let canvasViewMode: CanvasViewMode?
     private let pages: @MainActor () -> [LivePage]
 
     public init(
         model: DarvisViewModel, focusedTaskID: UUID? = nil, dasks: DasksTurnsModel = .shared, room: AgentRoomStore? = nil,
-        offers: PlateOfferDesk = .shared, canvas: WorkCanvasState? = nil, pages: @escaping @MainActor () -> [LivePage] = { [] }
+        offers: PlateOfferDesk = .shared, canvas: WorkCanvasState? = nil, canvasViewMode: CanvasViewMode? = nil,
+        pages: @escaping @MainActor () -> [LivePage] = { [] }
     ) {
         self.model = model
         self.focusedTaskID = focusedTaskID
@@ -27,6 +29,7 @@ public struct AgentChatScreen: View {
         self.room = room ?? AgentRoomStore()
         self.offers = offers
         self.canvas = canvas ?? WorkCanvasState()
+        self.canvasViewMode = canvasViewMode
         self.pages = pages
     }
 
@@ -91,7 +94,7 @@ public struct AgentChatScreen: View {
 
     private var canvasPane: some View {
         #if os(macOS)
-        ChatCanvasView(model: model, pages: pages(), store: canvas)
+        ChatCanvasView(model: model, pages: pages(), store: canvas, viewMode: canvasViewMode)
             .clipShape(Self.shape)
             .overlay(Self.shape.strokeBorder(.white.opacity(0.15), lineWidth: 1))
             .padding(.top, -24)  // design-ok:

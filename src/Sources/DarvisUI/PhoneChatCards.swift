@@ -28,12 +28,19 @@ public struct PhoneMemoCard: Equatable, Sendable {
         text?.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
     }
 
-    static func startTime(_ date: Date, calendar: Calendar) -> String {
+    private static let startTimeLock = NSLock()
+    nonisolated(unsafe) private static let startTimeFormatter: DateFormatter = {
         let format = DateFormatter()
         format.locale = Locale(identifier: "ko_KR")
-        format.timeZone = calendar.timeZone
         format.dateFormat = "M월 d일 a h:mm"
-        return format.string(from: date)
+        return format
+    }()
+
+    static func startTime(_ date: Date, calendar: Calendar) -> String {
+        startTimeLock.withLock {
+            if startTimeFormatter.timeZone != calendar.timeZone { startTimeFormatter.timeZone = calendar.timeZone }
+            return startTimeFormatter.string(from: date)
+        }
     }
 }
 
@@ -56,29 +63,41 @@ public struct PhoneScheduleCard: Equatable, Sendable {
 
     public static func asksToday(_ text: String) -> Bool { text.contains("오늘") && text.contains("일정") }
 
+    private static let formatterLock = NSLock()
+    nonisolated(unsafe) private static let rowTimeFormatter: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "HH:mm"
+        return format
+    }()
+    nonisolated(unsafe) private static let headerFormatter: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "ko_KR")
+        format.dateFormat = "M월 d일 EEEE"
+        return format
+    }()
+
     public static func make(_ events: TodayEvents?, now: Date, calendar: Calendar) -> PhoneScheduleCard? {
         guard let events, events.available else { return nil }
         let shown = Array(events.events.prefix(maxRows))
         let current = shown.firstIndex { !$0.allDay && $0.end > now }
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = calendar.timeZone
-        format.dateFormat = "HH:mm"
-        let rows = shown.enumerated().map { index, event in
-            let hint = event.location?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return Row(time: event.allDay ? "종일" : format.string(from: event.start), title: event.title,
-                       hint: hint?.isEmpty == false ? hint : nil, isCurrent: index == current)
+        let rows: [Row] = formatterLock.withLock {
+            if rowTimeFormatter.timeZone != calendar.timeZone { rowTimeFormatter.timeZone = calendar.timeZone }
+            return shown.enumerated().map { index, event in
+                let hint = event.location?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Row(time: event.allDay ? "종일" : rowTimeFormatter.string(from: event.start), title: event.title,
+                           hint: hint?.isEmpty == false ? hint : nil, isCurrent: index == current)
+            }
         }
         return PhoneScheduleCard(header: header(now, calendar: calendar), rows: rows, more: max(0, events.events.count - shown.count))
     }
 
     static func header(_ now: Date, calendar: Calendar) -> String {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "ko_KR")
-        format.calendar = calendar
-        format.timeZone = calendar.timeZone
-        format.dateFormat = "M월 d일 EEEE"
-        return format.string(from: now)
+        formatterLock.withLock {
+            if headerFormatter.calendar != calendar { headerFormatter.calendar = calendar }
+            if headerFormatter.timeZone != calendar.timeZone { headerFormatter.timeZone = calendar.timeZone }
+            return headerFormatter.string(from: now)
+        }
     }
 }
 

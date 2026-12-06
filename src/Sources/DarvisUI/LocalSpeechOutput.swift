@@ -42,6 +42,8 @@ package protocol SpeechOutput: AnyObject {
     func stop()
     func setMuted(_ muted: Bool)
     var supportsMute: Bool { get }
+    var supportsDuck: Bool { get }
+    func setDucked(_ ducked: Bool)
     var onSupportsMuteChange: ((Bool) -> Void)? { get set }
     var reportsLineStarts: Bool { get }
     var onLineStart: ((SpokenLine) -> Void)? { get set }
@@ -54,6 +56,8 @@ package extension SpeechOutput {
     func withdraw(_ text: String) -> Bool { false }
     func setMuted(_ muted: Bool) {}
     var supportsMute: Bool { true }
+    var supportsDuck: Bool { false }
+    func setDucked(_ ducked: Bool) {}
     var onSupportsMuteChange: ((Bool) -> Void)? { get { nil } set {} }
     var reportsLineStarts: Bool { false }
     var onLineStart: ((SpokenLine) -> Void)? { get { nil } set {} }
@@ -71,6 +75,8 @@ final class LocalSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizerDelega
     private var startedUtterances: Set<ObjectIdentifier> = []
     private var lines: [(line: SpokenLine, utterances: [AVSpeechUtterance])] = []
     private var muted = false
+    private var avSpeechAnswers: Set<UUID> = []
+    private var systemAnswers: Set<UUID> = []
     #if os(macOS)
     private var callPlayer: VoiceAudioPlayer?
     private lazy var callRenderer = CallSpeechRenderer()
@@ -102,16 +108,22 @@ final class LocalSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizerDelega
     func enqueue(line: SpokenLine) -> Bool {
         let text = line.text
         let language = SpokenReply.voiceLanguage(for: text)
+        let sentences = SpokenReply.paced(text)
+        guard !sentences.isEmpty else { return true }
         #if os(macOS)
         if CallVoiceRouting.active { return enqueueForCall(line) }
-        if ReplyVoices.usesSystemVoice(language), !SpokenReply.isMixedLanguage(text) {
-            systemQueue.append((line, SpokenReply.paced(text).joined(separator: " ")))
+        let useSystem = (ReplyVoices.usesSystemVoice(language) || systemAnswers.contains(line.answer))
+            && !muted && !avSpeechAnswers.contains(line.answer) && utterances.isEmpty
+        if useSystem {
+            systemAnswers.insert(line.answer)
+            if systemAnswers.count > 16 { systemAnswers.removeFirst() }
+            systemQueue.append((line, sentences.joined(separator: " ")))
             if systemVoice == nil { return speakWithSystemVoice() }
             return true
         }
         #endif
-        let sentences = SpokenReply.paced(text)
-        guard !sentences.isEmpty else { return true }
+        avSpeechAnswers.insert(line.answer)
+        if avSpeechAnswers.count > 16 { avSpeechAnswers.removeFirst() }
         var prepared: [AVSpeechUtterance] = []
         for sentence in sentences {
             let runs = SpokenReply.languageRuns(sentence)
@@ -192,6 +204,20 @@ final class LocalSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizerDelega
         onSupportsMuteChange?(now)
     }
 
+    var supportsDuck: Bool {
+        #if os(macOS)
+        return callSpeaking
+        #else
+        return false
+        #endif
+    }
+
+    func setDucked(_ ducked: Bool) {
+        #if os(macOS)
+        callPlayer?.setDucked(ducked)
+        #endif
+    }
+
     func setMuted(_ muted: Bool) {
         guard muted != self.muted else { return }
         self.muted = muted
@@ -221,7 +247,22 @@ final class LocalSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizerDelega
         let generation = callGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let pcm = await self.callRenderer.render(line.text)
+            let useSystem: Bool
+            if self.systemAnswers.contains(line.answer) {
+                useSystem = true
+            } else if self.avSpeechAnswers.contains(line.answer) {
+                useSystem = false
+            } else {
+                useSystem = ReplyVoices.usesSystemVoice(SpokenReply.voiceLanguage(for: line.text))
+                if useSystem {
+                    self.systemAnswers.insert(line.answer)
+                    if self.systemAnswers.count > 16 { self.systemAnswers.removeFirst() }
+                } else {
+                    self.avSpeechAnswers.insert(line.answer)
+                    if self.avSpeechAnswers.count > 16 { self.avSpeechAnswers.removeFirst() }
+                }
+            }
+            let pcm = await self.callRenderer.render(line.text, useSystemVoice: useSystem)
             guard generation == self.callGeneration else { return }
             self.callRendering = false
             if self.callQueue.first == line { self.callQueue.removeFirst() }
@@ -307,6 +348,8 @@ final class LocalSpeechOutput: NSObject, SpeechOutput, AVSpeechSynthesizerDelega
         utterances.removeAll()
         lines.removeAll()
         startedUtterances.removeAll()
+        avSpeechAnswers.removeAll()
+        systemAnswers.removeAll()
         synthesizer.stopSpeaking(at: .immediate)
         #if os(iOS)
         releasePlayback()

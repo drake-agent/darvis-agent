@@ -8,6 +8,7 @@ struct CloudVoiceSettings: View {
     @State private var loading = false
     @State private var message: String?
     @State private var keyChanges = 0
+    @State private var voiceChanges = 0
     @Environment(\.colorScheme) private var colorScheme
     private let defaults: UserDefaults
 
@@ -48,9 +49,13 @@ struct CloudVoiceSettings: View {
     }
 
     @ViewBuilder private func voiceRow(_ provider: CloudVoiceProvider) -> some View {
+        let _ = voiceChanges
         let selection = Binding(
             get: { CloudVoice.voice(provider, defaults: defaults) },
-            set: { defaults.set($0, forKey: CloudVoice.voiceKey(provider)) })
+            set: {
+                defaults.set($0, forKey: CloudVoice.voiceKey(provider))
+                voiceChanges += 1
+            })
         let list = provider.fixedVoices?.map { (id: $0, name: $0) } ?? (voices[provider] ?? [])
         HStack(spacing: DarvisSpace.compact.value) {
             Picker("목소리", selection: selection) {

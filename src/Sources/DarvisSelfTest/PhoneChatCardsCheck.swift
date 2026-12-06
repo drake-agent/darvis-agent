@@ -26,9 +26,9 @@ extension SelfTest {
         let suite = "darvis-phone-chat-cards-\(UUID().uuidString)"
         defer {
             try? FileManager.default.removeItem(at: scratch)
-            UserDefaults().removePersistentDomain(forName: suite)
+            ScratchDefaults.discard(suite)
         }
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("phone chat cards: defaults") }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("phone chat cards: defaults") }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
         func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {

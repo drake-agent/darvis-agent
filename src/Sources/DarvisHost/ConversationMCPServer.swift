@@ -24,10 +24,10 @@ public actor ConversationMCPServer {
         self.tools = tools
     }
 
-    public func open(prompt: String, confirm: ConversationTools.Confirm?, turn: UUID? = nil) async throws -> Grant {
+    public func open(prompt: String, confirm: ConversationTools.Confirm?, turn: UUID? = nil, chain: UUID? = nil) async throws -> Grant {
         let port = try await ensureListening()
         let token = try Self.randomToken()
-        turns[token] = MCPTurn(prompt: prompt, confirm: confirm, tools: tools, turn: turn, work: ConversationTools.work)
+        turns[token] = MCPTurn(prompt: prompt, confirm: confirm, tools: tools, turn: turn, chain: chain, work: ConversationTools.work)
         return Grant(url: URL(string: "http://127.0.0.1:\(port)/mcp")!, token: token)
     }
 
@@ -196,6 +196,7 @@ actor MCPTurn {
     private let confirm: ConversationTools.Confirm?
     private let tools: ConversationTools
     private let turn: UUID?
+    private let chain: UUID?
     private let work: ConversationWorkReporter?
     private var count = 0
     private var usedComputer = false
@@ -206,9 +207,9 @@ actor MCPTurn {
     private(set) var calledNames: [String] = []
     private let ownerID = "mcp-turn:\(UUID().uuidString)"
 
-    init(prompt: String, confirm: ConversationTools.Confirm?, tools: ConversationTools, turn: UUID? = nil,
+    init(prompt: String, confirm: ConversationTools.Confirm?, tools: ConversationTools, turn: UUID? = nil, chain: UUID? = nil,
          work: ConversationWorkReporter? = nil) {
-        self.prompt = prompt; self.confirm = confirm; self.tools = tools; self.turn = turn
+        self.prompt = prompt; self.confirm = confirm; self.tools = tools; self.turn = turn; self.chain = chain
         self.work = work
     }
 
@@ -283,7 +284,9 @@ actor MCPTurn {
                 try Task.checkCancellation()
                 return Outcome(text: done.text, image: done.image, success: done.success)
             }
-            let text = try await ConversationTurn.$id.withValue(turn) { try await tools.performConfirmed(call, confirm: confirm) }
+            let text = try await ConversationTurn.$id.withValue(turn) {
+                try await ConversationTurn.$chain.withValue(chain) { try await tools.performConfirmed(call, confirm: confirm) }
+            }
             try Task.checkCancellation()
             return Outcome(text: text, image: nil, success: ConversationTools.ran(text))
         } catch {

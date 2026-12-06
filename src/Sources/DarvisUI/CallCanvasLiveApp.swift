@@ -187,6 +187,7 @@ struct CanvasLiveApp {
     init() {}
 }
 
+@MainActor
 package struct CallLiveAppState {
     package var appPreviewsSeen: [UUID: URL] = [:]
     package var onOpenApp: ((UUID) -> Void)?
@@ -198,6 +199,7 @@ package struct CallLiveAppState {
     package var canvasElement: CanvasElementEdit?
     package var canvasElementImage: CGImage?
     package var canvasElementRefused: String?
+    package var canvasBrowser = CanvasBrowserWorkspace()
 }
 
 extension CallWindowState {
@@ -211,5 +213,6 @@ extension CallWindowState {
     package var canvasElement: CanvasElementEdit? { get { liveAppState.canvasElement } set { liveAppState.canvasElement = newValue } }
     package var canvasElementImage: CGImage? { get { liveAppState.canvasElementImage } set { liveAppState.canvasElementImage = newValue } }
     package var canvasElementRefused: String? { get { liveAppState.canvasElementRefused } set { liveAppState.canvasElementRefused = newValue } }
+    package var canvasBrowser: CanvasBrowserWorkspace { liveAppState.canvasBrowser }
 }
 #endif

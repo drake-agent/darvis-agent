@@ -46,7 +46,7 @@ package final class PhoneSegmentTranscriber: PhoneSegmentTranscribing {
         cancel()
         let current = generation
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: SpeechLanguages.locale())),
+              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: PhonePrefs.speechLocale())),
               recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             completion(.failure(PhoneCallFailure.recognizer)); return
         }
@@ -94,9 +94,11 @@ package final class PhoneCallListener {
     @ObservationIgnored package var onUtterance: ((HandsFreeUtterance) -> Void)?
     @ObservationIgnored package var onBargeIn: (() -> UUID?)?
     @ObservationIgnored package var onBargeInSettled: ((UUID, Bool) -> Void)?
+    @ObservationIgnored package var onBargeInSustained: ((UUID) -> Void)?
     @ObservationIgnored private var segmentBargeIn: UUID?
     @ObservationIgnored package var isSpeaking: () -> Bool = { false }
     @ObservationIgnored package var spokenDuring: (Date, Date) -> [String] = { _, _ in [] }
+    @ObservationIgnored package var lastSpokenQuestion: () -> (text: String, endedAt: Date)? = { nil }
     @ObservationIgnored package var currentApproval: () -> UUID? = { nil }
     @ObservationIgnored package var onTrace: ((String, String?) -> Void)?
     @ObservationIgnored package var fileSource: HandsFreeFileSource?
@@ -119,9 +121,15 @@ package final class PhoneCallListener {
     @ObservationIgnored package var liveShown: (() -> ShownApproval?)?
     @ObservationIgnored private let log = Logger(subsystem: "app.darvis", category: "PhoneCall")
 
-    package init(transcriber: PhoneSegmentTranscribing) { self.transcriber = transcriber }
+    @ObservationIgnored package let grace = TurnGraceJoiner()
 
-    static let recognizerFailed = "음성 인식 실패"
+    package init(transcriber: PhoneSegmentTranscribing) {
+        self.transcriber = transcriber
+        grace.emit = { [weak self] line in self?.onUtterance?(line) }
+        grace.onTrace = { [weak self] event, detail in self?.onTrace?(event, detail) }
+    }
+
+    package static let recognizerFailed = "음성 인식 실패"
 
     private var runningNotice: Bool {
         lastError == SegmentQueue<HandsFreeListenerSegment>.dropNotice || lastError == Self.recognizerFailed
@@ -144,8 +152,6 @@ package final class PhoneCallListener {
     package func open() async {
         guard !isOpen else { return }
         isOpen = true
-        configureSession()
-        observeSession()
         if fileSource == nil {
             let mic = await AVAudioApplication.requestRecordPermission()
             let speech = await withCheckedContinuation { continuation in
@@ -154,6 +160,8 @@ package final class PhoneCallListener {
             guard isOpen else { return }
             guard mic, speech else { lastError = PhoneCallFailure.permission.localizedDescription; return }
         }
+        configureSession()
+        observeSession()
         startEngine()
     }
 
@@ -293,6 +301,7 @@ package final class PhoneCallListener {
 
     private func cancelPending() {
         generation += 1
+        grace.discard(reason: "pause")
         transcriber.cancel()
         deadlineTask?.cancel(); deadlineTask = nil
         for segment in queue.cancelAll() { discard(segment) }
@@ -333,11 +342,18 @@ package final class PhoneCallListener {
             if noted == nil || noted != liveShown?() { segmentApproval = nil; segmentDigest = nil; segmentTask = nil }
             settleBargeIn(segmentBargeIn, words: false)
             segmentBargeIn = bargeIn ? onBargeIn?() ?? nil : nil
+            if let started = segmentStartedAt {
+                grace.endSilence = detectorConfig.endSilence
+                grace.segmentStarted(at: started)
+            }
         case .dropped:
             hearing = false
             onTrace?("segment dropped", "short")
+            grace.segmentEndedEmpty(startedAt: segmentStartedAt)
             settleBargeIn(segmentBargeIn, words: false)
             segmentBargeIn = nil
+        case .sustained:
+            if let id = segmentBargeIn { onTrace?("barge-in sustained", nil); onBargeInSustained?(id) }
         case .segment(let url, let voiced):
             hearing = false
             onTrace?("segment end", String(format: "voiced %.2f s", voiced))
@@ -352,6 +368,7 @@ package final class PhoneCallListener {
                                                    approvalDigest: segmentDigest, approvalTask: segmentTask, startedAt: segmentStartedAt ?? .distantPast, voiced: voiced, bargeIn: segmentBargeIn)
             for dropped in queue.append(segment, endedAt: segment.endedAt) { drop(dropped) }
             segmentStartedAt = nil; segmentApproval = nil; segmentDigest = nil; segmentTask = nil; segmentBargeIn = nil
+            PhoneHaptics.play(.listenEnd)
             transcribeNext()
         case .failed(let message):
             lastError = message
@@ -383,6 +400,7 @@ package final class PhoneCallListener {
             case .failure(let error):
                 self.showNotice((error as? PhoneCallFailure)?.localizedDescription ?? Self.recognizerFailed)
                 self.onTrace?("recognizer failed", error.localizedDescription)
+                self.grace.segmentEndedEmpty(startedAt: segment.startedAt)
                 self.settleBargeIn(segment.bargeIn, words: false)
             }
             self.transcribeNext()
@@ -409,6 +427,7 @@ package final class PhoneCallListener {
 
     private func drop(_ segment: HandsFreeListenerSegment) {
         discard(segment)
+        grace.segmentEndedEmpty(startedAt: segment.startedAt)
         onTrace?("segment dropped", "queue")
         showNotice(SegmentQueue<HandsFreeListenerSegment>.dropNotice)
     }
@@ -416,16 +435,22 @@ package final class PhoneCallListener {
     private func deliver(_ text: String, segment: HandsFreeListenerSegment) {
         var sent = false
         defer { settleBargeIn(segment.bargeIn, words: sent) }
+        defer { if !sent { grace.segmentEndedEmpty(startedAt: segment.startedAt) } }
         guard isOpen, !muted, !interrupted else { return }
         let answering = segment.approvalID != nil && segment.approvalID == currentApproval()
             && segment.voiced >= SpokenApprovalGate.minimumVoiced
-        switch HandsFreeFilter.verdict(text, recentSpoken: segment.spoken, expectsAnswer: answering) {
+        let question = lastSpokenQuestion()
+        let replying = CallShortAnswer.expectsAnswer(lastSpoken: question?.text, spokenEndedAt: question?.endedAt,
+                                                     segmentStartedAt: segment.startedAt, voiced: segment.voiced)
+        switch HandsFreeFilter.verdict(text, recentSpoken: segment.spoken, expectsAnswer: answering || replying) {
         case .drop(let reason): onTrace?("drop", reason)
         case .send(let words):
             onTrace?("heard", words)
             sent = true
-            onUtterance?(HandsFreeUtterance(text: words, approvalID: segment.approvalID, approvalDigest: segment.approvalDigest,
-                                            approvalTask: segment.approvalTask, startedAt: segment.startedAt, voiced: segment.voiced, endedAt: segment.endedAt))
+            grace.endSilence = detectorConfig.endSilence
+            grace.utterance(HandsFreeUtterance(text: words, approvalID: segment.approvalID, approvalDigest: segment.approvalDigest,
+                                               approvalTask: segment.approvalTask, startedAt: segment.startedAt, voiced: segment.voiced,
+                                               endedAt: segment.endedAt))
         }
     }
 
@@ -452,6 +477,7 @@ package final class PhoneCallCapture: @unchecked Sendable {
         case dropped
         case segment(URL, voiced: Double)
         case failed(String)
+        case sustained
     }
 
     var onEvent: (@Sendable (Event) -> Void)?
@@ -482,19 +508,30 @@ package final class PhoneCallCapture: @unchecked Sendable {
             source.attach { [weak self] buffer, when in self?.receive(buffer, at: when) }
             return false
         }
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        var processing = (try? input.setVoiceProcessingEnabled(true)) != nil && input.isVoiceProcessingEnabled
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            if processing { try? input.setVoiceProcessingEnabled(false); processing = false }
-            throw PhoneCallFailure.microphone
+        for enableProcessing in [true, false] {
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            var processing = false
+            if enableProcessing {
+                processing = (try? input.setVoiceProcessingEnabled(true)) != nil && input.isVoiceProcessingEnabled
+            }
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                if processing { try? input.setVoiceProcessingEnabled(false) }
+                continue
+            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in self?.receive(buffer, at: when) }
+            self.engine = engine
+            engine.prepare()
+            do {
+                try engine.start()
+                return processing
+            } catch {
+                stop()
+                if !enableProcessing { throw error }
+            }
         }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in self?.receive(buffer, at: when) }
-        self.engine = engine
-        engine.prepare()
-        do { try engine.start() } catch { stop(); throw error }
-        return processing
+        throw PhoneCallFailure.microphone
     }
 
     func stop() {
@@ -553,6 +590,7 @@ package final class PhoneCallCapture: @unchecked Sendable {
                 fileURL = nil
                 events.append(.dropped)
             }
+            if detector.takeSustained() { events.append(.sustained) }
             if writeFailed {
                 writeFailed = false
                 file = nil

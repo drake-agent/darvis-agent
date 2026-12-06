@@ -94,6 +94,9 @@ func checkNotchPanel(to directory: URL) async throws {
     let hoverModel = DarvisViewModel(); hoverModel.loadPreview("idle")
     let hoverPanel = NotchPanelController()
     hoverPanel.configure(model: hoverModel)
+    guard hoverPanel.panel?.appearance?.name == .darkAqua else {
+        throw PanelCheckError.failed("Notch window is not dark: its popovers would show white text on a light backing")
+    }
     hoverPanel.setMinimizesWhenIdle(true)
     hoverPanel.show(activate: false)
     let minimalSize = hoverPanel.size

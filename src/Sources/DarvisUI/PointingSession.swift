@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import ImageIO
 import DarvisCore
 #if os(macOS)
 import AppKit
@@ -25,18 +26,40 @@ public struct PointingOutcome: Sendable {
 
 @MainActor enum PointingPicture {
     private static var cache: [String: Image] = [:]
-    static func image(_ path: String) -> Image? {
-        if let cached = cache[path] { return cached }
-        #if os(macOS)
-        guard let picture = NSImage(contentsOfFile: path) else { return nil }
-        let image = Image(nsImage: picture)
-        #else
-        guard let picture = UIImage(contentsOfFile: path) else { return nil }
-        let image = Image(uiImage: picture)
-        #endif
-        if cache.count > 64 { cache.removeAll() }
-        cache[path] = image
+
+    static func image(_ path: String, maxPixels: Int = 1040) -> Image? {
+        let key = "\(maxPixels):\(path)"
+        if let cached = cache[key] { return cached }
+        let url = URL(fileURLWithPath: path)
+        let image: Image
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                image = Image(decorative: cg, scale: 1)
+            } else {
+                #if os(macOS)
+                guard let picture = NSImage(contentsOfFile: path) else { return nil }
+                image = Image(nsImage: picture)
+                #else
+                guard let picture = UIImage(contentsOfFile: path) else { return nil }
+                image = Image(uiImage: picture)
+                #endif
+            }
+        } else {
+            return nil
+        }
+        if cache.count > 96 { cache.removeAll() }
+        cache[key] = image
         return image
+    }
+
+    static func thumbnail(_ path: String) -> Image? {
+        image(path, maxPixels: 160)
     }
 }
 
@@ -51,7 +74,7 @@ package struct PointingThumbnails: View {
             ForEach(attachments) { attachment in
                 ZStack(alignment: .bottomTrailing) {
                     Group {
-                        if let image = PointingPicture.image(attachment.path) { image.resizable().scaledToFill() }
+                        if let image = PointingPicture.thumbnail(attachment.path) { image.resizable().scaledToFill() }
                         else { DarvisTheme.fieldFill }
                     }
                     .frame(width: height * 4 / 3, height: height)
@@ -116,7 +139,7 @@ package struct PointingChip: View {
     package var body: some View {
         Button { showsPicture = attachment != nil } label: {
             HStack(spacing: DarvisSpace.tight.value) {
-                if let attachment, let image = PointingPicture.image(attachment.path) {
+                if let attachment, let image = PointingPicture.thumbnail(attachment.path) {
                     image.resizable().scaledToFill().frame(width: 18, height: 14)
                         .clipShape(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous))
                 } else {

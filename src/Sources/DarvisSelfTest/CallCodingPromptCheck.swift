@@ -120,7 +120,7 @@ struct CallCodingRig {
     let suite = "darvis.selftest.call-coding.\(UUID().uuidString)"
 
     init(preference: String) throws {
-        guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("suite defaults") }
+        guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("suite defaults") }
         defaults.set(preference, forKey: ModelPreferences.codingKey)
         defaults.set(false, forKey: "darvis.voice.repliesEnabled")
         model = DarvisViewModel(client: client, speech: CallCodingSpeechInput(), voiceDefaults: defaults)
@@ -128,7 +128,7 @@ struct CallCodingRig {
         model.projectPath = Self.folder
     }
 
-    func close() { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    func close() { ScratchDefaults.discard(suite) }
 }
 
 @MainActor

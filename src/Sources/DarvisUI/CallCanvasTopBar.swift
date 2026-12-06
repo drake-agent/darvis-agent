@@ -57,15 +57,21 @@ package final class CallStopRoute {
 }
 
 enum CallCanvasTopBarMetrics {
-    static let clearance: CGFloat = 56
+    static let clearance: CGFloat = 64
 }
 
 struct CallCanvasTopBar: View {
     let model: DarvisViewModel
     @Bindable var call: CallWindowState
+    var now: Date = Date()
 
     private var state: CallCanvasTopBarState {
         CallCanvasTopBarState.make(in: model.tasks, since: call.since, skipping: Set(model.callChatRecords.map(\.id)))
+    }
+
+    private var deskSummary: CanvasDesk.Summary {
+        let board = CallCanvasBoardContent(board: call.canvasBoard, tasks: model.tasks, since: call.since, pictures: call.canvasBoardPictures)
+        return CanvasDesk.summary(of: CanvasDesk.deliverables(in: board.jobs, since: board.since, now: now))
     }
 
     var body: some View {
@@ -86,19 +92,41 @@ struct CallCanvasTopBar: View {
 
     @ViewBuilder
     private var leading: some View {
-        if call.canvasBoard != nil {
-            CallCanvasBoardStrip(call: call)
-        } else {
-            Text("통화 · \(call.startedAt.formatted(date: .omitted, time: .shortened))")
-                .font(.caption.weight(.semibold)).foregroundStyle(CallPalette.star).lineLimit(1)
-                .darvisPadding(.horizontal, .compact)
+        HStack(spacing: DarvisSpace.compact.value) {
+            if let onCanvas = call.onCanvas {
+                Button { onCanvas(false) } label: {
+                    HStack(spacing: DarvisSpace.tight.value) {
+                        Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                        Text("통화로").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(CallPalette.star)
+                    .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .tight)
+                    .background(Capsule().fill(CallPalette.line))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("통화 화면으로 돌아가기")
+                .accessibilityLabel("통화로")
+                Rectangle().fill(CallPalette.line).frame(width: 1, height: 14) // design-ok:
+            }
+            if call.canvasBoard != nil {
+                CallCanvasBoardStrip(call: call)
+            } else {
+                Text("통화 · \(call.startedAt.formatted(date: .omitted, time: .shortened))")
+                    .font(.caption.weight(.semibold)).foregroundStyle(CallPalette.star).lineLimit(1)
+                    .darvisPadding(.horizontal, .tight)
+            }
         }
     }
 
     private func trailing(_ state: CallCanvasTopBarState) -> some View {
         HStack(spacing: DarvisSpace.compact.value) {
+            browserToggle
+            modeSwitch
             chip(state)
-            if let counts = state.counts {
+            let countsLine = call.canvasViewMode == .deliverables ? deskSummary.countsText : state.counts
+            if let counts = countsLine {
                 Text(counts).font(.caption.monospacedDigit()).foregroundStyle(CallPalette.silver).lineLimit(1)
             }
             Button { call.stopRoute?.request(.button) } label: {
@@ -113,7 +141,58 @@ struct CallCanvasTopBar: View {
             .disabled(!state.canStop)
             .help("전부 멈춤 · ⌃⌥S")
             .accessibilityLabel("전부 멈춤")
+            if let move = call.onMoveCall {
+                CallNotchButton { move(.lite) }
+            }
         }
+    }
+
+    private var browserToggle: some View {
+        let on = call.canvasBrowser.barOpen || call.canvasBrowser.hasContent
+        let active = call.canvasBrowser.runState.isActive
+        return Button {
+            call.canvasBrowser.barOpen.toggle()
+        } label: {
+            HStack(spacing: DarvisSpace.tight.value) {
+                Image(systemName: "globe")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? CallPalette.browserCursor : (on ? CallPalette.star : CallPalette.dim))
+                Text("브라우저")
+                    .font(.caption.weight(on ? .semibold : .regular))
+                    .foregroundStyle(on ? CallPalette.star : CallPalette.dim)
+                if active {
+                    Circle().fill(CallPalette.browserCursor).frame(width: 6, height: 6) // design-ok:
+                }
+            }
+            .darvisPadding(.horizontal, .compact)
+            .darvisPadding(.vertical, .tight)
+            .background(Capsule().fill(on ? CallPalette.line : Color.clear))
+            .overlay(Capsule().strokeBorder(active ? CallPalette.browserCursor.opacity(DarvisOpacity.half.value) : CallPalette.line))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("l", modifiers: .command)
+        .help("브라우저 열기 · ⌘L")
+        .accessibilityLabel("브라우저")
+    }
+
+    private var modeSwitch: some View {
+        HStack(spacing: DarvisSpace.hairline.value) {
+            ForEach(CanvasViewMode.allCases, id: \.self) { mode in
+                let selected = call.canvasViewMode == mode
+                Button(mode.label) { call.setCanvasViewMode(mode) }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? CallPalette.star : CallPalette.dim)
+                    .darvisPadding(.horizontal, .compact)
+                    .darvisPadding(.vertical, .tight)
+                    .background(Capsule().fill(selected ? CallPalette.line : Color.clear))
+                    .contentShape(Capsule())
+            }
+        }
+        .darvisPadding(.hairline)
+        .background(Capsule().fill(CallPalette.panelOpaque))
+        .overlay(Capsule().strokeBorder(CallPalette.line))
     }
 
     @ViewBuilder

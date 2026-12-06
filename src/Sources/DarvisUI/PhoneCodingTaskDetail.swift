@@ -109,6 +109,9 @@ struct PhoneCodingTaskDetail: View {
         }
         .tint(DarvisTheme.accent(for: scheme))
         .task {
+            if detail == nil, let cached = model.prCards[task.id] {
+                detail = cached
+            }
             await reload()
             if confirmsOnOpen, let pr = detail?.prs.first(where: \.offersMerge) { confirm(pr) }
         }

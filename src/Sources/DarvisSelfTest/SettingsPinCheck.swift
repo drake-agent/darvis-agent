@@ -184,7 +184,7 @@ private final class PinRig: @unchecked Sendable {
     var cards: [String] { lock.withLock { shown } }
 
     init() {
-        let suite = UserDefaults(suiteName: "darvis-settings-pin-\(UUID().uuidString)")!
+        let suite = ScratchDefaults.suite("darvis-settings-pin-\(UUID().uuidString)")!
         self.suite = suite
         let specs: [SettingSpec] = [
             SettingSpec(id: "agent_work_mode", label: "에이전트 작업 모드", risk: .direct, kind: .toggle(defaultValue: false), key: "pin.agent"),

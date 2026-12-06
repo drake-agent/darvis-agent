@@ -136,7 +136,17 @@ package enum XAIRealtimeAPI {
 package final class XAIRealtimeSession {
     package typealias Connect = @MainActor (URLRequest) async throws -> any XAIRealtimeSocket
     package typealias Sleep = @MainActor (Duration) async throws -> Void
-    package nonisolated static let defaultRetryWaits: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+    package typealias Cue = @MainActor () async -> Data?
+    package nonisolated static let defaultRetryWaits: [Duration] = XAIReconnectPolicy.baseWaits
+    package nonisolated static let dropCueText = "잠깐 끊겼어요" // copy:voice
+    package nonisolated static func spokenCue() -> Cue {
+        var rendered: Data?
+        return { @MainActor in
+            if let rendered { return rendered }
+            rendered = await CallSpeechRenderer().render(dropCueText)
+            return rendered
+        }
+    }
 
     package private(set) var state: XAIRealtimeState = .off { didSet { if state != oldValue { onState?(state) } } }
     package private(set) var refusal: (stage: String, message: String)?
@@ -153,6 +163,12 @@ package final class XAIRealtimeSession {
     private let fileSource: HandsFreeFileSource?
     private let retryWaits: [Duration]
     private let sleep: Sleep
+    private let jitter: () -> Double
+    private let cue: Cue?
+    private var reconnectBuffer = XAIReconnectBuffer()
+    private var utterance = XAIUtteranceTracker()
+    private var turns: [XAIRealtimeTurn] = []
+    private var replaying = false
     private var heldKey: String?
     package var holdsKey: Bool { heldKey != nil }
     private var attemptToken = 0
@@ -199,10 +215,13 @@ package final class XAIRealtimeSession {
                  wait: Duration = .seconds(15), voice: String = CloudVoice.voice(.xAI),
                  instructions: String = XAIRealtimeAPI.instructions, tools: [[String: Any]] = [],
                  fileSource: HandsFreeFileSource? = nil, retryWaits: [Duration] = XAIRealtimeSession.defaultRetryWaits,
-                 sleep: @escaping Sleep = { try await Task.sleep(for: $0) }) {
+                 sleep: @escaping Sleep = { try await Task.sleep(for: $0) }, jitter: @escaping () -> Double = { .random(in: 0...1) },
+                 cue: Cue? = XAIRealtimeSession.spokenCue()) {
         self.key = key
         self.retryWaits = retryWaits
         self.sleep = sleep
+        self.jitter = jitter
+        self.cue = cue
         self.connect = connect
         self.wait = wait
         self.voice = voice
@@ -280,6 +299,7 @@ package final class XAIRealtimeSession {
         guard let mic else { return }
         let wasOpen = !mic.muted
         mic.muted = !open
+        if wasOpen, !open { utterance.answered() }
         if wasOpen, !open, let socket {
             Task { try? await XAIRealtimeAPI.transmit(["type": "input_audio_buffer.clear"], on: socket) }
         }
@@ -332,6 +352,7 @@ package final class XAIRealtimeSession {
         stopAudio()
         socket?.close(); socket = nil
         heldKey = nil
+        turns.removeAll()
         state = .off
     }
 
@@ -416,11 +437,13 @@ package final class XAIRealtimeSession {
             guard state.isLive, !heldForRecording(response), !isSilenced(response) else { return }
             guard let delta = event["delta"] as? String, let pcm = Data(base64Encoded: delta), !pcm.isEmpty else { return }
             responseOpen = true
+            if state == .listening { utterance.answered() }
             onReplyAudio?(pcm)
             if state == .listening { state = .speaking; onTrace?("realtime", "speaking") }
             do { try player?.enqueue(pcm) } catch { log.error("realtime playback: \(error.localizedDescription, privacy: .public)") }
         case "response.done":
             onTrace?("realtime", "response.done")
+            utterance.answered()
             let id = (event["response"] as? [String: Any])?["id"] as? String
             responseOpen = false
             if let id { recordingResponses.remove(id) } else { recordingUnknown = false }
@@ -441,6 +464,7 @@ package final class XAIRealtimeSession {
                   toolCalls.insert(call.callID).inserted else { return }
             guard !stoppedResponse(event["response_id"] as? String) else { onTrace?("realtime tool dropped", call.name); return }
             onTrace?("realtime tool", call.name)
+            utterance.answered()
             let socket = self.socket, stopsAtCall = stops
             Task { @MainActor [weak self] in
                 guard let self, self.stops == stopsAtCall else { return }
@@ -450,6 +474,7 @@ package final class XAIRealtimeSession {
                 if !(await self.deliver(XAIRealtimeAPI.toolOutput(callID: call.callID, output: output))) { self.onUndeliveredToolOutput?(output) }
             }
         case "input_audio_buffer.speech_started":
+            utterance.speechStarted(audioStartMs: event["audio_start_ms"] as? Int)
             if uploading && uploadedChunks > chunksAtStop {
                 onTrace?("realtime", "speech started")
                 silencingNext = false
@@ -457,6 +482,11 @@ package final class XAIRealtimeSession {
                 onTrace?("realtime", "speech started (before stop)")
             }
             if state == .speaking { silenceOutput(); state = .listening }
+        case "conversation.item.input_audio_transcription.completed":
+            remember(.heard, event["transcript"] as? String)
+        case "response.output_audio_transcript.done", "response.audio_transcript.done":
+            guard !stoppedResponse(event["response_id"] as? String) else { return }
+            remember(.said, event["transcript"] as? String)
         case "error":
             let error = event["error"] as? [String: Any]
             let code = (error?["code"] as? String) ?? (error?["type"] as? String) ?? "unknown"
@@ -481,9 +511,16 @@ package final class XAIRealtimeSession {
         guard state.isLive, !text.isEmpty else { return false }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if !(await self.deliver(XAIRealtimeAPI.note(text))) { self.onUndeliveredToolOutput?(text) }
+            if await self.deliver(XAIRealtimeAPI.note(text)) { self.remember(.note, "[Darvis 알림] " + text) } // copy:prompt
+            else { self.onUndeliveredToolOutput?(text) }
         }
         return true
+    }
+
+    private func remember(_ kind: XAIRealtimeTurn.Kind, _ text: String?) {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+        turns.append(XAIRealtimeTurn(kind, text))
+        if turns.count > XAIReconnectPolicy.replayTurns * 2 { turns.removeFirst(turns.count - XAIReconnectPolicy.replayTurns) }
     }
 
     private func stoppedResponse(_ response: String?) -> Bool {
@@ -541,16 +578,36 @@ package final class XAIRealtimeSession {
         log.notice("xAI realtime socket dropped; reconnecting")
         timer?.cancel(); timer = nil
         receiving?.cancel(); receiving = nil
-        stopAudio()
+        let open = utterance.openUtterance
+        reconnectBuffer.prepend(open, epoch: mic?.epoch ?? 0)
+        resendsUtterance = !open.isEmpty
+        resentLast = open.last
+        utterance.newSession()
+        player?.stop()
+        resetResponses()
         socket?.close(); socket = nil
         answerRequested = false; answerAfterResponse = false
+        replaying = false
         run?.cancel()
         state = .reconnecting(attempt: 1)
+        playCue()
         run = Task { [weak self] in await self?.reconnect(key) }
     }
 
+    private var resendsUtterance = false
+    private var resentLast: Data?
+
+    private func playCue() {
+        guard let cue else { return }
+        Task { @MainActor [weak self] in
+            guard let pcm = await cue(), !pcm.isEmpty, let self, case .reconnecting = self.state, let player = self.player else { return }
+            do { try player.enqueue(pcm); player.finish {} } catch { self.log.error("realtime cue: \(error.localizedDescription, privacy: .public)") }
+            self.onTrace?("realtime", "drop cue played")
+        }
+    }
+
     private func reconnect(_ key: String) async {
-        for (index, delay) in retryWaits.enumerated() {
+        for (index, delay) in XAIReconnectPolicy.jittered(retryWaits, unit: jitter).enumerated() {
             let attempt = index + 1
             state = .reconnecting(attempt: attempt)
             onTrace?("realtime", "reconnecting \(attempt)")
@@ -562,7 +619,7 @@ package final class XAIRealtimeSession {
             case .live:
                 attemptConnect = nil
                 onTrace?("realtime", "reconnected")
-                startAudio()
+                await resumeAfterReconnect()
                 return
             case .refused(let reason, let stage, let message):
                 discardAttempt()
@@ -625,6 +682,27 @@ package final class XAIRealtimeSession {
         continuation.resume(returning: outcome)
     }
 
+    private func resumeAfterReconnect() async {
+        guard let socket else { return }
+        guard mic != nil else { reconnectBuffer.removeAll(); startAudio(); return }
+        replaying = true
+        state = .listening
+        onTrace?("realtime", "listening")
+        for item in XAIReconnectPolicy.replay(turns, resendingAudio: resendsUtterance) {
+            guard self.socket === socket, state.isLive else { return }
+            do { try await XAIRealtimeAPI.transmit(item, on: socket) } catch {
+                guard self.socket === socket, state.isLive else { return }
+                replaying = false
+                dropped()
+                return
+            }
+        }
+        guard self.socket === socket else { return }
+        replaying = false
+        resendsUtterance = false
+        onTrace?("realtime", "history replayed")
+    }
+
     private func discardAttempt() {
         attemptToken += 1
         attemptConnect?.cancel(); attemptConnect = nil
@@ -633,8 +711,35 @@ package final class XAIRealtimeSession {
         socket?.close(); socket = nil
     }
 
+    private func resetResponses() {
+        currentResponse = nil; silencedResponses.removeAll(); silencingUnknown = false; responseOpen = false
+        silencingNext = false; silencingEndsOnUnmute = false; chunksAtStop = 0
+        recordingResponses.removeAll(); recordingUnknown = false
+    }
+
+    private func sendBuffered(epoch mic: XAIRealtimeMic) async {
+        while state.isLive, !replaying, uploading, let socket {
+            let epoch = mic.epoch
+            guard let pcm = reconnectBuffer.next(epoch: epoch) else { return }
+            utterance.uploaded(pcm)
+            uploadedChunks += 1
+            let sent: Bool
+            do { try await XAIRealtimeAPI.transmit(XAIRealtimeAPI.append(pcm), on: socket); sent = true } catch { sent = false }
+            guard self.socket === socket else {
+                if resentLast != pcm { reconnectBuffer.putBack(pcm, epoch: epoch) }
+                return
+            }
+            guard sent else {
+                let covered = utterance.openUtterance.last == pcm
+                if !covered { reconnectBuffer.putBack(pcm, epoch: epoch) }
+                if state.isLive { dropped() }
+                return
+            }
+        }
+    }
+
     private func startAudio() {
-        guard let socket else { return }
+        guard socket != nil else { return }
         let (stream, continuation) = AsyncStream<XAIRealtimeMic.Chunk>.makeStream(bufferingPolicy: .bufferingNewest(200))
         audioOut = continuation
         player = VoiceAudioPlayer(startFrames: 4_800)
@@ -644,11 +749,8 @@ package final class XAIRealtimeSession {
         sending = Task { [weak self] in
             for await chunk in stream {
                 guard let self, self.uploading, chunk.epoch == mic.epoch else { continue }
-                do { try await XAIRealtimeAPI.transmit(XAIRealtimeAPI.append(chunk.pcm), on: socket) } catch {
-                    if self.socket === socket, self.state.isLive { self.dropped() }
-                    return
-                }
-                self.uploadedChunks += 1
+                self.reconnectBuffer.append(chunk.pcm, epoch: chunk.epoch)
+                await self.sendBuffered(epoch: mic)
             }
         }
         do {
@@ -670,7 +772,8 @@ package final class XAIRealtimeSession {
     }
 
     package func inputConfigurationChanged() {
-        guard state.isLive, let mic, !mic.isRunning else { return }
+        let reconnecting: Bool = { if case .reconnecting = state { return true }; return false }()
+        guard state.isLive || reconnecting, let mic, !mic.isRunning else { return }
         if Date().timeIntervalSince(micStartedAt) < 1, deferredRestart == nil {
             deferredRestart = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1.1))
@@ -699,163 +802,11 @@ package final class XAIRealtimeSession {
         audioOut?.finish(); audioOut = nil
         sending?.cancel(); sending = nil
         player?.stop(); player = nil
-        currentResponse = nil; silencedResponses.removeAll(); silencingUnknown = false; responseOpen = false
-        silencingNext = false; silencingEndsOnUnmute = false; chunksAtStop = 0
-        recordingResponses.removeAll(); recordingUnknown = false
+        resetResponses()
+        reconnectBuffer.removeAll(); utterance.newSession(); replaying = false; resendsUtterance = false; resentLast = nil
         if let arbiterObservation { MicrophoneArbiter.shared.stopObserving(arbiterObservation); self.arbiterObservation = nil }
         if claimed { MicrophoneArbiter.shared.release("realtime"); claimed = false }
     }
 }
 
-final class XAIRealtimeMic: @unchecked Sendable {
-    private let engine = AVAudioEngine()
-    private let source: HandsFreeFileSource?
-    struct Chunk: Sendable { let pcm: Data; let epoch: Int }
-    private let output: (Chunk) -> Void
-    private let lock = NSLock()
-    private var converter: AVAudioConverter?
-    private var converterInput: AVAudioFormat?
-    private var pending = Data()
-    private var hasTap = false
-    private var _muted = false
-    private var _epoch = 0
-    var muted: Bool {
-        get { lock.withLock { _muted } }
-        set { lock.withLock { if newValue, !_muted { _epoch += 1 }; _muted = newValue; if newValue { pending.removeAll() } } }
-    }
-    var epoch: Int { lock.withLock { _epoch } }
-    private let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(XAIRealtimeAPI.sampleRate), channels: 1, interleaved: true)!
-    private static let chunkBytes = XAIRealtimeAPI.sampleRate / 10 * 2
-
-    init(source: HandsFreeFileSource?, output: @escaping (Chunk) -> Void) {
-        self.source = source
-        self.output = output
-    }
-
-    func start() throws {
-        if let source {
-            source.attach { [weak self] buffer, _ in self?.receive(buffer) }
-            return
-        }
-        guard AVCaptureDevice.default(for: .audio) != nil else { throw HandsFreeFailure.microphone }
-        let input = engine.inputNode
-        try? input.setVoiceProcessingEnabled(true)
-        let format = input.outputFormat(forBus: 0)
-        let hardware = input.inputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0, hardware.sampleRate > 0, hardware.channelCount > 0 else {
-            try? input.setVoiceProcessingEnabled(false)
-            throw HandsFreeFailure.microphone
-        }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in self?.receive(buffer) }
-        hasTap = true
-        engine.prepare()
-        do { try engine.start() } catch { stop(); throw error }
-    }
-
-    var engineObject: AVAudioEngine? { source == nil ? engine : nil }
-    var isRunning: Bool { source.map { $0.isAttached } ?? engine.isRunning }
-
-    func stop() {
-        if let source { source.detach() }
-        if hasTap { engine.inputNode.removeTap(onBus: 0); hasTap = false }
-        engine.stop()
-        if source == nil, engine.inputNode.isVoiceProcessingEnabled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
-        lock.withLock { pending.removeAll() }
-    }
-
-    private func receive(_ raw: AVAudioPCMBuffer) {
-        guard let mono = HandsFreeAudio.mono(raw) else { return }
-        MicLevel.shared.feed(mono)
-        let (chunks, epoch): ([Data], Int) = lock.withLock {
-            if converterInput != mono.format {
-                converter = AVAudioConverter(from: mono.format, to: target)
-                converterInput = mono.format
-            }
-            guard !_muted, let converter else { return ([], _epoch) }
-            let capacity = AVAudioFrameCount(Double(mono.frameLength) * target.sampleRate / mono.format.sampleRate) + 64
-            guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return ([], _epoch) }
-            var given = false
-            var error: NSError?
-            _ = converter.convert(to: out, error: &error) { _, status in
-                if given { status.pointee = .noDataNow; return nil }
-                given = true
-                status.pointee = .haveData
-                return mono
-            }
-            guard out.frameLength > 0, let samples = out.int16ChannelData?[0] else { return ([], _epoch) }
-            pending.append(Data(bytes: samples, count: Int(out.frameLength) * 2))
-            var ready: [Data] = []
-            while pending.count >= Self.chunkBytes {
-                ready.append(pending.prefix(Self.chunkBytes))
-                pending.removeFirst(Self.chunkBytes)
-            }
-            return (ready, _epoch)
-        }
-        for chunk in chunks { output(Chunk(pcm: Data(chunk), epoch: epoch)) }
-    }
-}
-
-package enum XAIRealtimeSockets {
-    package static var alive: Int { counter.withLock { $0 } }
-    static let counter = OSAllocatedUnfairLock(initialState: 0)
-}
-
-final class URLSessionRealtimeSocket: NSObject, XAIRealtimeSocket, URLSessionWebSocketDelegate, @unchecked Sendable {
-    override init() { XAIRealtimeSockets.counter.withLock { $0 += 1 }; super.init() }
-    deinit { XAIRealtimeSockets.counter.withLock { $0 -= 1 } }
-    private let lock = NSLock()
-    private var session: URLSession!
-    private var task: URLSessionWebSocketTask!
-    private var opened: CheckedContinuation<Void, Error>?
-
-    static func open(_ request: URLRequest) async throws -> any XAIRealtimeSocket {
-        let socket = URLSessionRealtimeSocket()
-        socket.session = URLSession(configuration: .ephemeral, delegate: socket, delegateQueue: nil)
-        socket.task = socket.session.webSocketTask(with: request)
-        socket.task.maximumMessageSize = 16 * 1_024 * 1_024
-        do {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    socket.lock.withLock { socket.opened = continuation }
-                    socket.task.resume()
-                }
-            } onCancel: { socket.close() }
-        } catch {
-            socket.close()
-            throw error
-        }
-        return socket
-    }
-
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        resumeOpen(.success(()))
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let status = (task.response as? HTTPURLResponse)?.statusCode
-        if let status, status != 101 { resumeOpen(.failure(XAIRealtimeFailure.http(status))) }
-        else { resumeOpen(.failure(error ?? URLError(.networkConnectionLost))) }
-    }
-
-    private func resumeOpen(_ result: Result<Void, Error>) {
-        let continuation: CheckedContinuation<Void, Error>? = lock.withLock { let c = opened; opened = nil; return c }
-        continuation?.resume(with: result)
-    }
-
-    func send(_ text: String) async throws { try await task.send(.string(text)) }
-
-    func receive() async throws -> String {
-        switch try await task.receive() {
-        case .string(let text): return text
-        case .data(let data): return String(decoding: data, as: UTF8.self)
-        @unknown default: return ""
-        }
-    }
-
-    func close() {
-        task?.cancel(with: .normalClosure, reason: nil)
-        session?.invalidateAndCancel()
-        resumeOpen(.failure(CancellationError()))
-    }
-}
 #endif

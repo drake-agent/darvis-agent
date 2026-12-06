@@ -33,20 +33,22 @@ private func runtimeP1R1() async throws {
             let model = DarvisViewModel(client: client)
             if durable { try model.callJobs.configurePersistence(directory: directory) }
             model.isConnected = true
+            model.callSubmitDelayScale = 0.01
             let seed = model.callJobs.add(text: "previous research")
             let previous = TaskRecord(kind: .conversation, title: "previous", prompt: "previous", target: "Darvis", status: .completed)
             model.callJobs.bind(id: seed.id, taskID: previous.id, requestID: previous.requestID)
             _ = model.callJobs.apply(previous)
             guard let id = model.launchCallJob("부산 날씨 알려줘") else { throw CheckError.failed("runtime-p1: R1 \(label): job did not start") }
-            try await runtimeP1Wait("R1 \(label): submit returned") { client.submits == 1 && client.returned }
+            try await runtimeP1Wait("R1 \(label): submit returned") { client.submits >= 1 && client.returned }
             for _ in 0..<20 { await Task.yield() }
             try await Task.sleep(for: .milliseconds(50))
             let job = model.callJobs.job(id)
             guard creates else {
-                guard job?.state == .failed else {
-                    throw CheckError.failed("runtime-p1: R1 \(label): a submit that created nothing still fails the job (\(String(describing: job?.state)))")
+                try await runtimeP1Wait("R1 \(label): failed after the retries") { model.callJobs.job(id)?.state == .failed }
+                guard client.submits == CallSubmitRetry.delays.count + 1 else {
+                    throw CheckError.failed("runtime-p1: R1 \(label): every try goes before the job fails (\(client.submits))")
                 }
-                print("PASS: runtime-p1 R1 \(label): the job fails as before")
+                print("PASS: runtime-p1 R1 \(label): the job fails after \(client.submits) tries, as before")
                 continue
             }
             guard let record = client.records.first, job?.taskID == record.id, job?.state != .failed else {

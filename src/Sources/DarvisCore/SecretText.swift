@@ -319,6 +319,9 @@ public enum SecretText {
     static let commandFlag = try! NSRegularExpression(pattern:
         #"(?i)(?<![A-Za-z0-9_-])(['"]?+)--(?:token|api[-_]?key|access[-_]token|auth[-_]token|password|passwd|secret|client[-_]secret)\1(?:=|(?:[ \t]++|\\\r?+\n)++)(?!\[비밀 정보 뺌\][ \t]*+(?:\r|\n|\z))(?<s>[^\r\n])"#)
 
+    public static let commandFlagInCode =
+        #"(?i)((?<![A-Za-z0-9_-])['"]?+--(?:token|api[-_]?key|access[-_]token|auth[-_]token|password|passwd|secret|client[-_]secret)['"]?+)(?:(?:\h*+`++)++\h*+|\h++)(?=[^\s`])"#
+
     public static func scrubCommand(_ text: String) -> String {
         let scrubbed = text
         let units = Array(scrubbed.utf16)

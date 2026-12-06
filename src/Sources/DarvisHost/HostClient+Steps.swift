@@ -5,7 +5,7 @@ import DarvisCore
 extension HostClient {
     func appendStep(_ step: AgentStep, to id: UUID, logs: Bool) {
         TraceRecorder.shared.record(.init(trace: id, kind: .agentStep, source: "host", name: step.tool,
-                                          text: "\(step.kind.rawValue) \(step.detail)"))
+                                          text: "\(step.kind.rawValue) \(step.detail)", call: step.callID))
         trackLive(id)
         var steps = liveSteps[id, default: []]
         steps.append(step)

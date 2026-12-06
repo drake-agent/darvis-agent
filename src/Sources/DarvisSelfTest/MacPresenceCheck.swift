@@ -299,7 +299,7 @@ extension SelfTest {
         let reads = SettingReads()
         let turnedOff = MomentContext(probes: FakeMomentProbes(), ownBundleID: "app.darvis", enabled: { reads.next() == 1 })
         try require(await turnedOff.capture() == nil, "the setting turned off while the probes ran sends nothing from that read")
-        let defaults = UserDefaults(suiteName: "darvis-moment-\(UUID())")!
+        let defaults = ScratchDefaults.suite("darvis-moment-\(UUID())")!
         try require(MomentContext.isEnabled(defaults), "setting defaults to on")
         defaults.set(false, forKey: MomentContext.enabledKey)
         try require(!MomentContext.isEnabled(defaults), "setting off is read")

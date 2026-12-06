@@ -259,11 +259,24 @@ public final class AddresseeGate {
         return line.id
     }
 
+    @discardableResult
+    public func recordKept(_ text: String, reason: String) -> UUID {
+        let line = Line(text: text, state: .ignored(reason), heardAt: now())
+        append(line)
+        heardCount += 1
+        changed()
+        return line.id
+    }
+
     public func addReply(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         append(Line(text: words, state: .reply, heardAt: now()))
         changed()
+    }
+
+    public static func wasPressed(_ state: Line.State) -> Bool {
+        state == .sent(AddresseeReason.sentByMe) || state == .sent(AddresseeReason.confirmed)
     }
 
     public func sendLine(_ id: UUID) {

@@ -56,12 +56,14 @@ extension SelfTest {
         for index in 0..<5 { expected += Data(repeating: UInt8(index), count: 4096) }
         try require(pcm == expected, "the phone receives every PCM byte in order over real TLS")
         try require(await MainActor.run { voice.started } == ["오늘은 맑아요."], "the Mac voice got exactly the sentence")
-        do { _ = try await remote.speechRead(id, offset: 0); throw CheckError.failed("finished sentence still readable") }
-        catch DarvisError.transport { print("PASS: a finished sentence is released") }
+        let again = try await remote.speechRead(id, offset: 0)
+        try require(again.pcm == expected && again.done, "a finished sentence can be read again until the next one starts")
 
         let cancelled = UUID()
         await MainActor.run { voice.chunks = 50 }
         try await remote.speechStart("길게 말하는 문장이에요.", requestID: cancelled)
+        do { _ = try await remote.speechRead(id, offset: 0); throw CheckError.failed("finished sentence still readable") }
+        catch DarvisError.transport { print("PASS: a finished sentence is released when the next one starts") }
         _ = try await remote.speechRead(cancelled, offset: 0)
         try await remote.speechCancel(cancelled)
         try require(await MainActor.run { voice.cancelled } >= 1, "cancel from the phone stops the Mac voice")
@@ -71,6 +73,19 @@ extension SelfTest {
         try await remote.speechStart("실패하는 문장.", requestID: broken)
         do { _ = try await remote.speechRead(broken, offset: 0); throw CheckError.failed("failed voice reported success") }
         catch DarvisError.transport { print("PASS: a voice failure before audio reaches the phone as an error") }
+
+        let partial = UUID()
+        await MainActor.run { voice.chunks = 2; voice.fails = true }
+        try await remote.speechStart("반쯤 실패하는 문장.", requestID: partial)
+        var partialPCM = Data(); var partialDone = false; var partialFailed = false
+        for _ in 0..<40 where !partialDone && !partialFailed {
+            do {
+                let part = try await remote.speechRead(partial, offset: partialPCM.count)
+                partialPCM += part.pcm; partialDone = part.done
+            } catch DarvisError.transport { partialFailed = true }
+        }
+        try require(partialPCM.count == 2 * 4096 && partialFailed && !partialDone,
+                    "a voice that fails part way hands over its audio and then the failure (not done)")
 
         let tooLong = String(repeating: "가", count: 2001)
         do { try await remote.speechStart(tooLong, requestID: UUID()); throw CheckError.failed("oversize text accepted") }

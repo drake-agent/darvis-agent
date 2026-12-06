@@ -47,9 +47,6 @@ func require(_ value: Bool, _ label: String) throws {
         }
         if CommandLine.arguments.contains("--list-modes") { listModes(); return }
         if try await runFirstMode(slot: 0) { return }
-        if let index = CommandLine.arguments.firstIndex(of: "--answer-reactions-render"), CommandLine.arguments.count > index + 1 {
-            try await answerReactionsRender(to: URL(fileURLWithPath: CommandLine.arguments[index + 1])); return
-        }
         if try await runFirstMode(slot: 1) { return }
         if try await runFirstMode(slot: 2) { return }
         if try await runFirstMode(slot: 3) { return }
@@ -233,6 +230,7 @@ func require(_ value: Bool, _ label: String) throws {
         try await workReceiptWriteCheck()
         try await taskDetailCheck()
         try await prCICardCheck()
+        try await chatStatusCardCheck()
         try await prLineNoteCheck()
         try await plateOffersCheck()
         try await triggersCheck()
@@ -249,6 +247,8 @@ func require(_ value: Bool, _ label: String) throws {
         try canvasTextMarkCheck()
         try await cardWorktreeCheck()
         try await taskIndexCheck()
+        try detachedDockCheck()
+        try await composerModeCheck()
         try audioPathCheck()
         try await planUsageCheck()
         try await screenLeaseCheck()
@@ -301,6 +301,7 @@ func require(_ value: Bool, _ label: String) throws {
         try await liveCodexSessionsCheck()
         try await attentionCheck()
         try await darvisSelfCheck()
+        try await scratchDefaultsCheck()
         print("DARVIS_SELFTEST_OK")
     }
 
@@ -326,7 +327,7 @@ func require(_ value: Bool, _ label: String) throws {
             if method == 'initialized': continue
             if method == 'initialize': result = {'userAgent': 'synthetic'}
             elif method == 'thread/start':
-                assert value['params']['sandbox'] == 'read-only'
+                assert value['params'].get('permissions') == 'darvis' and 'sandbox' not in value['params']
                 assert value['params']['approvalPolicy'] == 'on-request'
                 result = {'thread': {'id': 'test-thread'}}
             elif method == 'turn/start': result = {'turn': {'id': 'test-turn'}}

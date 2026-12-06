@@ -75,6 +75,9 @@ private struct PushSync: Equatable {
 
 @main
 struct DarvisPhoneApp: App {
+    static let cachedPushEnvironment: String = PhoneAgentPush.environment(
+        profile: Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) }
+    )
     @UIApplicationDelegateAdaptor(PhonePushDelegate.self) private var pushDelegate
     @State private var pairing = PhonePairing()
     @State private var lastWidgetSnapshot: WidgetSnapshot?
@@ -88,14 +91,16 @@ struct DarvisPhoneApp: App {
     @State private var showDecision = false
     @State private var previewInbox = false
     @State private var deskDismissed = false
-    @State private var deskCall = false
+    @State private var activeCall = false
+    @State private var jumpToTaskRequest: ConversationScrollRequest?
+    @State private var pendingSettingsTool: PhonePairingView.ToolDestination?
     @State private var callWork = CallWorkKeeper()
     @State private var callPush = CallPush()
     @State private var notificationAsk = NotificationPermissionAsk()
     @State private var activityRunner = TaskActivityRunner()
     @State private var fold: PhoneFold = .flat
     @State private var focusedTask: UUID?
-    @AppStorage(PhonePrefs.deskFaceKey) private var deskFace = true
+    @AppStorage(PhonePrefs.deskFaceKey) private var deskFace = PhonePrefs.deskFaceDefault
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -107,10 +112,10 @@ struct DarvisPhoneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PhoneWidthReader { regularWidth in GeometryReader { geometry in
-                let landscape = fold == .flat && deskFace && geometry.size.width > geometry.size.height
+            PhoneWidthReader { regularSplit in GeometryReader { geometry in
+                let landscape = fold == .flat && !regularSplit && deskFace && geometry.size.width > geometry.size.height
                 let layout = fold == .flat
-                    ? PhoneLayout.decide(regularWidth: regularWidth, width: geometry.size.width,
+                    ? PhoneLayout.decide(regularWidth: regularSplit, regularHeight: regularSplit, width: geometry.size.width,
                                          height: geometry.size.height, deskFacePref: deskFace, deskDismissed: deskDismissed)
                     : .single
                 ZStack {
@@ -119,12 +124,12 @@ struct DarvisPhoneApp: App {
                     }
                     if layout == .deskFace {
                         DarvisDeskMode(model: pairing.model, onExit: { deskDismissed = true },
-                                       onCall: { deskCall = true })
+                                       onCall: pairing.computers.isEmpty ? nil : { activeCall = true })
                             .environment(\.colorScheme, .dark)
                             .transition(.opacity)
                     }
                 }
-                .darvisPhoneCall(model: pairing.model, isPresented: $deskCall)
+                .darvisPhoneCall(model: pairing.model, isPresented: $activeCall)
                 .animation(.easeInOut(duration: 0.25), value: layout == .deskFace)
                 .onChange(of: landscape) { _, now in if !now { deskDismissed = false } }
                 .readsHinge($fold)
@@ -148,11 +153,24 @@ struct DarvisPhoneApp: App {
                 .id(pairing.selectedID)
                 .phoneTheme()
                 .disabled(pairing.isBusy)
-                .sheet(isPresented: $pairing.showSettings) {
-                    PhonePairingView(pairing: pairing).phoneTheme()
+                .sheet(isPresented: $pairing.showSettings, onDismiss: {
+                    if let destination = pendingSettingsTool {
+                        pendingSettingsTool = nil
+                        switch destination {
+                        case .thoughts: pairing.showThoughts = true
+                        case .pages: pairing.showPages = true
+                        case .guide: pairing.showGuide = true
+                        }
+                    }
+                    pairing.flushPendingPresentation()
+                }) {
+                    PhonePairingView(pairing: pairing, onOpenTool: { pendingSettingsTool = $0 }).phoneTheme()
                 }
                 .sheet(isPresented: $showTaskList) {
-                    PhoneTaskListSheet(model: pairing.model, inbox: agentInbox, onClose: { showTaskList = false }).phoneTheme()
+                    PhoneTaskListSheet(model: pairing.model, inbox: agentInbox, onClose: { showTaskList = false },
+                                       onJumpToTask: { id in
+                                           jumpToTaskRequest = ConversationScrollRequest(taskID: id, serial: (jumpToTaskRequest?.serial ?? 0) + 1)
+                                       }).phoneTheme()
                 }
                 .fullScreenCover(isPresented: $pairing.showThoughts) {
                     PhoneThoughtsView(thoughts: pairing.thoughts, onClose: { pairing.showThoughts = false }).phoneTheme()
@@ -160,14 +178,14 @@ struct DarvisPhoneApp: App {
                 .fullScreenCover(isPresented: $pairing.showPages) {
                     PhonePagesView(pages: pairing.pages, onClose: { pairing.showPages = false }).phoneTheme()
                 }
-                .fullScreenCover(isPresented: $pairing.showGuide) {
+                .fullScreenCover(isPresented: $pairing.showGuide, onDismiss: { pairing.flushPendingPresentation() }) {
                     PhoneUsageGuideView(onClose: {
                         UserDefaults.standard.set(true, forKey: PhoneUsageGuide.seenKey)
                         pairing.showGuide = false
                     }, pairAction: pairing.computers.isEmpty ? {
                         UserDefaults.standard.set(true, forKey: PhoneUsageGuide.seenKey)
+                        pairing.pendingPresentation = { pairing.showSettings = true }
                         pairing.showGuide = false
-                        Task { try? await Task.sleep(for: .milliseconds(450)); pairing.showSettings = true }
                     } : nil)
                 }
                 .task {
@@ -193,7 +211,8 @@ struct DarvisPhoneApp: App {
                     guard read != nil, !pairing.model.isDemo, let mac = pairing.selectedID,
                           let target = pairing.activityTarget(mac) else { return }
                     let records = pairing.model.tasks
-                    Task { await pairing.taskActivity.seen(records, mac: mac, target: target) }
+                    let waiting = taskAttentionCount > 0 ? min(taskAttentionCount, 99) : nil
+                    Task { await pairing.taskActivity.seen(records, mac: mac, target: target, waitingCount: waiting) }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await pairing.taskActivity.resync() } }
@@ -232,7 +251,7 @@ struct DarvisPhoneApp: App {
                     }
                 }
                 .onChange(of: pairing.selectedID) { _, _ in
-                    usage = nil; agentInbox.updatePhone(nil); showTaskList = false
+                    usage = nil; agentInbox.updatePhone(nil); showTaskList = false; jumpToTaskRequest = nil
                     if !isSimulatorPreview { today.dropEvents() }
                 }
                 .task(id: UsageAsk(active: scenePhase == .active, computer: pairing.selectedID)) {
@@ -268,13 +287,25 @@ struct DarvisPhoneApp: App {
                     agentInbox.decide = { ask, decision in await model.decidePairedPermission(ask, decision) }
                     courier.select(computer)
                     courier.send = { id, answer in try await model.answerPairedCourier(id, answer) }
+                    var inboxServed = false
                     while !Task.isCancelled {
-                        let view = await model.pairedAgentInbox()
-                        let courierAsks = view != nil ? await model.pairedCourierAsks() : nil
+                        let view: AgentInbox.PhoneView?
+                        let courierAsks: [CourierPhone.Item]?
+                        if inboxServed {
+                            async let nextView = model.pairedAgentInbox()
+                            async let nextCourier = model.pairedCourierAsks()
+                            let pair = await (nextView, nextCourier)
+                            view = pair.0
+                            courierAsks = pair.0 != nil ? pair.1 : nil
+                        } else {
+                            view = await model.pairedAgentInbox()
+                            courierAsks = view != nil ? await model.pairedCourierAsks() : nil
+                        }
+                        inboxServed = view != nil
                         guard !Task.isCancelled, pairing.selectedID == computer else { return }
                         if !previewInbox { agentInbox.updatePhone(view) }
                         courier.update(courierAsks)
-                        if let computer { await pairing.agentPush.inboxPolled(computer, served: view != nil, macs: pairing.pushMacs) }
+                        if let computer { await pairing.agentPush.inboxPolled(computer, served: inboxServed, macs: pairing.pushMacs) }
                         do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     }
                 }
@@ -304,31 +335,44 @@ struct DarvisPhoneApp: App {
         }
     }
 
+    private var taskAttentionCount: Int {
+        DecisionTray.snapshot(.init(
+            tasks: pairing.model.tasks,
+            asks: agentInbox.asks,
+            sessions: agentInbox.summary.waiting,
+            dasks: DarvisProfile.isGuest ? [] : DasksTurnsModel.shared.turns
+        )).count
+    }
+
+    private var taskBadgeCount: Int {
+        let attention = taskAttentionCount
+        if attention > 0 { return attention }
+        return pairing.model.tasks.filter { $0.kind != .conversation && !$0.status.isTerminal }.count
+    }
+
+    private var startCallAction: (() -> Void)? {
+        pairing.computers.isEmpty ? nil : { activeCall = true }
+    }
+
     private var conversation: some View {
         DarvisConversationView(model: pairing.model, computerAddress: pairing.selectedComputer?.address,
                                onSelectComputer: { pairing.showSettings = true }, today: today,
-                               chatCards: chatCards, onOpenMemo: openMemo)
-            .safeAreaInset(edge: .top) {
-                VStack(spacing: 0) {
-                    PhoneCourierCard(model: courier)
-                    PhoneAgentInboxBanner(inbox: agentInbox, onOpen: { showTaskList = true })
-                }
-            }
+                               scrollRequest: jumpToTaskRequest, chatCards: chatCards, onOpenMemo: openMemo,
+                               onCall: startCallAction, onTasks: { showTaskList = true },
+                               taskBadgeCount: taskBadgeCount, taskBadgeUrgent: taskAttentionCount > 0,
+                               inbox: agentInbox, courier: courier)
     }
 
     @ViewBuilder private func foldScreen(size: CGSize, split: Bool) -> some View {
         switch fold {
         case .flat:
-            PhoneDuoSplit(model: pairing.model, inbox: agentInbox, showsList: split) { request in
+            PhoneDuoSplit(model: pairing.model, inbox: agentInbox, showsList: split, scrollRequest: $jumpToTaskRequest) { request in
                 DarvisConversationView(model: pairing.model, computerAddress: pairing.selectedComputer?.address,
                                        onSelectComputer: { pairing.showSettings = true }, today: today,
-                                       scrollRequest: request, chatCards: chatCards, onOpenMemo: openMemo)
-                    .safeAreaInset(edge: .top) {
-                        VStack(spacing: 0) {
-                            PhoneCourierCard(model: courier)
-                            PhoneAgentInboxBanner(inbox: agentInbox, onOpen: split ? nil : { showTaskList = true })
-                        }
-                    }
+                                       scrollRequest: request, chatCards: chatCards, onOpenMemo: openMemo,
+                                       onCall: startCallAction, onTasks: split ? nil : { showTaskList = true },
+                                       taskBadgeCount: taskBadgeCount, taskBadgeUrgent: taskAttentionCount > 0,
+                                       inbox: agentInbox, courier: courier)
             }
         case .closed:
             HStack(spacing: 0) {
@@ -363,12 +407,12 @@ struct DarvisPhoneApp: App {
 
     private var halfFace: some View {
         DarvisDeskMode(model: pairing.model, onExit: { deskDismissed = true },
-                       onCall: pairing.computers.isEmpty ? nil : { deskCall = true })
+                       onCall: startCallAction)
             .environment(\.colorScheme, .dark)
     }
 
     @ViewBuilder private var openMiddle: some View {
-        if let id = focusedTask, let task = pairing.model.tasks.first(where: { $0.id == id }) {
+        if let id = focusedTask, let task = pairing.model.task(id: id) {
             NavigationStack {
                 DarvisConversationView(model: pairing.model, showsHeader: false, presentsPrompts: true, focusedTaskID: id,
                                        chatCards: chatCards, onOpenMemo: openMemo)
@@ -387,7 +431,7 @@ struct DarvisPhoneApp: App {
 
     private func rail(tasks: Bool) -> some View {
         PhoneDuoRail(model: pairing.model, waiting: agentInbox.summary.waiting.count,
-                     onCall: pairing.computers.isEmpty ? nil : { deskCall = true },
+                     onCall: startCallAction,
                      onTasks: tasks ? { showTaskList = true } : nil,
                      onThoughts: pairing.thoughts.supports ? { pairing.showThoughts = true } : nil,
                      onPages: pairing.pages.supports ? { pairing.showPages = true } : nil,
@@ -432,8 +476,7 @@ struct DarvisPhoneApp: App {
         push.isInFront = { UIApplication.shared.applicationState == .active }
         push.registerRemote = { UIApplication.shared.registerForRemoteNotifications() }
         push.selected = { [pairing] in pairing.selectedID }
-        push.environment = PhoneAgentPush.environment(
-            profile: Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) })
+        push.environment = Self.cachedPushEnvironment
         let pairing = pairing
         pushDelegate.onToken = { token in Task { @MainActor in await push.tokenChanged(token, macs: pairing.pushMacs) } }
     }
@@ -507,6 +550,32 @@ struct DarvisPhoneApp: App {
                                   createdAt: now.addingTimeInterval(-120), updatedAt: now.addingTimeInterval(-30))
             pairing.model.tasks.append(task)
             pairing.model.previewPRCard = (task.id, pr == "red")
+        }
+        if let chat = environment["DARVIS_PHONE_CHAT"], ["dasks", "mac"].contains(chat) {
+            resignKeyboardSoon()
+            let now = Date()
+            let question = chat == "dasks" ? "지금 Darvis 카드 어디까지 왔어?" : "맥 상태 어때?" // copy:fixture
+            let answer = chat == "dasks"
+                ? "darvis.t-search-tidy는 리뷰 중이고, darvis.t-chat-cards는 빌드 중이에요." // copy:fixture
+                : "짝지은 Mac 두 대를 봤어요. Studio는 연결됨, MacBook은 끊김이에요." // copy:fixture
+            pairing.model.messages.append(ConversationMessage(role: .user, text: question, createdAt: now.addingTimeInterval(-40)))
+            pairing.model.tasks.append(TaskRecord(kind: .conversation, title: question, prompt: question, target: "Darvis",
+                                                  status: .completed, result: answer,
+                                                  createdAt: now.addingTimeInterval(-39), updatedAt: now.addingTimeInterval(-30)))
+            if chat == "dasks" {
+                DasksLiveModel.shared.setBoardCardsForPreview([
+                    DasksCard(id: "darvis.t-search-tidy", title: "Search tidy", titleKo: "검색 화면 정리", status: "review", // copy:fixture
+                              pr: "https://github.com/example-org/darvis/pull/128", claimedBy: "wake-runner@studio"),
+                    DasksCard(id: "darvis.t-chat-cards", title: "Chat cards", titleKo: "대화 안 카드 두 종", status: "doing", // copy:fixture
+                              claimedBy: "human-claude@studio"),
+                ])
+            } else {
+                let studio = PreviewMac(status: MacStatus(cpuPercent: 37, ramUsedBytes: 12_300_000_000, ramTotalBytes: 64_000_000_000))
+                pairing.model.macStatusMacs = {
+                    [MacStatusMac(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000a")!, name: "Studio", source: studio),
+                     MacStatusMac(id: UUID(uuidString: "00000000-0000-0000-0000-00000000000b")!, name: "MacBook", source: PreviewMac(status: nil))]
+                }
+            }
         }
         if let script = environment["DARVIS_PHONE_SCRIPT"] { Task { await runScript(script) } }
     }
@@ -925,8 +994,7 @@ final class TaskActivityRunner {
     func connect(_ controller: PhoneTaskActivity, pairing: PhonePairing) {
         guard !connected else { return }
         connected = true
-        controller.environment = PhoneAgentPush.environment(
-            profile: Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) })
+        controller.environment = DarvisPhoneApp.cachedPushEnvironment
         controller.isEnabled = { ActivityAuthorizationInfo().areActivitiesEnabled }
         controller.save = { current in
             if let current, let data = try? JSONEncoder().encode(current) { UserDefaults.standard.set(data, forKey: Self.savedKey) }
@@ -979,11 +1047,21 @@ final class TaskActivityRunner {
 
     static func content(_ state: TaskActivity.State) -> DarvisTaskActivityAttributes.ContentState {
         .init(label: state.label, word: state.word, done: state.done, total: state.total,
-              light: DarvisTaskActivityAttributes.Light(rawValue: state.light.rawValue) ?? .working)
+              light: DarvisTaskActivityAttributes.Light(rawValue: state.light.rawValue) ?? .working,
+              waitingCount: state.waitingCount)
     }
 }
 
 private struct UsageAsk: Equatable {
     var active: Bool
     var computer: UUID?
+}
+
+private struct PreviewMac: MacStatusSource {
+    let status: MacStatus?
+    func macStatus() async throws -> MacStatus? {
+        guard let status else { throw DarvisError.transport("preview") }
+        try await Task.sleep(for: .milliseconds(300))
+        return status
+    }
 }

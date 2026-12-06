@@ -2,6 +2,7 @@ import Foundation
 
 public struct HostInfo: Codable, Sendable {
     public var supportsTaskSnapshot: Bool?
+    public var supportsTaskDelta: Bool?
     public var supportsBotReference: Bool?
     public var name: String
     public var projectPath: String?
@@ -26,12 +27,14 @@ public struct HostInfo: Codable, Sendable {
     public var supportsTodayEvents: Bool?
     public var supportsTaskDetail: Bool?
     public var supportsPRCards: Bool?
+    public var supportsMacStatus: Bool?
     public var supportsDecisionPush: Bool?
     public var supportsCourier: Bool?
     public init(name: String, projectPath: String?, supportsConversation: Bool? = nil, supportsMission: Bool? = nil, supportsWorkPlan: Bool? = nil,
                 supportsAddressee: Bool? = nil, wakeMAC: String? = nil,
-                supportsBotReference: Bool? = nil, supportsTaskSnapshot: Bool? = nil) {
+                supportsBotReference: Bool? = nil, supportsTaskSnapshot: Bool? = nil, supportsTaskDelta: Bool? = nil) {
         self.supportsTaskSnapshot = supportsTaskSnapshot
+        self.supportsTaskDelta = supportsTaskDelta
         self.supportsBotReference = supportsBotReference
         self.name = name; self.projectPath = projectPath; self.supportsConversation = supportsConversation
         self.supportsMission = supportsMission
@@ -43,6 +46,7 @@ public struct HostInfo: Codable, Sendable {
 
 public enum HostCall: Codable, Sendable {
     case taskSnapshot(cursor: UUID?)
+    case taskDelta(sinceRevision: UInt64?)
     case prepareWorkPlan(String)
     case resumeWorkPlan(taskID: UUID, generation: Int)
     case listIncludingWorkPlans(offset: Int)
@@ -88,6 +92,7 @@ public enum HostCall: Codable, Sendable {
     case taskDetail(taskID: UUID)
     case mergePR(taskID: UUID, repo: String, number: Int, headSHA: String)
     case rerunCI(taskID: UUID, repo: String, number: Int, headSHA: String)
+    case macStatus
     case decisionPushRegister(token: Data, environment: String)
     case decisionPushUnregister(token: Data)
     case decisionAway
@@ -98,6 +103,7 @@ public enum HostCall: Codable, Sendable {
 
 public enum HostReply: Codable, Sendable {
     case taskSnapshot(TaskSnapshotPage)
+    case taskDelta(TaskDeltaReply)
     case workPlan(WorkPlan)
     case codexPrompt(CodexPromptDraft?)
     case acknowledged
@@ -118,16 +124,17 @@ public enum HostReply: Codable, Sendable {
     case taskDetail(TaskDetail)
     case prMerge(TaskMergeOutcome)
     case ciRerun(TaskCIRerunOutcome)
+    case macStatus(MacStatus)
     case decisionAway(Bool)
     case courierAsks([CourierPhone.Item])
 }
 
-public struct RemoteClient: DarvisClient {
+public struct RemoteClient: DarvisClient, MacStatusSource {
     public func resumeWorkPlan(_ id: UUID, generation: Int) async throws -> TaskRecord {
         try await task(.resumeWorkPlan(taskID: id, generation: generation))
     }
     public func prepareWorkPlan(_ goal: String) async throws -> WorkPlan {
-        guard try await info().supportsWorkPlan == true else { throw DarvisError.unsupported("연결한 Mac은 작업 묶음 미지원") }
+        guard try await cachedInfo().supportsWorkPlan == true else { throw DarvisError.unsupported("연결한 Mac은 작업 묶음 미지원") }
         guard case .workPlan(let plan) = try await call(.prepareWorkPlan(goal)) else { throw DarvisError.invalidRequest }
         try plan.validate()
         return plan
@@ -152,8 +159,24 @@ public struct RemoteClient: DarvisClient {
     }
     public func openCodexThread(_ id: UUID) async throws -> TaskRecord { try await task(.openCodexThread(id)) }
     public func info() async throws -> HostInfo {
-        guard case .info(let info) = try await call(.info) else { throw DarvisError.invalidRequest }
-        return info
+        guard transport == nil else {
+            guard case .info(let info) = try await call(.info) else { throw DarvisError.invalidRequest }
+            return info
+        }
+        return try await HostInfoCache.shared.fetchFresh(endpoint: endpoint) {
+            guard case .info(let info) = try await self.call(.info) else { throw DarvisError.invalidRequest }
+            return info
+        }
+    }
+    func cachedInfo() async throws -> HostInfo {
+        guard transport == nil else { return try await info() }
+        return try await HostInfoCache.shared.get(endpoint: endpoint) {
+            guard case .info(let info) = try await self.call(.info) else { throw DarvisError.invalidRequest }
+            return info
+        }
+    }
+    public static func invalidateCachedInfo(for endpoint: PairingEndpoint) {
+        Task { await HostInfoCache.shared.invalidate(endpoint: endpoint) }
     }
     public func hostInfo() async throws -> HostInfo? { try await info() }
     public func recover(_ id: UUID) async throws -> TaskRecord { try await task(.recover(id)) }
@@ -161,8 +184,11 @@ public struct RemoteClient: DarvisClient {
         try await task(.decideApproval(taskID: id, submission: submission))
     }
     public func listTasks() async throws -> [TaskRecord] {
-        let host = try await info()
+        let host = try await cachedInfo()
         if host.supportsTaskSnapshot == true { return try await snapshotTasks() }
+        return try await listTasksLegacy(host: host)
+    }
+    func listTasksLegacy(host: HostInfo) async throws -> [TaskRecord] {
         let includesConversations = host.supportsConversation == true, includesMissions = host.supportsMission == true
         return try await allPages(cap: 2000) { offset in
             let request: HostCall = host.supportsWorkPlan == true ? .listIncludingWorkPlans(offset: offset) : includesMissions ? .listIncludingMissions(offset: offset)
@@ -174,7 +200,7 @@ public struct RemoteClient: DarvisClient {
     public func submit(_ request: TaskRequest) async throws -> TaskRecord {
         let host: HostInfo?
         if request.botReference != nil || request.turnEngine != nil || [.workPlan, .conversation, .mission].contains(request.kind) {
-            host = try await info()
+            host = try await cachedInfo()
         } else { host = nil }
         if request.botReference != nil, host?.supportsBotReference != true {
             throw DarvisError.unsupported("연결한 Mac Darvis는 담당 지정 미지원 · Mac Darvis 업데이트 필요")
@@ -197,30 +223,30 @@ public struct RemoteClient: DarvisClient {
                          turnEngine: ConversationEngine?) async throws -> TaskRecord {
         guard let turnEngine else { return try await followUp(id, text: text, requestID: requestID, spoken: spoken, attachments: attachments) }
         guard attachments.isEmpty else { throw DarvisError.unsupported("이 연결은 가리킨 화면 미지원 · 그림 빼고 보내기") }
-        guard try await info().supportsTurnEngine == true else { throw DarvisError.unsupported(ConversationEngine.namedTurnUnsupported) }
+        guard try await cachedInfo().supportsTurnEngine == true else { throw DarvisError.unsupported(ConversationEngine.namedTurnUnsupported) }
         return try await task(.followUpTurn(taskID: id, text: text, requestID: requestID, engine: turnEngine.rawValue))
     }
     public func followUp(_ id: UUID, text: String, requestID: UUID, pick: ConversationTurnPick) async throws -> TaskRecord {
-        guard try await info().supportsConversationPick == true else { return try await followUp(id, text: text, requestID: requestID) }
+        guard try await cachedInfo().supportsConversationPick == true else { return try await followUp(id, text: text, requestID: requestID) }
         return try await task(.followUpPick(taskID: id, text: text, requestID: requestID, pick: pick))
     }
     public func answer(_ id: UUID, submission: CodexInputSubmission) async throws -> TaskRecord {
         try await task(.answer(taskID: id, submission: submission))
     }
     public func steer(_ id: UUID, text: String, requestID: UUID) async throws -> TaskRecord {
-        guard try await info().supportsSteer == true else { throw DarvisError.unsupported(SteerNote.unsupported) }
+        guard try await cachedInfo().supportsSteer == true else { throw DarvisError.unsupported(SteerNote.unsupported) }
         return try await task(.steer(taskID: id, text: text, requestID: requestID))
     }
     public func steerAfterDone(_ id: UUID, text: String, requestID: UUID) async throws -> TaskRecord {
-        guard try await info().supportsSteerAfterDone == true else { throw DarvisError.unsupported(SteerNote.afterDoneUnsupported) }
+        guard try await cachedInfo().supportsSteerAfterDone == true else { throw DarvisError.unsupported(SteerNote.afterDoneUnsupported) }
         return try await task(.steerAfterDone(taskID: id, text: text, requestID: requestID))
     }
     public func continueRun(_ id: UUID, answer: String?, requestID: UUID) async throws -> TaskRecord {
-        guard try await info().supportsContinueRun == true else { throw DarvisError.unsupported(ContinueRun.unsupported) }
+        guard try await cachedInfo().supportsContinueRun == true else { throw DarvisError.unsupported(ContinueRun.unsupported) }
         return try await task(.continueRun(taskID: id, answer: answer, requestID: requestID))
     }
     public func cancelAutoContinue(_ id: UUID, requestID: UUID) async throws -> TaskRecord {
-        guard try await info().supportsAutoContinue == true else { throw DarvisError.unsupported(AutoContinue.unsupported) }
+        guard try await cachedInfo().supportsAutoContinue == true else { throw DarvisError.unsupported(AutoContinue.unsupported) }
         return try await task(.cancelAutoContinue(taskID: id, requestID: requestID))
     }
     public func speechStart(_ text: String, requestID: UUID) async throws {
@@ -264,17 +290,31 @@ public struct RemoteClient: DarvisClient {
         return list
     }
     public func usage() async throws -> PlanUsageSnapshot? {
-        guard try await info().supportsUsage == true else { return nil }
+        guard try await cachedInfo().supportsUsage == true else { return nil }
         guard case .usage(let snapshot) = try await call(.usage), snapshot.readings.count <= UsageAgent.allCases.count,
               snapshot.readings.allSatisfy({ $0.windows.count <= 16 && $0.windows.allSatisfy { (0...1_000).contains($0.usedPercent) } })
         else { throw DarvisError.invalidRequest }
         return snapshot
     }
+    public func macStatus() async throws -> MacStatus? {
+        guard try await cachedInfo().supportsMacStatus == true else { return nil }
+        guard case .macStatus(let status) = try await call(.macStatus), status.isValid else { throw DarvisError.invalidRequest }
+        return status
+    }
     public func agentInbox() async throws -> AgentInbox.PhoneView? {
-        guard try await info().supportsAgentInbox == true else { return nil }
-        guard case .agentInbox(let view) = try await call(.agentInbox), view.waiting.count <= AgentInbox.PhoneView.maxWaiting,
-              view.asks.count <= AgentInbox.PhoneView.maxAsks else { throw DarvisError.invalidRequest }
-        return view
+        let host = try await cachedInfo()
+        guard host.supportsAgentInbox == true else { return nil }
+        do {
+            guard case .agentInbox(let view) = try await call(.agentInbox), view.waiting.count <= AgentInbox.PhoneView.maxWaiting,
+                  view.asks.count <= AgentInbox.PhoneView.maxAsks else { throw DarvisError.invalidRequest }
+            return view
+        } catch let error as DarvisError {
+            if case .transport("에이전트 세션 꺼짐") = error {
+                if transport == nil { await HostInfoCache.shared.invalidate(endpoint: endpoint) }
+                return nil
+            }
+            throw error
+        }
     }
     public func courierAsks() async throws -> [CourierPhone.Item]? {
         guard let reply = try? await call(.courierAsks), case .courierAsks(let items) = reply else { return nil }
@@ -282,11 +322,11 @@ public struct RemoteClient: DarvisClient {
         return items
     }
     public func courierAnswer(id: String, answer: Data) async throws {
-        guard try await info().supportsCourier == true else { throw DarvisError.unsupported("Mac Darvis 업데이트 필요") }
+        guard try await cachedInfo().supportsCourier == true else { throw DarvisError.unsupported("Mac Darvis 업데이트 필요") }
         guard case .acknowledged = try await call(.courierAnswer(id: id, answer: answer)) else { throw DarvisError.invalidRequest }
     }
     public func todayEvents(from: Date, to: Date) async throws -> TodayEvents? {
-        guard try await info().supportsTodayEvents == true else { return nil }
+        guard try await cachedInfo().supportsTodayEvents == true else { return nil }
         guard case .todayEvents(let reply) = try await call(.todayEvents(from: from, to: to)),
               reply.events.count <= TodayEvents.maxEvents, reply.available || reply.events.isEmpty else { throw DarvisError.invalidRequest }
         return reply
@@ -389,17 +429,83 @@ public struct RemoteClient: DarvisClient {
         return record
     }
     private func requireBotReference(_ request: TaskRequest) async throws {
-        if request.botReference != nil, try await info().supportsBotReference != true {
+        if request.botReference != nil, try await cachedInfo().supportsBotReference != true {
             throw DarvisError.unsupported("연결한 Mac Darvis는 담당 지정 미지원 · Mac Darvis 업데이트 필요")
         }
     }
     func call(_ call: HostCall) async throws -> HostReply {
         let payload = try JSONEncoder().encode(call)
         let bytes: Data
-        if let transport { bytes = try await transport(payload, endpoint) }
-        else { bytes = try await PairedTransport.request(payload, endpoint: endpoint) }
+        do {
+            if let transport { bytes = try await transport(payload, endpoint) }
+            else { bytes = try await PairedTransport.request(payload, endpoint: endpoint) }
+        } catch {
+            if transport == nil { await HostInfoCache.shared.invalidate(endpoint: endpoint) }
+            throw error
+        }
         let reply = try JSONDecoder().decode(HostReply.self, from: bytes)
         if case .failure(let message) = reply { throw DarvisError.transport(message) }
         return reply
+    }
+}
+
+private actor HostInfoCache {
+    static let shared = HostInfoCache()
+    private static let ttl: Duration = .seconds(30)
+
+    private struct Key: Hashable {
+        let host: String
+        let port: UInt16
+        let identity: UUID
+        let secret: Data
+        init(_ endpoint: PairingEndpoint) {
+            host = endpoint.host; port = endpoint.port; identity = endpoint.identity; secret = endpoint.secret
+        }
+    }
+
+    private struct Entry {
+        let info: HostInfo
+        let expires: ContinuousClock.Instant
+    }
+
+    private var entries: [Key: Entry] = [:]
+    private var inFlight: [Key: Task<HostInfo, Error>] = [:]
+
+    func get(endpoint: PairingEndpoint, fetch: @escaping @Sendable () async throws -> HostInfo) async throws -> HostInfo {
+        let key = Key(endpoint)
+        let now = ContinuousClock.now
+        if let entry = entries[key], entry.expires > now {
+            return entry.info
+        }
+        return try await fetchCoalesced(key: key, fetch: fetch)
+    }
+
+    func fetchFresh(endpoint: PairingEndpoint, fetch: @escaping @Sendable () async throws -> HostInfo) async throws -> HostInfo {
+        let key = Key(endpoint)
+        entries[key] = nil
+        return try await fetchCoalesced(key: key, fetch: fetch)
+    }
+
+    func invalidate(endpoint: PairingEndpoint) {
+        let key = Key(endpoint)
+        entries[key] = nil
+    }
+
+    private func fetchCoalesced(key: Key, fetch: @escaping @Sendable () async throws -> HostInfo) async throws -> HostInfo {
+        if let running = inFlight[key] {
+            return try await running.value
+        }
+        let task = Task<HostInfo, Error> { try await fetch() }
+        inFlight[key] = task
+        do {
+            let info = try await task.value
+            if inFlight[key] == task { inFlight[key] = nil }
+            entries[key] = Entry(info: info, expires: ContinuousClock.now.advanced(by: Self.ttl))
+            return info
+        } catch {
+            if inFlight[key] == task { inFlight[key] = nil }
+            entries[key] = nil
+            throw error
+        }
     }
 }

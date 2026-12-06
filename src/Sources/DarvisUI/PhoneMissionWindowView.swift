@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import DarvisCore
+#if os(iOS)
+import UIKit
+#endif
 
 public protocol MissionWindowSource: Sendable {
     func missionShot(_ id: UUID) async throws -> MissionShot
@@ -18,6 +21,9 @@ extension RemoteClient: MissionWindowSource {}
     package let taskID: UUID
     package nonisolated var id: UUID { taskID }
     package private(set) var shot: MissionShot?
+    #if os(iOS)
+    package private(set) var decodedImage: UIImage?
+    #endif
     package private(set) var isOld = false
     package private(set) var notice: String?
     package private(set) var acting: Action?
@@ -39,7 +45,18 @@ extension RemoteClient: MissionWindowSource {}
         do {
             let next = try await source.missionShot(taskID)
             guard !Task.isCancelled, next.taskID == taskID else { return }
-            if shot.map({ next.takenAt > $0.takenAt }) ?? true { shot = next }
+            if shot.map({ next.takenAt > $0.takenAt }) ?? true {
+                #if os(iOS)
+                let jpeg = next.jpeg
+                let prepared: UIImage? = await Task.detached(priority: .userInitiated) {
+                    guard let raw = UIImage(data: jpeg) else { return nil }
+                    return raw.preparingForDisplay() ?? raw
+                }.value
+                guard !Task.isCancelled else { return }
+                decodedImage = prepared
+                #endif
+                shot = next
+            }
             isOld = false
             notice = nil
         } catch {
@@ -100,7 +117,7 @@ package struct PhoneMissionWindowView: View {
         self.window = window; self.model = model; self.onClose = onClose
     }
 
-    private var task: TaskRecord? { model.tasks.first { $0.id == window.taskID } }
+    private var task: TaskRecord? { model.task(id: window.taskID) }
     private var waiting: Bool { task?.status == .running && task?.mission?.needsPerson != nil }
 
     private var stateLine: String {
@@ -154,7 +171,7 @@ package struct PhoneMissionWindowView: View {
     }
 
     @ViewBuilder private var picture: some View {
-        if let shot = window.shot, let image = UIImage(data: shot.jpeg) {
+        if let shot = window.shot, let image = window.decodedImage {
             VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
                 Image(uiImage: image)
                     .resizable()

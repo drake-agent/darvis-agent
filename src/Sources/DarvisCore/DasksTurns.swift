@@ -387,7 +387,7 @@ public struct DasksDraft: Sendable, Equatable {
         "Dasks 카드 만들기\n프로젝트: \(project)\n제목: \(title)\n" + (body.isEmpty ? "내용: 없음" : "내용:\n\(body)")
     }
 
-    private static func plain(_ text: String, newlines: Bool) -> Bool {
+    static func plain(_ text: String, newlines: Bool) -> Bool {
         !text.unicodeScalars.contains { scalar in
             let v = scalar.value
             return (CharacterSet.controlCharacters.contains(scalar) && !(newlines && (v == 9 || v == 10)))
@@ -444,6 +444,14 @@ public enum DasksRequests {
         var c = URLComponents()
         c.scheme = board.scheme; c.host = board.host; c.port = board.port
         return c.url?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? board.absoluteString
+    }
+
+    public static func cardPage(_ board: URL, card: String) -> URL? {
+        guard var c = URLComponents(url: board, resolvingAgainstBaseURL: false) else { return nil }
+        c.path = c.path.isEmpty ? "/" : c.path
+        c.query = nil
+        c.fragment = "/card/" + card
+        return c.url
     }
 
     public static func tasks(_ board: URL) -> URLRequest {
@@ -536,7 +544,7 @@ public enum DasksRequests {
         return r
     }
 
-    private static func signed(_ board: URL, _ path: String, body: [String: Any], session: String, csrf: String) -> URLRequest {
+    static func signed(_ board: URL, _ path: String, body: [String: Any], session: String, csrf: String) -> URLRequest {
         var r = post(board, path)
         r.setValue("\(cookieName)=\(session)", forHTTPHeaderField: "Cookie")
         r.setValue(csrf, forHTTPHeaderField: csrfHeader)

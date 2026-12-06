@@ -5,16 +5,53 @@ import DarvisCore
 
 @MainActor @Observable
 public final class DarvisViewModel {
-    public var messages: [ConversationMessage] = []
+    public var messages: [ConversationMessage] = [] {
+        didSet {
+            timelineCacheDirty = true
+        }
+    }
     public var tasks: [TaskRecord] = [] {
         didSet {
             taskFlags = TaskFlags.column(tasks)
+            rebuildTaskIndexes()
             questionDrafts.prune(tasks, sending: answeringTaskID)
             noteTaskChanges(from: oldValue)
             reportAfterCallWork()
+            scheduleTaskCachePersist()
         }
     }
     public private(set) var taskFlags: [TaskFlags] = []
+    @ObservationIgnored private var tasksByID: [UUID: TaskRecord] = [:]
+    @ObservationIgnored private var attachmentsByMessageID: [UUID: [PointingAttachment]] = [:]
+    @ObservationIgnored private var timelineCache: [TimelineItem] = []
+    @ObservationIgnored private var timelineCacheDirty = true
+
+    private func rebuildTaskIndexes() {
+        timelineCacheDirty = true
+        var byID: [UUID: TaskRecord] = [:]
+        byID.reserveCapacity(tasks.count)
+        var byMessage: [UUID: [PointingAttachment]] = [:]
+        for record in tasks {
+            byID[record.id] = record
+            if let attachments = record.attachments, !attachments.isEmpty, let firstID = record.messages.first?.id {
+                byMessage[firstID] = attachments
+            }
+        }
+        tasksByID = byID
+        attachmentsByMessageID = byMessage
+    }
+
+    public func task(id: UUID) -> TaskRecord? { tasksByID[id] }
+
+    package func attachments(forMessageID id: UUID) -> [PointingAttachment] { attachmentsByMessageID[id] ?? [] }
+
+    package func cachedBaseTimeline() -> [TimelineItem] {
+        if timelineCacheDirty {
+            timelineCache = TimelineItem.timeline(messages: messages, tasks: tasks, since: nil)
+            timelineCacheDirty = false
+        }
+        return timelineCache
+    }
 
     package func lastTask(where test: (TaskFlags) -> Bool) -> TaskRecord? {
         taskFlags.lastIndex(where: test).map { tasks[$0] }
@@ -153,6 +190,7 @@ public final class DarvisViewModel {
     @ObservationIgnored var callJobTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored package internal(set) var codingPromptCallJob: (id: String, opening: UUID)?
     @ObservationIgnored package internal(set) var recentSpokenLines: [(at: Date, text: String)] = []
+    @ObservationIgnored package internal(set) var speechEndedAt: Date?
     package var requestedSettingsPage: String?
     public var isDemo = false
     public var guideLook = false
@@ -177,13 +215,19 @@ public final class DarvisViewModel {
     }
 
     public var continuesRecentConversation: Bool {
-        guard followUpTaskID == nil, let record = tasks.first(where: { $0.id == recentConversationID }) else { return false }
+        guard followUpTaskID == nil, let recentConversationID, let record = tasksByID[recentConversationID] else { return false }
         return (record.kind == .conversation || record.agentConversation == true) && (record.canFollowUp || !record.status.isTerminal)
     }
     public var composerContextTask: TaskRecord? {
         if followUpTaskID != nil { return selectedFollowUpTask }
-        guard continuesRecentConversation else { return nil }
-        return tasks.first { $0.id == recentConversationID }
+        guard continuesRecentConversation, let recentConversationID else { return nil }
+        return tasksByID[recentConversationID]
+    }
+    package func notchFollowUpLineTask(shownTaskID: UUID?) -> TaskRecord? {
+        guard let context = composerContextTask else { return nil }
+        if context.kind != .conversation || context.agentConversation == true { return context }
+        guard let shownTaskID, shownTaskID != context.id else { return nil }
+        return context
     }
     public var showTaskPicker = false
     public var showExternalAgentSessions = false
@@ -225,6 +269,7 @@ public final class DarvisViewModel {
     @ObservationIgnored private var workPlanRequestID = UUID()
     public var codexPromptText = ""
     public var codexPromptMode: AgentMode = .build
+    public internal(set) var composerMode: ComposerMode = .chat
     var codingPrompt: CodingPromptState = .idle
     public var codexDraft: CodexPromptDraft? { codingPrompt.draft?.prepared }
     public var isPreparingCodexPrompt: Bool { if case .preparing = codingPrompt { true } else { false } }
@@ -252,8 +297,11 @@ public final class DarvisViewModel {
     public package(set) var supportsPRCards = false
     public package(set) var prCards: [UUID: TaskDetail] = [:]
     @ObservationIgnored package var prCardReads: [UUID: (at: Date, updated: Date)] = [:]
+    @ObservationIgnored package var prCardInFlight: [UUID: Task<Void, Never>] = [:]
     public var previewPRCard: (id: UUID, red: Bool)?
     public var previewTaskDetail: (id: UUID, confirms: Bool)?
+    public package(set) var macStatusCards: [UUID: [MacStatusRow]] = [:]
+    @ObservationIgnored public var macStatusMacs: @MainActor () -> [MacStatusMac] = { [] }
     public var prFollows: [UUID: TaskPRFollowSummary] = [:]
     @ObservationIgnored public var decidePRFollow: (String, Bool) -> Void = { _, _ in }
     public internal(set) var prLineOffer: PRLineOffer?
@@ -290,8 +338,16 @@ public final class DarvisViewModel {
     @ObservationIgnored var queuedLines: [SpokenLine] = []
     @ObservationIgnored var playingAnswer: UUID?
     @ObservationIgnored var mutedAnswer: UUID?
+    @ObservationIgnored var duckedBargeIn: UUID?
+    @ObservationIgnored var duckedBargeIns: Set<UUID> = []
+    @ObservationIgnored package var callSubmitDelayScale: Double = 1
+    @ObservationIgnored package var callParkLimit: TimeInterval = 600
+    @ObservationIgnored package var callSubmitLog: ((String, String) -> Void)?
     @ObservationIgnored private var refreshRequested = false
     @ObservationIgnored var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSyncRevision: UInt64?
+    @ObservationIgnored private var taskCache: PhoneTaskCache?
+    @ObservationIgnored private var taskCacheSaveJob: Task<Void, Never>?
     @ObservationIgnored var sendTask: Task<Void, Never>?
     @ObservationIgnored var pendingRequest: TaskRequest?
     @ObservationIgnored var pendingAnswer: CodexInputSubmission?
@@ -320,9 +376,17 @@ public final class DarvisViewModel {
         speech.onNote = { [weak self] note in self?.errorMessage = note }
         #else
         let remoteVoice = RemoteQwenGenerator()
-        let output = QwenSpeechOutput(native: LocalSpeechOutput(), generator: remoteVoice,
-                                      player: VoiceAudioPlayer(startFrames: 24000), joinsQueued: true) { text in
-            SpokenReply.voiceLanguage(for: text) == "ko-KR" && remoteVoice.isAvailable
+        let multilingualMacVoice = !DarvisProfile.isGuest
+        let output = QwenSpeechOutput(
+            native: LocalSpeechOutput(),
+            generator: remoteVoice,
+            player: VoiceAudioPlayer(startFrames: multilingualMacVoice ? 4_800 : 24_000),
+            joinsQueued: true,
+            firstChunkLimit: multilingualMacVoice ? .milliseconds(3_500) : nil,
+            allowsMixedLanguage: multilingualMacVoice
+        ) { text in
+            let languageOK = multilingualMacVoice || SpokenReply.voiceLanguage(for: text) == "ko-KR"
+            return languageOK && remoteVoice.isAvailable
         }
         self.init(client: client, connectionLabel: connectionLabel, speech: LocalSpeechInput(),
                   speechOutput: output, voiceDefaults: .standard)
@@ -342,11 +406,18 @@ public final class DarvisViewModel {
         self.timingFaults = timingFaults
         self.voiceRepliesEnabled = voiceDefaults.map { Self.voiceReplies.value(in: $0) } ?? Self.voiceReplies.defaultValue
         self.speaksOpeningOnly = voiceDefaults.map { Self.openingOnly.value(in: $0) } ?? Self.openingOnly.defaultValue
+        self.composerMode = voiceDefaults.map(ComposerMode.stored(in:)) ?? .chat
         speechOutput?.onSpeakingChange = { [weak self] speaking in
             guard let self else { return }
+            if !speaking, self.isSpeaking { self.speechEndedAt = Date() }
             self.isSpeaking = speaking
             self.canMuteSpeech = speaking && self.speechOutput?.supportsMute == true
             if !speaking { self.spokenNow = nil }
+            if !speaking, !self.duckedBargeIns.isEmpty || self.duckedBargeIn != nil {
+                self.duckedBargeIn = nil
+                self.duckedBargeIns.removeAll()
+                self.speechOutput?.setDucked(false)
+            }
             if !speaking {
                 Task { @MainActor [weak self, timingFaults = self.timingFaults] in
                     if let delay = timingFaults.delay("ui.replay") { try? await Task.sleep(for: delay) }
@@ -377,6 +448,7 @@ public final class DarvisViewModel {
         isRefreshing = false
         busy = .idle
         self.client = client
+        self.lastSyncRevision = nil
         connectionLabel = label
         configuredLabel = label
         self.projectPath = projectPath
@@ -394,9 +466,41 @@ public final class DarvisViewModel {
         showTaskPicker = false
     }
 
+    package func attachTaskCache(_ cache: PhoneTaskCache?) {
+        taskCacheSaveJob?.cancel(); taskCacheSaveJob = nil
+        taskCache = cache
+        guard let cache, !isDemo, tasks.isEmpty, lastSuccessfulRefreshAt == nil else { return }
+        let generation = connectionGeneration
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let cached = cache.load(), !cached.isEmpty else { return }
+            let ordered = TaskOrder.byCreation(cached)
+            let orderedMessages = TaskOrder.messages(of: ordered)
+            await MainActor.run {
+                guard let self, self.connectionGeneration == generation, !self.isDemo,
+                      self.lastSuccessfulRefreshAt == nil, self.tasks.isEmpty else { return }
+                self.tasks = ordered
+                self.messages = orderedMessages
+            }
+        }
+    }
+
+    private func scheduleTaskCachePersist() {
+        guard let cache = taskCache, !isDemo, lastSuccessfulRefreshAt != nil else { return }
+        let snapshot = tasks
+        taskCacheSaveJob?.cancel()
+        taskCacheSaveJob = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            cache.save(snapshot)
+        }
+    }
+
     public func disconnect() {
         cancelConnectionWork()
         client = nil
+        lastSyncRevision = nil
+        taskCacheSaveJob?.cancel(); taskCacheSaveJob = nil
+        taskCache = nil
         clearPendingOperations()
         tasks = []; messages = []; draft = ""
         questionDrafts.removeAll()
@@ -456,6 +560,7 @@ public final class DarvisViewModel {
         if isRefreshing { refreshRequested = true; return }
         let generation = connectionGeneration
         let needsInfo = !isConnected
+        let knownRevision = lastSyncRevision
         isRefreshing = true
         refreshTask = Task { [weak self, timingFaults = self.timingFaults] in
             defer {
@@ -466,7 +571,12 @@ public final class DarvisViewModel {
             }
             do {
                 let info = needsInfo ? try await client.hostInfo() : nil
-                let records = try await client.listTasks()
+                let syncResult: TaskSyncResult
+                if let remote = client as? RemoteClient {
+                    syncResult = try await remote.syncTasks(sinceRevision: knownRevision)
+                } else {
+                    syncResult = .full(revision: nil, records: try await client.listTasks())
+                }
                 if let delay = timingFaults.delay("ui.refresh") { try? await Task.sleep(for: delay) }
                 guard let self, !Task.isCancelled, generation == self.connectionGeneration, !self.isDemo else { return }
                 if let info {
@@ -484,21 +594,56 @@ public final class DarvisViewModel {
                         UserDefaults.standard.set(mac.lowercased(), forKey: Self.wakeMACKey(remote.endpoint))
                     }
                 }
-                let held = self.tasks
-                let current = TaskIndex(held.map(\.id))
-                let incoming = records.map { incoming in
-                    if let position = current.position(of: incoming.id), held[position].updatedAt > incoming.updatedAt { return held[position] }
-                    return incoming
+                var tasksChanged = false
+                switch syncResult {
+                case .unchanged(let rev):
+                    self.lastSyncRevision = rev
+                case .delta(let rev, let upserted, let removed):
+                    self.lastSyncRevision = rev
+                    if !upserted.isEmpty || !removed.isEmpty {
+                        var byID = self.tasksByID
+                        for id in removed { byID.removeValue(forKey: id) }
+                        for incoming in upserted {
+                            if let existing = byID[incoming.id], existing.updatedAt > incoming.updatedAt {
+                                continue
+                            }
+                            byID[incoming.id] = incoming
+                        }
+                        for local in self.callChatRecords where byID[local.id] == nil {
+                            byID[local.id] = local
+                        }
+                        let merged = TaskOrder.byCreation(Array(byID.values))
+                        if merged != self.tasks {
+                            self.tasks = merged
+                            self.messages = TaskOrder.messages(of: merged)
+                            tasksChanged = true
+                        }
+                    }
+                case .full(let rev, let records):
+                    self.lastSyncRevision = rev
+                    let held = self.tasks
+                    let current = TaskIndex(held.map(\.id))
+                    let incoming = records.map { incoming in
+                        if let position = current.position(of: incoming.id), held[position].updatedAt > incoming.updatedAt { return held[position] }
+                        return incoming
+                    }
+                    let sent = TaskIndex(incoming.map(\.id))
+                    let locals = self.callChatRecords.filter { !sent.contains($0.id) }
+                    let merged = TaskOrder.byCreation(incoming + locals)
+                    if merged != held {
+                        self.tasks = merged
+                        self.messages = TaskOrder.messages(of: merged)
+                        tasksChanged = true
+                    }
                 }
-                let sent = TaskIndex(incoming.map(\.id))
-                let locals = self.callChatRecords.filter { !sent.contains($0.id) }
-                self.tasks = TaskOrder.byCreation(incoming + locals)
-                self.messages = TaskOrder.messages(of: self.tasks)
-                self.tasks.forEach { self.observeResult($0) }
-                self.isConnected = true
+                if tasksChanged || !self.voiceRequestIDs.isEmpty {
+                    self.tasks.forEach { self.observeResult($0) }
+                }
+                if !self.isConnected { self.isConnected = true }
                 self.releaseNextJob()
                 self.drainOutbox()
                 self.lastSuccessfulRefreshAt = Date()
+                if tasksChanged { self.scheduleTaskCachePersist() }
                 if let target = self.answerSpeechTarget, !self.canAnswerQuestion(target) {
                     self.stopListening()
                     self.errorMessage = "음성 답변 취소됨 · 질문 닫힘"
@@ -507,12 +652,23 @@ public final class DarvisViewModel {
                 self.connectionError = nil
             } catch {
                 guard let self, !Task.isCancelled, generation == self.connectionGeneration else { return }
+                self.lastSyncRevision = nil
                 self.isConnected = false
                 if self.answerSpeechTarget != nil { self.stopListening() }
                 self.errorMessage = error.localizedDescription
                 self.connectionError = error.localizedDescription
             }
         }
+    }
+
+    public func setComposerMode(_ mode: ComposerMode, persist: Bool = true) {
+        guard mode != composerMode else { return }
+        composerMode = mode
+        if persist { voiceDefaults?.set(mode.rawValue, forKey: ComposerMode.setting.key) }
+    }
+
+    public var workAgentTitle: String {
+        voiceDefaults.map({ ModelPreferences(defaults: $0).coding }) == .claude ? TaskKind.claude.agentTitle : TaskKind.codex.agentTitle
     }
 
     public func send() {

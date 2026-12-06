@@ -14,9 +14,13 @@ public struct TraceEvent: Codable, Sendable, Equatable {
         case approvalAuto = "approval.auto", approvalCleared = "approval.cleared"
         case cancel
         case truncated
+        case timerFired = "timer.fired"
+        case launch
+        case steerClaim = "steer.claim"
+        case inputAnswer = "input.answer"
     }
 
-    public var v = 1
+    public var v = 2
     public var seq: Int
     public var time: Date
     public var trace: UUID
@@ -32,13 +36,24 @@ public struct TraceEvent: Codable, Sendable, Equatable {
     public var name: String?
     public var text: String?
     public var ok: Bool?
+    public var call: String?
+    public var basis: String?
+    public var stamp: String?
+    public var spoken: Bool?
+    public var wholeDraft: Bool?
+    public var origin: String?
+    public var standing: [String]?
 
     public init(seq: Int = 0, time: Date = Date(), trace: UUID, kind: Kind, source: String, generation: Int? = nil,
                 status: String? = nil, approval: UUID? = nil, request: UUID? = nil, digest: String? = nil,
-                expires: Date? = nil, project: String? = nil, name: String? = nil, text: String? = nil, ok: Bool? = nil) {
+                expires: Date? = nil, project: String? = nil, name: String? = nil, text: String? = nil, ok: Bool? = nil,
+                call: String? = nil, basis: String? = nil, stamp: String? = nil, spoken: Bool? = nil, wholeDraft: Bool? = nil,
+                origin: String? = nil, standing: [String]? = nil) {
         self.seq = seq; self.time = time; self.trace = trace; self.kind = kind; self.source = source; self.project = project
         self.generation = generation; self.status = status; self.approval = approval; self.request = request
         self.digest = digest; self.expires = expires; self.name = name; self.text = text; self.ok = ok
+        self.call = call; self.basis = basis; self.stamp = stamp; self.spoken = spoken; self.wholeDraft = wholeDraft
+        self.origin = origin; self.standing = standing
     }
 
     var isWire: Bool { kind == .wireIn || kind == .wireOut }
@@ -148,7 +163,7 @@ public final class TraceRecorder: @unchecked Sendable {
         copy.proposalDigest = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        var text = String(decoding: (try? encoder.encode(copy)) ?? Data(), as: UTF8.self)
+        var text = redacted(String(decoding: (try? encoder.encode(copy)) ?? Data(), as: UTF8.self))
         if let project, !project.isEmpty {
             for form in pathForms(project) {
                 let encoded = String(decoding: (try? JSONSerialization.data(withJSONObject: [form], options: .withoutEscapingSlashes)) ?? Data(),
@@ -177,7 +192,11 @@ public final class TraceRecorder: @unchecked Sendable {
         if wire, partial.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
             return "[partial \(text.utf8.count) bytes]"
         }
-        return clip(SecretText.scrub(scrubEscaped(commandValues(cutBinary(text)))))
+        return clip(redacted(text))
+    }
+
+    static func redacted(_ text: String) -> String {
+        SecretText.scrub(scrubEscaped(commandValues(cutBinary(text))))
     }
 
     private static let commandValue = try! NSRegularExpression(pattern: #""command"\s*:\s*"((?:[^"\\\n]|\\.)*+)""#)
@@ -306,6 +325,10 @@ public final class TraceRecorder: @unchecked Sendable {
 }
 
 enum TaskTrace {
+    static func standing(_ approval: CodexApprovalRequest, kind: TaskKind) -> [CodexApprovalDecision] {
+        if kind == .conversation { return CallApproval.offersStanding(approval) ? [.acceptForSession] : [] }
+        return kind.isCodingAgent && approval.offersStandingDecisions(conversation: false) ? [.acceptForSession, .acceptAlways] : []
+    }
     static func committed(old: [TaskRecord], new: [TaskRecord], source: String = "store",
                           recorder: TraceRecorder = .shared) {
         guard recorder.isEnabled else { return }
@@ -322,18 +345,41 @@ enum TaskTrace {
             if let previous, previous.updatedAt == record.updatedAt, previous == record { continue }
             if let previous, previous == record { continue }
             func line(_ kind: TraceEvent.Kind, approval: UUID? = nil, request: UUID? = nil, digest: String? = nil,
-                      expires: Date? = nil, project: String? = nil, text: String? = nil) {
-                recorder.record(.init(time: record.updatedAt, trace: record.id, kind: kind, source: source, generation: record.generation,
-                                      status: record.status.rawValue, approval: approval, request: request, digest: digest,
-                                      expires: expires, project: project, name: record.kind.rawValue, text: text))
+                      expires: Date? = nil, project: String? = nil, text: String? = nil, basis: String? = nil,
+                      decided: CodexApprovalSubmission? = nil, shown: CodexApprovalRequest? = nil) {
+                var event = TraceEvent(time: record.updatedAt, trace: record.id, kind: kind, source: source, generation: record.generation,
+                                       status: record.status.rawValue, approval: approval, request: request, digest: digest,
+                                       expires: expires, project: project, name: record.kind.rawValue, text: text, basis: basis)
+                if let decided {
+                    event.stamp = decided.proposalSHA256; event.spoken = decided.spoken; event.wholeDraft = decided.wholeDraft
+                    event.origin = decided.fromPairedDevice == true ? "phone" : "mac"
+                }
+                if let shown {
+                    event.stamp = shown.proposalDigest
+                    event.wholeDraft = shown.acceptsOnlyWholeDraft ? true : nil
+                    event.standing = TaskTrace.standing(shown, kind: record.kind).map(\.rawValue)
+                }
+                recorder.record(event)
             }
             guard let previous else {
                 line(.acceptPersisted, request: record.requestID, project: record.projectPath, text: record.prompt)
                 continue
             }
             if previous.generation != record.generation { line(.generation, text: "\(previous.generation)→\(record.generation)") }
+            let notesBefore = Set((previous.steerNotes ?? []).map(\.id))
+            for note in record.steerNotes ?? [] where !notesBefore.contains(note.id) && note.afterDone != true {
+                line(.steerClaim, request: note.id, text: note.text)
+            }
+            let answersBefore = Set((previous.inputHistory ?? []).map(\.id))
+            for exchange in record.inputHistory ?? [] where !answersBefore.contains(exchange.id) {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                line(.inputAnswer, approval: exchange.submission.inputID, request: exchange.submission.requestID,
+                     text: String(decoding: (try? encoder.encode(exchange.submission.answers)) ?? Data(), as: UTF8.self))
+            }
             if let pending = record.pendingApproval, pending.id != previous.pendingApproval?.id {
-                line(.approvalAwait, approval: pending.id, digest: TraceRecorder.digest(pending, project: record.projectPath), expires: pending.expiresAt)
+                line(.approvalAwait, approval: pending.id, digest: TraceRecorder.digest(pending, project: record.projectPath), expires: pending.expiresAt,
+                     shown: pending)
             }
             let newHistory = record.approvalHistory ?? []
             let oldHistory = previous.approvalHistory ?? []
@@ -346,7 +392,8 @@ enum TaskTrace {
                         let digest = TraceRecorder.digest(exchange.approval, project: record.projectPath)
                         decided.insert(exchange.submission.approvalID)
                         line(exchange.automatic == true ? .approvalAuto : .approvalClaim, approval: exchange.submission.approvalID,
-                             request: exchange.submission.requestID, digest: digest, text: decision)
+                             request: exchange.submission.requestID, digest: digest, text: decision, basis: exchange.basis?.rawValue,
+                             decided: exchange.automatic == true ? nil : exchange.submission)
                         continue
                     }
                     if exchange.automatic != true, was.sentAt == nil, exchange.sentAt != nil {

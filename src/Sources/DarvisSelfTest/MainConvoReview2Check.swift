@@ -4,8 +4,8 @@ import DarvisHost
 
 func mainConvoReview2Rows() async throws {
     let suite = "app.darvis.selftest.main-convo-review-2.\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: suite) else { throw CheckError.failed("defaults suite") }
-    defer { defaults.removePersistentDomain(forName: suite) }
+    guard let defaults = ScratchDefaults.suite(suite) else { throw CheckError.failed("defaults suite") }
+    defer { ScratchDefaults.discard(suite) }
     let choices = ConversationModelChoice(defaults: defaults)
 
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("darvis-main-convo-review-2-\(UUID().uuidString)")

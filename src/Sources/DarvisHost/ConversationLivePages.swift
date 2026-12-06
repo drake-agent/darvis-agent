@@ -20,9 +20,11 @@ public protocol LivePageControlling: Sendable {
 
 extension ConversationTools {
     public func pinned(_ call: ConversationToolCall) throws -> ConversationToolCall {
-        if case .dasksCreate = call {
+        switch call {
+        case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize:
             try Self.dasksAllowed()
             guard DarvisProfile.allowsEstate("dasks board") else { throw DarvisError.unsupported("이 Darvis에서는 Dasks 보드를 쓰지 않아요.") } // copy:prompt
+        default: break
         }
         if case .dispatchCoding(let dispatch) = call { return .dispatchCoding(pinBox(dispatch.resolved(workers: dispatcher?.workers() ?? []))) }
         if case .compareAgents(let request) = call {

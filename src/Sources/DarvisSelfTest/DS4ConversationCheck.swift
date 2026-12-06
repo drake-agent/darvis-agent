@@ -104,6 +104,53 @@ func ds4ConversationCheck() async throws {
 
     try await ds4ToolsRanCheck()
     try ds4CancelReapCheck()
+    try await ds4ContinuityAndEscalationCheck()
+}
+
+private func ds4ContinuityAndEscalationCheck() async throws {
+    let instructions = DS4Conversation.systemMessage(profile: nil)
+    try require(instructions.contains("ask_luna") && instructions.contains("카카오톡") && instructions.contains("화면"),
+                "DS4 system message instructs ask_luna escalation for screen/app control")
+    let now = Date()
+    let old = TaskRecord(kind: .conversation, title: "이전", prompt: "옛날 얘기", target: "Darvis",
+                         status: .completed, result: "옛날 답", createdAt: now.addingTimeInterval(-600))
+    let kakao = TaskRecord(kind: .conversation, title: "카톡", prompt: "너가 내 카톡에 Alex (나) 한테 안녕하세요 보내봐", target: "Darvis",
+                           status: .completed, result: "Mac이 사용 중이라 못 했어요.", createdAt: now.addingTimeInterval(-120))
+    let fakeToken = "sk-" + "proj-" + String(repeating: "0", count: 20)
+    let secret = TaskRecord(kind: .conversation, title: "비밀", prompt: "내 키는 \(fakeToken)", target: "Darvis",
+                            status: .completed, result: "알겠어요", createdAt: now.addingTimeInterval(-60))
+    let history = DS4Conversation.historyWithRecent([], records: [old, kakao, secret], since: now.addingTimeInterval(-300), excluding: nil)
+    try require(history.count == 2 && history[0].text.contains("카톡") && history[1].id == kakao.id
+                && history.allSatisfy { !$0.text.contains(fakeToken) },
+                "historyWithRecent prepends post-reset recent turns and omits credentials (\(history))")
+    let deduped = DS4Conversation.historyWithRecent(history, records: [old, kakao], since: now.addingTimeInterval(-300), excluding: nil)
+    try require(deduped.count == 2, "historyWithRecent does not duplicate turns already in context")
+    try require(DS4Conversation.isScreenEscalation(prompt: "카톡으로 나한테 안녕하세요 보내봐", reason: nil, history: [])
+                && DS4Conversation.isScreenEscalation(prompt: "다시해봐", reason: nil, history: history)
+                && DS4Conversation.isScreenEscalation(prompt: "응 해줘", reason: "카카오톡 앱 조작 필요", history: [])
+                && !DS4Conversation.isScreenEscalation(prompt: "오늘 뉴스 알려줘", reason: "웹 검색", history: []),
+                "isScreenEscalation detects screen/app control from prompt, ask_luna reason, or recent history")
+    let screenAskTransport = FakeDS4Transport([.success([
+        try chunk(["tool_calls": [["index": 0, "id": "call_screen", "function": ["name": "ask_luna", "arguments": "{\"reason\":\"카카오톡 메시지 전송\"}"]]]]),
+        "data: [DONE]"
+    ])])
+    let sawScreenEscalation = LockedBox(false)
+    let escalatedReply = try await DS4Conversation(transport: screenAskTransport).turn(prompt: "다시해봐", history: history, onDelta: { _ in }, fallback: { _, _, _ in
+        sawScreenEscalation.set(DS4Conversation.escalatedForScreen)
+        return "Sol handled"
+    })
+    try require(escalatedReply == "Sol handled" && sawScreenEscalation.value,
+                "ask_luna passes escalatedForScreen=true to fallback for screen/app control escalations")
+    let failingDS4 = DS4Conversation(transport: FakeDS4Transport([.failure(DS4Failure.connection)]))
+    let failFlags = LockedBox<[Bool]>([])
+    for _ in 0..<2 {
+        _ = try await failingDS4.turn(prompt: "다시해봐", history: history, onDelta: { _ in }, fallback: { _, _, _ in
+            failFlags.mutate { $0.append(DS4Conversation.escalatedForScreen) }
+            return "Sol fallback"
+        })
+    }
+    try require(failFlags.value == [true, true], "connection failure and down-cooldown fallbacks also set escalatedForScreen=true")
+    print("PASS: DS4 recent-turn continuity and screen/app escalation")
 }
 
 private func ds4ToolsRanCheck() async throws {

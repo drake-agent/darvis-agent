@@ -87,8 +87,8 @@ import DarvisCore
     }
     final class Counts { var starts = 0, lists = 0, windows = 0 }
     let suite = "darvis-selftest-home-deck-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults.suite(suite)!
+    defer { ScratchDefaults.discard(suite) }
     let counts = Counts()
     let desk = PlateOfferDesk(book: PlateOfferBook(defaults: defaults), now: { now })
     desk.start = { _ in counts.starts += 1 }
@@ -118,8 +118,8 @@ import DarvisCore
     try expect(counts.lists == 1 && counts.windows == 1, "a second press on that card after the list opened does nothing")
 
     let fresh = "darvis-selftest-home-deck-\(UUID().uuidString)"
-    let freshDefaults = UserDefaults(suiteName: fresh)!
-    defer { freshDefaults.removePersistentDomain(forName: fresh) }
+    let freshDefaults = ScratchDefaults.suite(fresh)!
+    defer { ScratchDefaults.discard(fresh) }
     let ciCounts = Counts()
     let ciDesk = PlateOfferDesk(book: PlateOfferBook(defaults: freshDefaults), now: { now })
     ciDesk.start = { _ in ciCounts.starts += 1 }

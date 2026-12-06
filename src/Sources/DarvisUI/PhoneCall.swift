@@ -171,10 +171,15 @@ package final class PhoneCallController {
     package let startedAt: Date
     package private(set) var now: Date
     package private(set) var gateOn = false
+    package private(set) var judgingLines = 0
     package private(set) var ignored: Ignored?
     package private(set) var ignoredLines: [String] = []
     package private(set) var asideAt: Date?
     package private(set) var lastSaid: String?
+    package private(set) var lastReply: String?
+    package var awaitingMicrophone = false
+    package var awaitingGate = false
+    private var gateQueued: [HandsFreeUtterance] = []
     package private(set) var waiting: PhoneCallWaiting?
     package private(set) var ended = false
     package enum Wake: Equatable {
@@ -193,8 +198,9 @@ package final class PhoneCallController {
         package var sentence: String?
         package var hearing = false
         package var muted = false
-        package init(speaking: Bool = false, sentence: String? = nil, hearing: Bool = false, muted: Bool = false) {
-            self.speaking = speaking; self.sentence = sentence; self.hearing = hearing; self.muted = muted
+        package var understanding = false
+        package init(speaking: Bool = false, sentence: String? = nil, hearing: Bool = false, muted: Bool = false, understanding: Bool = false) {
+            self.speaking = speaking; self.sentence = sentence; self.hearing = hearing; self.muted = muted; self.understanding = understanding
         }
     }
 
@@ -236,6 +242,7 @@ package final class PhoneCallController {
         repliedTasks = Set(model.tasks.filter { $0.status.isTerminal }.map(\.id))
         wasSpeaking = model.isSpeaking
         model.phoneCallOpen = true
+        model.beginCall()
         send = { [weak model, weak self] text, heard in model?.sendHandsFree(text, heard: heard, shown: self?.shownApproval) }
     }
 
@@ -261,14 +268,20 @@ package final class PhoneCallController {
     }
 
     private func setUpGate(force: Bool = false) async {
-        guard let host, gate == nil, !ended else { return }
+        guard let host, gate == nil, !ended else {
+            awaitingGate = false
+            flushGateQueued()
+            return
+        }
         guard force || gateChecks == 0 else { gateRetry = true; return }
         gateChecks += 1
         let supported = await host.supportsAddressee()
         gateChecks -= 1
         guard supported, gate == nil, !ended else {
             onTrace?("gate", "off")
-            if gateRetry, !ended { gateRetry = false; await setUpGate() }
+            if gateRetry, !ended { gateRetry = false; await setUpGate(); return }
+            awaitingGate = false
+            flushGateQueued()
             return
         }
         gateRetry = false
@@ -285,10 +298,32 @@ package final class PhoneCallController {
         gate.onJudged = { [weak self] verdict, source, seconds in
             self?.onTrace?("judged", "\(Self.word(verdict)) \(source.rawValue) \(String(format: "%.2f", seconds)) s")
         }
+        gate.onChange = { [weak self, weak gate] in
+            self?.judgingLines = gate?.lines.filter { $0.state == .judging }.count ?? 0
+        }
         self.gate = gate
         gateOn = true
+        awaitingGate = false
         onTrace?("gate", "on")
+        flushGateQueued()
         Task.detached { await host.warm() }
+    }
+
+    private func flushGateQueued() {
+        guard !gateQueued.isEmpty else { return }
+        let queued = gateQueued
+        gateQueued = []
+        guard !ended else { ignoredLines.append(contentsOf: queued.map(\.text)); return }
+        for utterance in queued {
+            let approvalPending = model.pendingConversationApproval != nil
+            if let gate, AddresseeRouting.route(utterance.text, gateOn: true, approvalPending: approvalPending) == .gate {
+                let id = gate.hear(utterance.text)
+                judgingHeld.append((id, utterance.text))
+                utterances[id] = utterance
+            } else {
+                deliver(utterance.text, heard: utterance)
+            }
+        }
     }
 
     static func word(_ verdict: AddresseeVerdict) -> String {
@@ -301,6 +336,16 @@ package final class PhoneCallController {
 
     package func heard(_ utterance: HandsFreeUtterance) {
         guard !ended else { return }
+        if awaitingGate, gate == nil, host != nil, !waking {
+            if gateQueued.count < Self.heldLimit {
+                gateQueued.append(utterance)
+                onTrace?("gate held", utterance.text)
+            } else {
+                ignoredLines.append(utterance.text)
+                onTrace?("unsent", utterance.text)
+            }
+            return
+        }
         let approvalPending = model.pendingConversationApproval != nil
         switch AddresseeRouting.route(utterance.text, gateOn: gate != nil, approvalPending: approvalPending) {
         case .direct:
@@ -321,8 +366,15 @@ package final class PhoneCallController {
 
     private func dispatch(_ text: String, heard: HandsFreeUtterance?) {
         lastSaid = text
+        lastReply = nil
         onTrace?("sent", text)
         send(text, heard)
+    }
+
+    package func sendTyped(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ended, !words.isEmpty else { return }
+        deliver(words, heard: nil)
     }
 
     private func hold(_ text: String, heard: HandsFreeUtterance?) {
@@ -471,11 +523,17 @@ package final class PhoneCallController {
         listener?.noteApproval(shownApproval)
         #endif
         let speaking = model.isSpeaking
+        if speaking, let spoken = model.spokenNow?.text, !spoken.isEmpty { lastReply = spoken }
         if wasSpeaking, !speaking { gate?.darvisFinishedAt = date }
         wasSpeaking = speaking
         for task in model.tasks where task.kind == .conversation && task.status.isTerminal && !repliedTasks.contains(task.id) {
             repliedTasks.insert(task.id)
-            if task.status == .completed, let result = task.result { gate?.addReply(result); onTrace?("reply", result) }
+            if task.status == .completed, let result = task.result {
+                gate?.addReply(result)
+                let plain = SpokenReply.plainText(result)
+                if !plain.isEmpty { lastReply = plain }
+                onTrace?("reply", result)
+            }
             if gate?.darvisFinishedAt == nil || !speaking { gate?.darvisFinishedAt = date }
         }
     }
@@ -484,8 +542,10 @@ package final class PhoneCallController {
     package func end(at date: Date = Date()) -> PhoneCallSummary {
         if !ended {
             wakeTask?.cancel(); wakeTask = nil
+            awaitingGate = false
             if wake != .asleep { wake = .none }
-            ignoredLines.append(contentsOf: judgingHeld.map(\.text) + held.map(\.text))
+            ignoredLines.append(contentsOf: gateQueued.map(\.text) + judgingHeld.map(\.text) + held.map(\.text))
+            gateQueued = []
             judgingHeld = []
             held = []
         }
@@ -493,6 +553,9 @@ package final class PhoneCallController {
         guard !ended else { return summary }
         ended = true
         loop?.cancel(); loop = nil
+        if preview == nil {
+            model.stopSpeaking()
+        }
         #if os(iOS)
         listener?.close()
         listener = nil
@@ -528,11 +591,26 @@ package final class PhoneCallController {
         #endif
     }
 
+    package var understanding: Bool {
+        if let preview { return preview.understanding }
+        #if os(iOS)
+        if listener?.transcribing == true { return true }
+        #endif
+        return judgingLines > 0 || !gateQueued.isEmpty
+    }
+    package static let understandingLine = "알아듣는 중…"
+
+    private var isWorking: Bool {
+        guard preview == nil else { return false }
+        return model.responsePhase == .thinking || model.callJobs.jobs.contains { $0.state == .running || $0.state == .queued }
+    }
+
     package var characterState: DarvisCharacterState {
         if waiting != nil { return .needsYou }
         if isSpeaking { return .speaking }
-        if preview == nil, model.responsePhase == .thinking { return .thinking }
+        if isWorking { return .thinking }
         if hearing { return .listening }
+        if understanding { return .thinking }
         return preview == nil ? .listening : .idle
     }
 
@@ -545,8 +623,12 @@ package final class PhoneCallController {
         if asleep { return Self.asleepLine }
         if aside { return Self.asideLine }
         if isSpeaking, let sentence, !sentence.isEmpty { return sentence }
+        if !hearing, understanding { return Self.understandingLine }
         if let notice = model.callNotice { return notice }
-        if preview == nil, model.responsePhase == .thinking { return "생각하는 중…" }
+        if isWorking { return "생각하는 중…" }
+        #if os(iOS)
+        if preview == nil, awaitingMicrophone, listener?.running != true { return "마이크 준비 중…" }
+        #endif
         return "듣는 중"
     }
 
@@ -565,11 +647,14 @@ package final class PhoneCallController {
             return self?.model.bargeIn()
         }
         listener.onBargeInSettled = { [weak self] id, words in self?.model.settleBargeIn(id, words: words) }
+        listener.onBargeInSustained = { [weak self] id in self?.model.cutBargeIn(id) }
         listener.isSpeaking = { [weak self] in self?.model.isSpeaking ?? false }
         listener.spokenDuring = { [weak self] start, end in self?.model.spoken(from: start, to: end) ?? [] }
+        listener.lastSpokenQuestion = { [weak self] in self?.model.lastSpokenQuestion }
         listener.currentApproval = { [weak self] in self?.model.pendingConversationApproval?.pendingApproval?.id }
         self.listener = listener
         await listener.open()
+        awaitingMicrophone = false
     }
 
     package func toggleMute() { listener.map { $0.setMuted(!$0.muted) } }
@@ -579,8 +664,10 @@ package final class PhoneCallController {
 
     package static func preview(_ state: String, model: DarvisViewModel) -> PhoneCallController {
         let open = model.phoneCallOpen
+        let live = model.callLive
         let call = PhoneCallController(model: model, host: nil, startedAt: Date().addingTimeInterval(-252)) // pattern-ok:
         model.phoneCallOpen = open
+        model.callLive = live
         call.preview = Preview(hearing: true)
         call.gateOn = true
         switch state {
@@ -597,6 +684,8 @@ package final class PhoneCallController {
             call.waiting = PhoneCallWaiting(source: .approval(taskID: UUID(), approvalID: UUID(), digest: nil), who: "Darvis · 맥북",
                                             question: "메시지 앱에서 ‘엄마’에게 “7시에 도착해요”를 보낼까요?",
                                             options: [.init(number: 1, label: "이번만"), .init(number: 3, label: "거절")], speakable: true)
+        case "understanding":
+            call.preview = Preview(understanding: true)
         case "waking":
             call.preview = Preview()
             call.wake = .waking(connectingSince: nil)

@@ -99,13 +99,22 @@ extension CallWindowController {
     }
 
     func escapeLiveApp() -> Bool {
+        if state.layout == .canvas, state.canvasBrowser.focusedTileID != nil {
+            state.canvasBrowser.focusedTileID = nil
+            return true
+        }
         guard state.layout == .canvas, state.liveApp != nil else { return false }
         if state.liveAppPicking { liveFrame.setPicking(false) }
         else if state.canvasElement == nil { liveFrame.close() }
         return true
     }
     func liveAppOwnsKeys() -> Bool {
-        guard state.layout == .canvas, state.liveApp != nil, let window else { return false }
+        guard state.layout == .canvas, let window else { return false }
+        if canvasBrowser.ownsKeys(in: window) { return true }
+        if (state.canvasBrowser.barOpen || state.canvasBrowser.hasContent), window.firstResponder is NSTextView {
+            return true
+        }
+        guard state.liveApp != nil else { return false }
         if liveFrame.ownsKeys(in: window) { return true }
         return state.canvasElement != nil && window.firstResponder is NSTextView
     }

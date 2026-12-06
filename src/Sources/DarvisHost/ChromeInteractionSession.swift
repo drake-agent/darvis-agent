@@ -91,7 +91,7 @@ public actor ChromeInteractionSession {
         guard !cancelled, !finished, let pending, pending.approval.id == submission.approvalID,
               pending.approval.expiresAt > Date() else { throw DarvisError.staleGeneration }
         self.pending = nil; deadline?.cancel(); deadline = nil
-        guard gate.dispatch({}) else { throw DarvisError.staleGeneration }
+        guard gate.dispatch({ gate.recordDispatch(submission, source: "chrome") }) else { throw DarvisError.staleGeneration }
         if submission.decision == .decline { await finish(.cancelled); return }
         inFlight = true
         Task {

@@ -1,13 +1,34 @@
 import SwiftUI
+import DarvisCore
 
 public enum PhonePrefs {
     public static let themeKey = "darvis.phone.theme"
     public static let deskFaceKey = "darvis.phone.deskFace"
+    public static let deskFaceDefault = false
+    public static let speechLanguageKey = "darvis.phone.speechLanguage"
     public static let answerSourceKey = "darvis.phone.answerSource"
     public static let workDetailsKey = "darvis.phone.workDetails"
     public static let hapticsKey = "darvis.phone.haptics"
 
     package static let themes: [(id: String, title: String)] = [("auto", "자동"), ("night", "밤"), ("day", "낮")]
+
+    public static func speechCode(_ store: UserDefaults = .standard) -> String {
+        if let stored = store.string(forKey: speechLanguageKey),
+           SpeechLanguages.options.contains(where: { $0.code == stored }) {
+            return stored
+        }
+        return SpeechLanguages.current(store)[0]
+    }
+
+    public static func speechLocale(_ store: UserDefaults = .standard) -> String {
+        let code = speechCode(store)
+        return SpeechLanguages.options.first { $0.code == code }?.locale ?? "ko-KR"
+    }
+
+    public static func saveSpeechCode(_ code: String, to store: UserDefaults = .standard) {
+        guard SpeechLanguages.options.contains(where: { $0.code == code }) else { return }
+        store.set(code, forKey: speechLanguageKey)
+    }
 
     public static func colorScheme(_ theme: String) -> ColorScheme? {
         switch theme {

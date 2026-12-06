@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
-    case gpt, claude, local
+    case gpt, claude, antigravity, local
     case chatGPTKey = "chatgpt-key"
     case grokKey = "grok-key"
 
@@ -11,6 +11,7 @@ public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
         switch choice {
         case .gpt: self = .gpt
         case .claude: self = .claude
+        case .antigravity: self = .antigravity
         case .local: self = .local
         }
     }
@@ -19,6 +20,7 @@ public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .gpt: .gpt
         case .claude: .claude
+        case .antigravity: .antigravity
         case .local: .local
         case .chatGPTKey, .grokKey: nil
         }
@@ -28,7 +30,7 @@ public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .chatGPTKey: .chatGPT
         case .grokKey: .grok
-        case .gpt, .claude, .local: nil
+        case .gpt, .claude, .antigravity, .local: nil
         }
     }
 
@@ -38,7 +40,7 @@ public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .gpt, .claude, .local: settingsChoice?.title ?? rawValue
+        case .gpt, .claude, .antigravity, .local: settingsChoice?.title ?? rawValue
         case .chatGPTKey: "ChatGPT"
         case .grokKey: "Grok"
         }
@@ -48,6 +50,7 @@ public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .gpt: "Codex 로그인"
         case .claude: "구독"
+        case .antigravity: "agy 로그인"
         case .local: ""
         case .chatGPTKey, .grokKey: "API 요금 · 연결한 키"
         }
@@ -55,7 +58,7 @@ public enum ConversationEngine: String, CaseIterable, Identifiable, Sendable {
 
     public var answerModel: String {
         switch self {
-        case .gpt, .claude, .local: rawValue
+        case .gpt, .claude, .antigravity, .local: rawValue
         case .chatGPTKey: "chatgpt"
         case .grokKey: "grok"
         }
@@ -89,6 +92,9 @@ public final class ConversationModelChoice: @unchecked Sendable {
     public static let pendingKey = "darvis.conversation.engine.pending"
     public static func key(_ chain: UUID) -> String { "darvis.conversation.engine.\(chain.uuidString)" }
     public static func pickedKey(_ chain: UUID) -> String { "darvis.conversation.engine.picked.\(chain.uuidString)" }
+    public static func supersededPhoneKey(_ chain: UUID) -> String { "darvis.conversation.engine.supersededPhone.\(chain.uuidString)" }
+    public static func pickedAtKey(_ chain: UUID) -> String { "darvis.conversation.engine.pickedAt.\(chain.uuidString)" }
+    public static let pendingPickedAtKey = "darvis.conversation.engine.pendingPickedAt"
     public static let changed = Notification.Name("DarvisConversationEngineChanged")
 
     private let defaults: UserDefaults
@@ -101,16 +107,78 @@ public final class ConversationModelChoice: @unchecked Sendable {
     }
 
     public func choosePending(_ engine: ConversationEngine) {
-        lock.withLock { defaults.set(engine.rawValue, forKey: Self.pendingKey) }
+        lock.withLock {
+            defaults.set(engine.rawValue, forKey: Self.pendingKey)
+            defaults.set(Date().timeIntervalSince1970, forKey: Self.pendingPickedAtKey)
+        }
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
-    public func choose(_ engine: ConversationEngine, for chain: UUID) {
-        lock.withLock { defaults.set(engine.rawValue, forKey: Self.key(chain)); defaults.set(true, forKey: Self.pickedKey(chain)) }
+    public func choose(_ engine: ConversationEngine, for chain: UUID, at date: Date = Date()) {
+        lock.withLock {
+            defaults.set(engine.rawValue, forKey: Self.key(chain))
+            defaults.set(true, forKey: Self.pickedKey(chain))
+            defaults.set(date.timeIntervalSince1970, forKey: Self.pickedAtKey(chain))
+            defaults.removeObject(forKey: Self.supersededPhoneKey(chain))
+        }
         NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    public func followSettingsChange(_ engine: ConversationEngine, activeChain: UUID?, at date: Date = Date()) {
+        lock.withLock {
+            if let chain = activeChain {
+                if let prior = stored(chain), prior != engine {
+                    let existing = (defaults.string(forKey: Self.supersededPhoneKey(chain)) ?? "")
+                        .split(separator: ",").map(String.init)
+                    if !existing.contains(prior.rawValue) {
+                        defaults.set((existing + [prior.rawValue]).joined(separator: ","), forKey: Self.supersededPhoneKey(chain))
+                    }
+                }
+                defaults.set(engine.rawValue, forKey: Self.key(chain))
+                defaults.set(true, forKey: Self.pickedKey(chain))
+                defaults.set(date.timeIntervalSince1970, forKey: Self.pickedAtKey(chain))
+            } else {
+                defaults.removeObject(forKey: Self.pendingKey)
+                defaults.removeObject(forKey: Self.pendingPickedAtKey)
+            }
+        }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+
+    public func pickedAt(_ chain: UUID) -> Date? {
+        let value = defaults.double(forKey: Self.pickedAtKey(chain))
+        return value > 0 ? Date(timeIntervalSince1970: value) : nil
+    }
+
+    public var pendingPickedAt: Date? {
+        let value = defaults.double(forKey: Self.pendingPickedAtKey)
+        return value > 0 ? Date(timeIntervalSince1970: value) : nil
+    }
+
+    public func isSupersededPhonePick(_ engine: ConversationEngine, pickedAt phoneAt: Date? = nil, for chain: UUID) -> Bool {
+        if let phoneAt, let hostAt = pickedAt(chain), phoneAt > hostAt { return false }
+        guard let raw = defaults.string(forKey: Self.supersededPhoneKey(chain)), !raw.isEmpty else { return false }
+        return raw.split(separator: ",").contains { String($0) == engine.rawValue }
     }
 
     public func picked(_ chain: UUID) -> Bool { defaults.bool(forKey: Self.pickedKey(chain)) }
+
+    public func isManuallyPicked(chain: UUID?) -> Bool {
+        if let chain { return picked(chain) }
+        return pending != nil
+    }
+
+    public func clearPick(for chain: UUID?) {
+        lock.withLock {
+            if let chain {
+                defaults.set(false, forKey: Self.pickedKey(chain))
+                defaults.removeObject(forKey: Self.supersededPhoneKey(chain))
+            } else {
+                defaults.removeObject(forKey: Self.pendingKey)
+            }
+        }
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
 
     public func stored(_ chain: UUID) -> ConversationEngine? {
         defaults.string(forKey: Self.key(chain)).flatMap(ConversationEngine.init(rawValue:))
@@ -120,13 +188,17 @@ public final class ConversationModelChoice: @unchecked Sendable {
 
     public func adoptPending(sent: ConversationEngine?, root: UUID, keepsSent: Bool = false) {
         lock.withLock {
+            let pendingAt = defaults.double(forKey: Self.pendingPickedAtKey)
             if keepsSent, let sent, pending == sent {
                 defaults.set(sent.rawValue, forKey: Self.key(root)); defaults.set(true, forKey: Self.pickedKey(root))
+                if pendingAt > 0 { defaults.set(pendingAt, forKey: Self.pickedAtKey(root)) }
             }
             if let current = pending, current != sent {
                 defaults.set(current.rawValue, forKey: Self.key(root)); defaults.set(true, forKey: Self.pickedKey(root))
+                if pendingAt > 0 { defaults.set(pendingAt, forKey: Self.pickedAtKey(root)) }
             }
             defaults.removeObject(forKey: Self.pendingKey)
+            defaults.removeObject(forKey: Self.pendingPickedAtKey)
         }
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }

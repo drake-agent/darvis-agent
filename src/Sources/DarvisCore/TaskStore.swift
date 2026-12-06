@@ -5,7 +5,11 @@ import Darwin
 public actor TaskStore {
     private let file: URL
     private let permissions: mode_t
-    var records: [TaskRecord]
+    var records: [TaskRecord] {
+        didSet { mutationVersion &+= 1 }
+    }
+    private var mutationVersion: UInt64 = 0
+    public func version() -> UInt64 { mutationVersion }
     private var storedBytes: Int
     private var persistCache = TaskStorePersistCache()
     private let lock: Lock?
@@ -14,6 +18,8 @@ public actor TaskStore {
     }
     var migrationFrozen = false
     private let approvalKey = SymmetricKey(size: .bits256)
+    private var clock: @Sendable () -> Date = { Date() }
+    public func setClock(_ clock: @escaping @Sendable () -> Date) { self.clock = clock }
     private var persistedSourceExists: Bool
     public init(directory: URL, permissions: mode_t = 0o600, exclusive: Bool = false, stoppedWorkers: Set<UUID> = []) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -51,10 +57,10 @@ public actor TaskStore {
         var undelivered = Set<UUID>()
         for index in records.indices {
             guard let history = records[index].approvalHistory,
-                  history.contains(where: { $0.sentAt == nil && $0.unconfirmed != true }) else { continue }
+                  history.contains(where: { $0.sentAt == nil && $0.unconfirmed != true && $0.lapsed != true }) else { continue }
             records[index].approvalHistory = history.map { exchange in
                 var exchange = exchange
-                if exchange.sentAt == nil { exchange.unconfirmed = true }
+                if exchange.sentAt == nil && exchange.lapsed != true { exchange.unconfirmed = true }
                 return exchange
             }
             undelivered.insert(records[index].id)
@@ -127,17 +133,19 @@ public actor TaskStore {
         return try TaskMigrationArchive(data: encoder.encode(records.map(SecretText.forStore)))
     }
 
+    public static func settledForMigration(_ record: TaskRecord) -> Bool {
+        record.pendingInput == nil && record.pendingApproval == nil && record.codexSummary?.state != .preparing
+            && !(record.inputHistory ?? []).contains(where: { $0.sentAt == nil && $0.lapsed != true })
+            && !(record.approvalHistory ?? []).contains(where: { $0.sentAt == nil && $0.lapsed != true })
+    }
+
     package func withMigrationArchive<T: Sendable>(
         _ operation: @Sendable (TaskMigrationArchive) async throws -> T
     ) async throws -> T {
         try Task.checkCancellation()
         guard !migrationFrozen else { throw MigrationPreparationFailure.frozen }
         let archive = try persistedMigrationArchive()
-        guard archive.requiresReconciliation.isEmpty, records.allSatisfy({ record in
-            record.pendingInput == nil && record.pendingApproval == nil && record.codexSummary?.state != .preparing
-                && !(record.inputHistory ?? []).contains(where: { $0.sentAt == nil })
-                && !(record.approvalHistory ?? []).contains(where: { $0.sentAt == nil })
-        }) else { throw MigrationPreparationFailure.busy }
+        guard archive.requiresReconciliation.isEmpty, records.allSatisfy(Self.settledForMigration) else { throw MigrationPreparationFailure.busy }
         migrationFrozen = true
         defer { migrationFrozen = false }
         let result = try await operation(archive)
@@ -493,6 +501,7 @@ public actor TaskStore {
         let record = records[index]
         if let previous = record.inputHistory?.first(where: { $0.submission.requestID == submission.requestID }) {
             guard previous.submission == submission else { throw DarvisError.replayConflict }
+            if previous.lapsed == true { throw DarvisError.approvalLapsed }
             return false
         }
         guard record.generation == generation, record.status == .awaitingInput,
@@ -509,6 +518,19 @@ public actor TaskStore {
         try persist(next)
         records = next
         return true
+    }
+
+    public func markAnswerLapsed(_ id: UUID, requestID: UUID) throws {
+        guard let index = records.firstIndex(where: { $0.id == id }),
+              let answerIndex = records[index].inputHistory?.firstIndex(where: { $0.submission.requestID == requestID }) else {
+            throw DarvisError.missingTask
+        }
+        guard records[index].inputHistory?[answerIndex].sentAt == nil else { return }
+        var next = records
+        next[index].inputHistory?[answerIndex].lapsed = true
+        next[index].updatedAt = clock()
+        try persist(next)
+        records = next
     }
 
     public func markAnswerSent(_ id: UUID, requestID: UUID) throws {
@@ -556,14 +578,21 @@ public actor TaskStore {
     }
 
     public func recordAutomaticApproval(_ id: UUID, generation: Int, approval: CodexApprovalRequest,
-                                        decision: CodexApprovalDecision, note: String) throws {
+                                        decision: CodexApprovalDecision, note: String, basis: AutomaticBasis? = nil) throws {
+        try recordAutomaticApproval(id, generation: generation, approval: approval,
+                                    dispatched: .init(approvalID: approval.id, decision: decision), note: note, basis: basis)
+    }
+
+    public func recordAutomaticApproval(_ id: UUID, generation: Int, approval: CodexApprovalRequest,
+                                        dispatched: CodexApprovalSubmission, note: String, basis: AutomaticBasis?) throws {
         guard let index = records.firstIndex(where: { $0.id == id }) else { throw DarvisError.missingTask }
+        guard dispatched.approvalID == approval.id else { throw DarvisError.invalidRequest }
         let record = records[index]
         guard record.generation == generation, !record.status.isTerminal else { throw DarvisError.invalidTransition }
         var next = records
         next[index].approvalHistory = Self.appendingApproval(CodexApprovalExchange(
-            approval: approval, submission: .init(approvalID: approval.id, decision: decision),
-            sentAt: Date(), automatic: true, note: note), to: record.approvalHistory)
+            approval: approval, submission: dispatched,
+            sentAt: Date(), automatic: true, basis: basis, note: note), to: record.approvalHistory)
         next[index].updatedAt = Date()
         try persist(next)
         records = next
@@ -573,7 +602,7 @@ public actor TaskStore {
 
     static func appendingApproval(_ exchange: CodexApprovalExchange, to history: [CodexApprovalExchange]?) -> [CodexApprovalExchange] {
         var history = (history ?? []) + [exchange]
-        while history.count > approvalHistoryLimit, let oldest = history.dropLast().firstIndex(where: { $0.sentAt != nil }) {
+        while history.count > approvalHistoryLimit, let oldest = history.dropLast().firstIndex(where: { $0.sentAt != nil || $0.lapsed == true }) {
             history.remove(at: oldest)
         }
         return history
@@ -585,13 +614,13 @@ public actor TaskStore {
         guard let stamp = submission.proposalSHA256, !stamp.isEmpty else { throw DarvisError.unsupported(Self.unstampedDecision) }
         guard let index = records.firstIndex(where: { $0.id == id }) else { throw DarvisError.missingTask }
         let record = records[index]
-        if let previous = record.approvalHistory?.first(where: { $0.submission.requestID == submission.requestID }) {
-            guard previous.submission == submission else { throw DarvisError.replayConflict }
-            return false
-        }
-        guard record.generation == generation, record.status == .awaitingApproval,
-              let approval = record.pendingApproval, approval.id == submission.approvalID, approval.expiresAt > Date() else {
-            throw DarvisError.unsupported("이미 결정했거나 끝난 확인 · 최신 작업 확인")
+        let approval: CodexApprovalRequest
+        switch ApprovalDecide.claim(record, generation: generation, submission: submission, now: clock()) {
+        case .replay: return false
+        case .replayLapsed: throw DarvisError.approvalLapsed
+        case .conflict: throw DarvisError.replayConflict
+        case .closed: throw DarvisError.unsupported("이미 결정했거나 끝난 확인 · 최신 작업 확인")
+        case .open(let pending): approval = pending
         }
         guard stamp == (try approval.proposalDigest(key: approvalKey)) else { throw DarvisError.replayConflict }
         var next = records
@@ -716,11 +745,27 @@ public actor TaskStore {
         records = next
     }
 
-    public func markApprovalSent(_ id: UUID, requestID: UUID) throws {
+    public func markApprovalLapsed(_ id: UUID, requestID: UUID) throws {
+        guard let index = records.firstIndex(where: { $0.id == id }),
+              let decisionIndex = records[index].approvalHistory?.firstIndex(where: { $0.submission.requestID == requestID }) else { throw DarvisError.missingTask }
+        guard records[index].approvalHistory?[decisionIndex].sentAt == nil else { return }
+        var next = records
+        next[index].approvalHistory?[decisionIndex].lapsed = true
+        next[index].approvalHistory?[decisionIndex].note = CodexApprovalExchange.lapsedNote
+        if next[index].status == .running, next[index].pendingApproval == nil {
+            next[index].progress = CodexApprovalExchange.lapsedNote + " 다음 응답을 기다립니다."
+        }
+        next[index].updatedAt = clock()
+        try persist(next)
+        records = next
+    }
+
+    public func markApprovalSent(_ id: UUID, requestID: UUID, note: String? = nil) throws {
         guard let index = records.firstIndex(where: { $0.id == id }),
               let decisionIndex = records[index].approvalHistory?.firstIndex(where: { $0.submission.requestID == requestID }) else { throw DarvisError.missingTask }
         var next = records
         next[index].approvalHistory?[decisionIndex].sentAt = Date()
+        if let note { next[index].approvalHistory?[decisionIndex].note = note }
         next[index].updatedAt = Date()
         try persist(next)
         records = next

@@ -122,7 +122,7 @@ private final class Clock: @unchecked Sendable { var now = kst("2026-11-25T10:00
         model = DasksTurnsModel(client: DasksBoardClient(board: rig.url, passphrases: .memory("pw"), transport: { board.handle($0) }))
         let suite = "darvis-decision-push-\(UUID().uuidString)"
         rig.suites.append(suite)
-        center = DecisionPingCenter(model: model, notifier: notifier, defaults: UserDefaults(suiteName: suite)!,
+        center = DecisionPingCenter(model: model, notifier: notifier, defaults: ScratchDefaults.suite(suite)!,
                                     now: { clock.now }, log: { apns.note($0) }, open: { _ in })
         center.releaseHooks.append(push.sendDecision)
         let center = center
@@ -190,7 +190,7 @@ private final class MacLink: @unchecked Sendable {
     func cleanUp() {
         try? FileManager.default.removeItem(at: root)
         UserDefaults.standard.removeObject(forKey: DasksAnswered.key(for: url))
-        for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        for suite in suites { ScratchDefaults.discard(suite) }
     }
 
     func keyFolder(_ name: String, files: Bool) throws -> URL {
@@ -220,7 +220,7 @@ private final class MacLink: @unchecked Sendable {
     func scratchDefaults() -> UserDefaults {
         let suite = "darvis-decision-push-phone-\(UUID().uuidString)"
         suites.append(suite)
-        return UserDefaults(suiteName: suite)!
+        return ScratchDefaults.suite(suite)!
     }
 
     func phoneModel(login: Bool = true) -> DasksTurnsModel {

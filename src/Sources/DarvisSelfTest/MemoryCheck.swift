@@ -419,6 +419,22 @@ extension SelfTest {
         catch let error as DarvisError { try require(error.localizedDescription.contains("저장하지 않아요"), "the tool refuses credential-looking facts") }
         let weather = try await ConversationTools(memory: memory, perform: { call in "stub \(call)" }).perform(.weather("서울"))
         try require(weather.hasPrefix("stub"), "an injected perform still handles the other tools")
+
+        let kakaoTurn = TaskRecord(kind: .conversation, title: "카톡",
+                                   prompt: "너가 내 카톡에 Alex (나) 한테 안녕하세요 보내봐", target: "Darvis",
+                                   status: .completed, result: "Mac이 사용 중이라 못 보냈어요.", createdAt: Date())
+        let fakeToken = "sk-" + "proj-" + String(repeating: "0", count: 20)
+        let secretTurn = TaskRecord(kind: .conversation, title: "비밀 카톡",
+                                    prompt: "카톡에 내 키 \(fakeToken) 보내줘", target: "Darvis",
+                                    status: .completed, result: "안 보냈어요", createdAt: Date(timeIntervalSinceNow: 10))
+        let allWithSecret = records + [kakaoTurn, secretTurn]
+        let aliasHits = ConversationTools.recallConversations(query: "카카오톡", in: allWithSecret, excluding: nil)
+        let multiHits = ConversationTools.recallConversations(query: "카톡 보내기", in: allWithSecret, excluding: nil)
+        let recentHits = ConversationTools.recallConversations(query: "방금", in: allWithSecret, excluding: nil)
+        let noSecret = (aliasHits + multiHits + recentHits).allSatisfy { !$0.prompt.contains(fakeToken) && !$0.answer.contains(fakeToken) }
+        try require(aliasHits.first?.prompt == kakaoTurn.prompt && multiHits.first?.prompt == kakaoTurn.prompt
+                    && recentHits.first?.prompt == kakaoTurn.prompt && noSecret,
+                    "recallConversations resolves aliases (카카오톡↔카톡), multi-word, and '방금' while excluding credentials")
     }
 
     private static func memoryPayloadCheck(root: URL) async throws {

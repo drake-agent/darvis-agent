@@ -43,12 +43,15 @@ extension SelfTest {
         let script = try fakeLuna(root: root, scenario: "confirm", log: root.appendingPathComponent("confirm.log"))
         let calls = CallLog()
         let tools = ConversationTools(confirmationWindow: 60) { call in await calls.record("\(call)"); return "입력 완료" }
-        for mode in ["accept", "decline"] {
-            let store = try TaskStore(directory: root.appendingPathComponent(mode))
+        let lateTimeouts = CallLog()
+        for (mode, ended) in [("accept", false), ("decline", false), ("accept", true), ("decline", true)] {
+            let label = ended ? "\(mode), turn ended first" : mode
+            let store = try TaskStore(directory: root.appendingPathComponent(ended ? "\(mode)-ended" : mode))
             let conversation = LocalConversation(responder: { prompt, context, _, _ in
                 try await CodexReply(executable: script, tools: tools).reply(prompt, context: context)
             }, weather: { _ in throw DarvisError.invalidRequest })
-            let host = HostClient(store: store, codexExecutable: nil, allowedProjects: [], conversation: conversation, approvalDirectory: root.appendingPathComponent(mode))
+            let host = HostClient(store: store, codexExecutable: nil, allowedProjects: [], conversation: conversation,
+                                  approvalDirectory: root.appendingPathComponent(ended ? "\(mode)-ended" : mode))
             let before = await calls.entries.count
             let task = try await host.submit(.init(kind: .conversation, prompt: "텍스트 편집기에 인사 써 줘", target: "Darvis"))
             var waiting: TaskRecord?
@@ -66,27 +69,83 @@ extension SelfTest {
             if duringDrain { try await drainWait { await host.migrationDraining } }
             await host.setAfterApprovalClaimed {
                 await host.expireConversationApprovalForTesting(taskID, approvalID: approvalID)
+                guard ended else { return }
+                for _ in 0..<500 {
+                    if await store.get(taskID)?.status.isTerminal == true, await !host.conversationTaskLiveForTesting(taskID) { return }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                await lateTimeouts.record("\(mode)")
             }
             let decision: CodexApprovalDecision = mode == "accept" ? .accept : .decline
-            let decided = try await host.decideApproval(task.id, submission: .init(approval: approval, decision: decision))
+            let submission = CodexApprovalSubmission(approval: approval, decision: decision)
+            let decided: TaskRecord
+            do { decided = try await host.decideApproval(task.id, submission: submission) }
+            catch {
+                await host.setAfterApprovalClaimed(nil)
+                throw CheckError.failed("\(label): a decision the expiry handed off is refused (\(error))")
+            }
             await host.setAfterApprovalClaimed(nil)
+            if ended { try require(await !lateTimeouts.entries.contains(mode), "\(label): the handed-off turn ended within 10 s") }
             try require(decided.approvalHistory?.contains { $0.submission.approvalID == approvalID && $0.submission.decision == decision } == true,
-                        "\(mode): claim stays recorded when expiry runs in the same window")
+                        "\(label): claim stays recorded when expiry runs in the same window")
             let finished = try await conversationResult(store, host: host, id: task.id, attempts: 1_000)
-            if let drain { try require(try await drain.value, "\(mode): drain permits the existing decision and waits for its final response") }
+            if let drain { try require(try await drain.value, "\(label): drain permits the existing decision and waits for its final response") }
             let executed = await calls.entries.count - before
+            let entry = finished.approvalHistory?.first { $0.submission.requestID == submission.requestID }
+            try require(entry?.sentAt != nil && entry?.lapsed != true, "\(label): the delivered decision is recorded as sent, not lapsed")
             if mode == "accept" {
                 try require(finished.status == .completed && finished.result == "성공: 입력 완료" && executed == 1
-                            && finished.approvalHistory?.first?.sentAt != nil
                             && finished.result?.hasPrefix("실패: 확인 시간이 지났어요") != true,
-                            "accept still executes when expiry wins the gate after the claim")
+                            "\(label): accept still executes when expiry wins the gate after the claim")
             } else {
-                try require(finished.status == .completed && finished.result?.hasPrefix("실패: 사용자가 거절했어요") == true && executed == 0
-                            && finished.approvalHistory?.first?.sentAt != nil,
-                            "decline still blocks execution when expiry wins the gate after the claim")
+                try require(finished.status == .completed && finished.result?.hasPrefix("실패: 사용자가 거절했어요") == true && executed == 0,
+                            "\(label): decline still blocks execution when expiry wins the gate after the claim")
             }
         }
+        if !duringDrain {
+            try await standingAfterTurnCheck(root: root.appendingPathComponent("standing"))
+            try await standingDuringFailedEndCheck(root: root.appendingPathComponent("standing-failed"))
+        }
         print("APPROVAL_RACE_OK")
+    }
+
+    private static func standingAfterTurnCheck(root: URL) async throws {
+        let store = try TaskStore(directory: root)
+        let host = HostClient(store: store, codexExecutable: nil, allowedProjects: [], approvalDirectory: root)
+        var press = CodexApprovalRequest(kind: .browser, command: "앱 버튼 누르기: Numbers · 새 문서", cwd: CallApproval.screenTarget, reason: "r")
+        press.standing = CallApproval.binding(action: "press", bundleID: "com.apple.iWork.Numbers", label: "새 문서")
+        try require(CallApproval.offersStanding(press), "the standing fixture offers option 2")
+        var record = TaskRecord(kind: .conversation, title: "끝난 대화", prompt: "끝난 대화", target: "Darvis", status: .completed)
+        record.pendingApproval = press
+        await host.noteConversationDecisionForTesting(record, submission: .init(approval: press, decision: .acceptForSession))
+        try require(await host.conversationStandingForTesting(record.id).isEmpty,
+                    "a standing allow recorded after the turn ended does not outlive it")
+    }
+
+    private static func standingDuringFailedEndCheck(root: URL) async throws {
+        let store = try TaskStore(directory: root)
+        let conversation = LocalConversation(responder: { _, _, _, _ in throw DarvisError.unsupported("답변 생성 실패") },
+                                             weather: { _ in throw DarvisError.invalidRequest })
+        let host = HostClient(store: store, codexExecutable: nil, allowedProjects: [], conversation: conversation, approvalDirectory: root)
+        var press = CodexApprovalRequest(kind: .browser, command: "앱 버튼 누르기: Numbers · 새 문서", cwd: CallApproval.screenTarget, reason: "r")
+        press.standing = CallApproval.binding(action: "press", bundleID: "com.apple.iWork.Numbers", label: "새 문서")
+        let seen = CallLog()
+        TimingFaults.shared.setHooks(hold: { point, id in
+            guard point == "host.execute.failed", var record = await store.get(id) else { return }
+            record.pendingApproval = press
+            await host.noteConversationDecisionForTesting(record, submission: .init(approval: press, decision: .acceptForSession))
+            await seen.record(await host.conversationStandingForTesting(id).isEmpty ? "none" : "added")
+        }, note: nil)
+        defer { TimingFaults.shared.setHooks(hold: nil, note: nil) }
+        let task = try await host.submit(.init(kind: .conversation, prompt: "숫자 앱에서 새 문서 눌러 줘", target: "Darvis"))
+        for _ in 0..<500 {
+            if await store.get(task.id)?.status.isTerminal == true, await !host.conversationTaskLiveForTesting(task.id) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try require(await seen.entries == ["added"], "the late decision lands while the failed turn is still live (\(await seen.entries))")
+        try require(await store.get(task.id)?.status == .failed, "the turn ended failed")
+        try require(await host.conversationStandingForTesting(task.id).isEmpty,
+                    "a standing allow added while the failed turn saved its end is gone after the teardown")
     }
 
     private static let weatherFixture = #"{"current":{"time":"2026-09-23T23:15","temperature_2m":19.7,"apparent_temperature":22.7,"precipitation":0.00,"weather_code":0},"daily":{"time":["2026-09-23","2026-09-24"],"weather_code":[2,3],"temperature_2m_max":[26.8,24.4],"temperature_2m_min":[17.1,17.1],"precipitation_probability_max":[25,0]}}"#
@@ -227,7 +286,8 @@ extension SelfTest {
     private static func toolDispatchCheck() async throws {
         try require(ConversationTools.names == ["get_weather", "read_page", "open_app", "open_in_browser", "calculate", "current_apps",
                                                 "hide_app", "read_chrome_tab", "textedit_new_document", "textedit_write", "remember", "forget", "recall",
-                                                "arrange_windows", "start_mission", "dasks_turns", "dasks_status", "dasks_ready", "dasks_create_card"], "registered tool allowlist")
+                                                "arrange_windows", "start_mission", "dasks_turns", "dasks_status", "dasks_ready", "dasks_doing",
+                                                "dasks_create_card", "dasks_steer", "dasks_stop_card", "dasks_reprioritize"], "registered tool allowlist")
         let valid: [(String, Any?, ConversationToolCall)] = [
             ("get_weather", ["location": "부산"], .weather("부산")), ("get_weather", #"{"location":""}"#, .weather("")),
             ("read_page", ["url": "https://www.example.org/a"], .readPage(URL(string: "https://www.example.org/a")!)),

@@ -164,17 +164,22 @@ struct DarvisSettingsView: View {
     private var settingsBody: some View {
         HStack(spacing: 0) {
             SettingsSidebar(page: $settingsPage, search: $search, statuses: connections, phoneOn: sharing.isRunning)
-                .frame(width: 176)
+                .frame(width: 196) // design-ok:
             Divider().opacity(0.5)
             VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
                 HStack {
                     Text(settingsPage.rawValue).font(.system(size: DarvisTheme.macTitleSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button { model.showSettings = false } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title2)
-                            .symbolRenderingMode(.hierarchical).foregroundStyle(.darvisSecondary)
+                        Image(systemName: "xmark")
+                            .font(.system(size: DarvisTextSize.caption.value, weight: .semibold))
+                            .foregroundStyle(.darvisSecondary)
+                            .frame(width: 28, height: 28) // design-ok:
+                            .background(Circle().fill(Color.primary.opacity(DarvisOpacity.wash.value)))
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(DarvisOpacity.edge.value)))
+                            .contentShape(Circle())
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("설정 닫기").help("설정 닫기")
                 }
@@ -525,7 +530,11 @@ struct DarvisSettingsView: View {
         let guest = DarvisProfile.isGuest
         let conversation = Binding(get: { guest ? (_ = conversationModel, ModelPreferences(defaults: defaults).conversation).1
                                                : ModelPreferences.Conversation(rawValue: conversationModel) ?? .gpt },
-                                   set: { conversationModel = $0.rawValue })
+                                   set: { chosen in
+                                       conversationModel = chosen.rawValue
+                                       ConversationModelChoice(defaults: defaults).followSettingsChange(
+                                           ConversationEngine(chosen), activeChain: model.conversationEngineRoot)
+                                   })
         let coding = Binding(get: { guest ? (_ = codingModel, ModelPreferences(defaults: defaults).coding).1
                                           : ModelPreferences.Coding(rawValue: codingModel) ?? .codex }, set: { codingModel = $0.rawValue })
         Section {

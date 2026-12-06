@@ -244,7 +244,7 @@ func thoughtMemoCheck() async throws {
     try require(early.status == .done && early.organized?.notes.contains { $0.contains("1/3") } == true,
                 "after the retry the memos still say piece 1 was missing")
 
-    let defaults = UserDefaults(suiteName: "darvis-thought-check-\(UUID())")!
+    let defaults = ScratchDefaults.suite("darvis-thought-check-\(UUID())")!
     try require(ThoughtShortcut.load(defaults) == ThoughtShortcut.standard && ThoughtShortcut.standard.display == "⌃⌥R", "default ⌃⌥R")
     let f6 = TalkShortcut(keyCode: 97, modifiers: 0, key: "F6")
     ThoughtShortcut.save(f6, defaults)

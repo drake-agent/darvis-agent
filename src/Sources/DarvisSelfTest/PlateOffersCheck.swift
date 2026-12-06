@@ -63,10 +63,10 @@ private func plateExpect(_ ok: Bool, _ label: String) throws {
     func suite() -> UserDefaults {
         let name = "darvis-selftest-plate-offers-\(UUID().uuidString)"
         suites.append(name)
-        return UserDefaults(suiteName: name)!
+        return ScratchDefaults.suite(name)!
     }
 
-    func close() { for name in suites { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) } }
+    func close() { for name in suites { ScratchDefaults.discard(name) } }
 
     func record(repo: String = "example-org/everest", number: Int = 31, check: String = "swift-test", at date: Date,
                 id: String = AgentPRReturnRecord.newID(), worker: String? = nil,

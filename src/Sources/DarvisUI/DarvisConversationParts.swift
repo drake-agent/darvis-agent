@@ -105,6 +105,9 @@ struct PreviewBadge: View {
 struct EmptyConversation: View {
     var model: DarvisViewModel
     var canListen: Bool
+    #if os(iOS)
+    var onCall: (() -> Void)? = nil
+    #endif
 
     var body: some View {
         if !model.showsDisconnected {
@@ -112,8 +115,17 @@ struct EmptyConversation: View {
             VStack(spacing: DarvisSpace.loose.value) {
                 DarvisTiltCharacter(model: model, diameter: 96)
                 Text("무엇을 도와드릴까요?").font(.title2.weight(.medium))
+                if model.reachesMac && !model.isDemo && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    HStack(spacing: DarvisSpace.compact.value) {
+                        starterChip("오늘 일정", icon: "calendar") { model.draft = "오늘 일정 알려 줘"; model.focusComposer() }
+                        starterChip("작업 현황", icon: "checklist") { model.draft = "진행 중인 작업 알려 줘"; model.focusComposer() }
+                        if let onCall {
+                            starterChip("통화", icon: "phone.fill", action: onCall)
+                        }
+                    }
+                    .darvisPadding(.horizontal, .regular)
+                }
             }
-            .accessibilityElement(children: .combine)
             #else
             VStack(spacing: DarvisSpace.loose.value) {
                 DarvisCharacter(state: model.characterState, diameter: 72, color: DarvisCharacterColor.body(colorHex))
@@ -149,6 +161,21 @@ struct EmptyConversation: View {
 
     @AppStorage(DarvisCharacterColor.setting) private var colorHex: String
 
+    #if os(iOS)
+    private func starterChip(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .darvisPadding(.horizontal, .regular)
+                .frame(minHeight: 36)  // design-ok:
+                .background(Capsule().fill(DarvisTheme.cardFill(for: scheme)))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(DarvisOpacity.edge.value)))
+        }
+        .buttonStyle(.darvisPress)
+    }
+    #endif
+
     private func example(_ prompt: String) -> some View {
         Button { model.draft = prompt } label: {
             Label(prompt, systemImage: "arrow.turn.down.right").font(.callout).foregroundStyle(.darvisSecondary)
@@ -162,12 +189,18 @@ struct EmptyConversation: View {
 
 struct NotchEmptyState: View {
     var model: DarvisViewModel
+    var showsStarterChips: Bool = false
 
     var body: some View {
         Group {
             if !model.showsDisconnected {
-                ContentUnavailableView {
-                    Text("무엇을 도와드릴까요?")
+                VStack(spacing: DarvisSpace.tight.value) {
+                    ContentUnavailableView {
+                        Text("무엇을 도와드릴까요?")
+                    }
+                    if showsStarterChips && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        NotchStarterChipsRow(model: model)
+                    }
                 }
             } else {
                 ContentUnavailableView {
@@ -309,7 +342,7 @@ package struct TaskCard: View {
                         VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
                             Text(verbatim: (exchange.automatic == true ? "자동 · " : "") + exchange.submission.decision.title).font(.callout.weight(.medium))
                             if let note = exchange.note { Text(verbatim: note).font(.caption).foregroundStyle(.darvisSecondary) }
-                            Text(exchange.sentAt == nil ? "전달 확인 필요" : "전달됨")
+                            Text(exchange.lapsed == true ? ApprovalOutcomeLine.notSent : exchange.sentAt == nil ? "전달 확인 필요" : "전달됨")
                                 .font(.caption).foregroundStyle(.darvisSecondary)
                             ApprovalDetails(request: exchange.approval, conversation: task.kind == .conversation)
                         }.darvisPadding(.vertical, .compact)
@@ -336,6 +369,7 @@ package struct TaskCard: View {
                     CodexAnswerReceipt(summary: summary, original: result)
                 } else {
                     AnswerText(result)
+                        .equatable()
                         .font(answerFont(result))
                         .lineSpacing(DarvisLeading.prose.value)
                         .textSelection(.enabled)
@@ -345,6 +379,7 @@ package struct TaskCard: View {
                 }
             } else if let fallback = task.messages.last(where: { $0.role == .assistant }), task.result == nil || task.result?.isEmpty == true {
                 AnswerText(fallback.text)
+                    .equatable()
                     .font(answerFont(fallback.text))
                     .lineSpacing(DarvisLeading.prose.value)
                     .textSelection(.enabled)
@@ -390,6 +425,13 @@ package struct TaskCard: View {
             }
             #if os(iOS)
             if model.showsPRCards(task) { PhonePRCards(model: model, task: task) }
+            if hasAnswerText {
+                let answer = DarvisViewModel.chatAnswer(task)
+                if answer.contains(".t-") {
+                    PhoneDasksChatCards(answer: answer, finishedTurn: task.status.isTerminal ? task.id : nil)
+                }
+            }
+            if model.showsMacStatusCard(task) { PhoneMacStatusCards(model: model, key: task.id) }
             #endif
             if task.agentConversation == true, task.status == .failed {
                 Button { model.retryAgentConversation(task.id) } label: {
@@ -634,7 +676,8 @@ package struct TaskCard: View {
 
     private var researchParent: TaskRecord? {
         guard [.research, .browser].contains(task.kind), let parentID = task.parentTaskID else { return nil }
-        return model.tasks.first { $0.id == parentID && $0.kind == .research }
+        guard let parent = model.task(id: parentID), parent.kind == .research else { return nil }
+        return parent
     }
 
     @ViewBuilder private var headerText: some View {
@@ -781,9 +824,11 @@ struct ComposerBar: View {
     @State private var draftSelection: TextSelection?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.darvisNotch) private var notch
+    @Environment(\.darvisLongComposer) private var longComposer
     @Bindable var model: DarvisViewModel
     var canSend: Bool
     var canListen: Bool
+    var shownTaskID: UUID? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     private var controlColor: Color { .primary }
@@ -806,33 +851,64 @@ struct ComposerBar: View {
     var body: some View {
         Group {
             if notch {
-                VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
-                    VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
-                        voiceFeedback
-                        if let context = model.composerContextTask, context.kind != .conversation || context.agentConversation == true {
-                            followUpLine(context)
-                        }
-                        HStack(alignment: .bottom, spacing: DarvisSpace.tight.value) {
-                            draftField
-                                .darvisPadding(.leading, .compact)
-                                .frame(maxWidth: .infinity, minHeight: DarvisTarget.minimum, alignment: .leading)
-                            if model.isBusy { busyIndicator }
-                            notchSendButton
-                                .buttonStyle(.darvisPress)
-                                .foregroundStyle(canSend ? DarvisTheme.notchCanvas : Color.primary)
-                                .disabled(!canSend)
-                        }
+                let composerShape = RoundedRectangle(cornerRadius: DarvisRadius.card.value, style: .continuous)
+                let borderColor: Color = model.composerMode == .work
+                    ? DarvisTheme.work.opacity(DarvisOpacity.secondary.value)
+                    : .white.opacity(DarvisOpacity.edge.value)
+                VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
+                    voiceFeedback
+                    if let context = model.notchFollowUpLineTask(shownTaskID: shownTaskID) { followUpLine(context) }
+                    HStack(alignment: .bottom, spacing: DarvisSpace.tight.value) {
+                        draftField
+                            .darvisPadding(.leading, .compact)
+                            .frame(maxWidth: .infinity, minHeight: DarvisTarget.minimum, alignment: .leading)
+                        if model.isBusy { busyIndicator }
+                        notchSendButton
+                            .buttonStyle(.darvisPress)
+                            .foregroundStyle(canSend ? DarvisTheme.notchCanvas : Color.primary)
+                            .disabled(!canSend)
                     }
-                    .darvisPadding(.horizontal, .compact)
-                    .darvisPadding(.vertical, .tight)
-                    .darvisGlass(in: RoundedRectangle(cornerRadius: Self.composerRadius, style: .continuous))
-                    .composerEffects(listening: listeningGlow, working: model.isBusy && beamShowsWork, cornerRadius: Self.composerRadius)
-                    if model.showsConversationEnginePicker { ConversationEngineChip(model: model).darvisPadding(.horizontal, .compact) }
+                    #if os(macOS)
+                    Rectangle()
+                        .fill(.white.opacity(DarvisOpacity.wash.value))
+                        .frame(height: 1) // design-ok:
+                        .darvisPadding(.horizontal, .tight)
+                    HStack(spacing: DarvisSpace.compact.value) {
+                        if model.composerMode == .work {
+                            workTarget
+                        } else if model.showsConversationEnginePicker {
+                            ConversationEngineChip(model: model)
+                        }
+                        Spacer(minLength: 0)
+                        ComposerModeSwitch(model: model)
+                    }
+                    .darvisPadding(.horizontal, .tight)
+                    .darvisPadding(.top, .hairline)
+                    #else
+                    if model.showsConversationEnginePicker { ConversationEngineChip(model: model).darvisPadding(.horizontal, .tight) }
+                    #endif
                 }
+                .darvisPadding(.horizontal, .compact)
+                .darvisPadding(.vertical, .compact)
+                .background(DarvisTheme.notchSurface, in: composerShape)
+                .overlay(composerShape.strokeBorder(borderColor, lineWidth: 1).allowsHitTesting(false))
+                .composerEffects(listening: listeningGlow, working: model.isBusy && beamShowsWork, cornerRadius: DarvisRadius.card.value)
             } else {
                 VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
                     if showsTargetLine { CodexTaskTargetControl(model: model) }
+                    #if os(iOS)
+                    if model.showsConversationEnginePicker || !model.isDemo {
+                        HStack(spacing: DarvisSpace.compact.value) {
+                            if model.showsConversationEnginePicker && model.composerMode == .chat {
+                                ConversationEngineChip(model: model)
+                            }
+                            Spacer(minLength: 0)
+                            ComposerModeSwitch(model: model)
+                        }
+                    }
+                    #else
                     if model.showsConversationEnginePicker { ConversationEngineChip(model: model) }
+                    #endif
                     voiceFeedback
                     HStack(alignment: .center, spacing: DarvisSpace.compact.value) {
                         #if os(iOS)
@@ -856,8 +932,9 @@ struct ComposerBar: View {
                     .darvisGlass(in: RoundedRectangle(cornerRadius: Self.composerRadius, style: .continuous))
                     #if os(iOS)
                     .overlay {
+                        let workEdge = model.composerMode == .work
                         RoundedRectangle(cornerRadius: Self.composerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(inputFocused ? 0.22 : 0), lineWidth: 1)
+                            .strokeBorder(workEdge ? DarvisTheme.work.opacity(DarvisOpacity.secondary.value) : Color.primary.opacity(inputFocused ? 0.22 : 0), lineWidth: 1)
                             .allowsHitTesting(false)
                     }
                     .animation(PhoneMotion.release, value: inputFocused)
@@ -906,7 +983,42 @@ struct ComposerBar: View {
         }
     }
 
-    private var draftField: some View {
+    @ViewBuilder private var draftField: some View {
+        if longComposer { longDraftField } else { lineDraftField }
+    }
+
+    private var longDraftField: some View {
+        Text(verbatim: model.draft + "\n").font(.body)
+            .frame(maxWidth: .infinity, minHeight: DarvisTarget.minimum, alignment: .topLeading)
+            .opacity(0).accessibilityHidden(true)
+            .overlay(alignment: .topLeading) {
+                if model.draft.isEmpty {
+                    Text(verbatim: composerPlaceholder).font(.body)
+                        .foregroundStyle(DarvisNotchStyle.secondaryText)
+                        .darvisPadding(.leading, .tight)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                TextEditor(text: $model.draft)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .focused($inputFocused)
+                    .onKeyPress(.return, phases: .down) { press in
+                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) || Self.composing { return .ignored }
+                        sendTapped()
+                        return .handled
+                    }
+                    .accessibilityLabel("메시지")
+                    .accessibilityHint("Return 보내기 · Shift Return 줄바꿈")
+                    .accessibilityValue(model.draft)
+            }
+            .frame(maxHeight: DarvisTarget.minimum * 6)
+            .fixedSize(horizontal: false, vertical: true)
+            .darvisPadding(.vertical, .tight)
+    }
+
+    private var lineDraftField: some View {
         TextField("", text: $model.draft, selection: $draftSelection, axis: .vertical)
             .modifier(DraftPlaceholder(text: model.draft.isEmpty ? composerPlaceholder : nil))
             .focused($inputFocused)
@@ -1055,8 +1167,38 @@ struct ComposerBar: View {
             if task.kind == .research { return "질문 또는 ‘\((task.research?.candidates.count ?? 0) > 1 ? 2 : 1)번 열어 줘’" }
             return task.kind == .conversation ? "이 대화에 이어서 말하기" : "선택한 작업에 이어서 지시"
         }
+        if model.composerMode == .work {
+            let words = "\(model.workAgentTitle) 작업 지시"
+            return longComposer ? "\(words) · ⇧↩ 줄바꿈" : words
+        }
         if model.taskFlags.contains(where: { $0.contains(.hasInput) }) { return "새로 쓰기" }
+        if longComposer { return "길게 쓰기 · ⇧↩ 줄바꿈" }
         return "말하기 또는 입력"
+    }
+
+    #if os(macOS)
+    private var workTarget: some View {
+        let folder = model.projectPath.isEmpty ? "작업 폴더 필요" : URL(fileURLWithPath: model.projectPath).lastPathComponent
+        return Label {
+            Text(verbatim: "\(model.workAgentTitle) · \(folder)").font(.captionFloor.weight(.medium)).lineLimit(1)
+        } icon: {
+            Image(systemName: "hammer").font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(DarvisNotchStyle.secondaryText)
+        .darvisPadding(.horizontal, .compact)
+        .frame(minHeight: DarvisSpace.section.value + DarvisSpace.tight.value)
+        .background(Capsule().fill(Color.white.opacity(DarvisOpacity.edge.value)))
+        .help(model.projectPath)
+        .accessibilityLabel("work 대상: \(model.workAgentTitle), 폴더 \(folder)")
+    }
+    #endif
+
+    private static var composing: Bool {
+        #if os(macOS)
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+        #else
+        false
+        #endif
     }
 
     private func sendTapped() {

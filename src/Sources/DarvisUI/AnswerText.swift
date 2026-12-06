@@ -1,60 +1,80 @@
 import SwiftUI
 
-package struct AnswerText: View {
+package struct AnswerText: View, Equatable {
     let text: String
     package init(_ text: String) { self.text = text }
 
     package var body: some View {
-        if Self.containsBlockMarkup(text) {
-            MarkdownBlocks(text: text)
-        } else {
-            Text(Self.attributed(DisplaySoftBreak.text(text)))
+        switch AnswerTextCache.rendered(text) {
+        case .inline(let attributed):
+            Text(attributed)
+        case .blocks(let blocks):
+            MarkdownBlocks(blocks: blocks)
         }
     }
 
     package static func containsBlockMarkup(_ text: String) -> Bool {
+        if !text.contains("```") {
+            return proseHasBlockMarkup(text)
+        }
         let parts = fencedParts(text)
         for (index, part) in parts.enumerated() where index.isMultiple(of: 2) {
-            for line in part.split(separator: "\n", omittingEmptySubsequences: false) {
-                let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-                guard let first = trimmed.first else { continue }
-                if first == ">" { return true }
-                if first == "#" {
-                    let hashes = trimmed.prefix(while: { $0 == "#" })
-                    if (1...6).contains(hashes.count), let next = trimmed.dropFirst(hashes.count).first, next.isWhitespace { return true }
-                }
-                if first == "-" || first == "*" || first == "+" {
-                    if let next = trimmed.dropFirst().first, next.isWhitespace { return true }
-                } else if first.isASCII && first.isNumber {
-                    let digits = trimmed.prefix(while: { $0.isASCII && $0.isNumber })
-                    let after = trimmed.dropFirst(digits.count)
-                    if let punct = after.first, (punct == "." || punct == ")"),
-                       let sp = after.dropFirst().first, sp.isWhitespace { return true }
-                }
-                if trimmed.contains("|") { return true }
+            if proseHasBlockMarkup(part) { return true }
+        }
+        return false
+    }
+
+    private static func proseHasBlockMarkup(_ part: String) -> Bool {
+        for line in part.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            guard let first = trimmed.first else { continue }
+            if first == ">" { return true }
+            if first == "#" {
+                let hashes = trimmed.prefix(while: { $0 == "#" })
+                if (1...6).contains(hashes.count), let next = trimmed.dropFirst(hashes.count).first, next.isWhitespace { return true }
             }
+            if first == "-" || first == "*" || first == "+" {
+                if let next = trimmed.dropFirst().first, next.isWhitespace { return true }
+            } else if first.isASCII && first.isNumber {
+                let digits = trimmed.prefix(while: { $0.isASCII && $0.isNumber })
+                let after = trimmed.dropFirst(digits.count)
+                if let punct = after.first, (punct == "." || punct == ")"),
+                   let sp = after.dropFirst().first, sp.isWhitespace { return true }
+            }
+            if trimmed.contains("|") { return true }
         }
         return false
     }
 
     package static func attributed(_ text: String) -> AttributedString {
-        var result = AttributedString()
-        let parts = fencedParts(text)
-        for (index, part) in parts.enumerated() {
-            if index.isMultiple(of: 2) {
-                if index > 0, !part.isEmpty { result += AttributedString("\n") }
-                result += inline(part)
-            } else {
-                if !result.characters.isEmpty { result += AttributedString("\n") }
-                var code = AttributedString(part)
-                code.font = .system(.body, design: .monospaced)
-                result += code
-            }
+        if let cached = AnswerTextCache.attributed(for: text) {
+            return cached
         }
-        return result
+        let built: AttributedString
+        if !text.contains("```") {
+            built = inline(text)
+        } else {
+            var result = AttributedString()
+            let parts = fencedParts(text)
+            for (index, part) in parts.enumerated() {
+                if index.isMultiple(of: 2) {
+                    if index > 0, !part.isEmpty { result += AttributedString("\n") }
+                    result += inline(part)
+                } else {
+                    if !result.characters.isEmpty { result += AttributedString("\n") }
+                    var code = AttributedString(part)
+                    code.font = .system(.body, design: .monospaced)
+                    result += code
+                }
+            }
+            built = result
+        }
+        AnswerTextCache.storeAttributed(built, for: text)
+        return built
     }
 
     static func fencedParts(_ text: String) -> [String] {
+        guard text.contains("```") else { return [text] }
         var parts: [String] = [], prose: [Substring] = [], code: [Substring] = []
         var inCode = false
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -75,11 +95,35 @@ package struct AnswerText: View {
         return parts
     }
 
+    private static func mayContainInlineMarkup(_ text: String) -> Bool {
+        for byte in text.utf8 {
+            switch byte {
+            case 0x2A,
+                 0x5F,
+                 0x60,
+                 0x5B,
+                 0x5D,
+                 0x7E,
+                 0x5C,
+                 0x3C,
+                 0x26,
+                 0x3A:
+                return true
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static let inlineOptions = AttributedString.MarkdownParsingOptions(
+        allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace,
+        failurePolicy: .returnPartiallyParsedIfPossible)
+
     private static func inline(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            allowsExtendedAttributes: false, interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible)
-        guard var result = try? AttributedString(markdown: escapingArithmetic(text), options: options) else {
+        guard !text.isEmpty else { return AttributedString() }
+        guard mayContainInlineMarkup(text) else { return AttributedString(text) }
+        guard var result = try? AttributedString(markdown: escapingArithmetic(text), options: inlineOptions) else {
             return AttributedString(text)
         }
         for run in result.runs {
@@ -96,8 +140,37 @@ package struct AnswerText: View {
         guard text.utf8.contains(0x2A) else { return text }
         func escape(_ piece: String) -> String {
             guard piece.utf8.contains(0x2A) else { return piece }
-            let range = NSRange(location: 0, length: (piece as NSString).length)
-            return arithmeticRegex.stringByReplacingMatches(in: piece, range: range, withTemplate: #"\\*"#)
+            let bytes = Array(piece.utf8)
+            var needsRegex = false
+            var hasMatch = false
+            for i in 0..<bytes.count where bytes[i] == 0x2A {
+                if i > 0, i + 1 < bytes.count {
+                    let prev = bytes[i - 1], next = bytes[i + 1]
+                    if prev >= 0x80 || next >= 0x80 {
+                        needsRegex = true; break
+                    }
+                    if prev >= 0x30 && prev <= 0x39 && next >= 0x30 && next <= 0x39 {
+                        hasMatch = true
+                    }
+                }
+            }
+            if needsRegex {
+                let range = NSRange(location: 0, length: (piece as NSString).length)
+                return arithmeticRegex.stringByReplacingMatches(in: piece, range: range, withTemplate: #"\\*"#)
+            }
+            guard hasMatch else { return piece }
+            var out: [UInt8] = []
+            out.reserveCapacity(bytes.count + 8)
+            for i in 0..<bytes.count {
+                let b = bytes[i]
+                if b == 0x2A, i > 0, i + 1 < bytes.count,
+                   bytes[i - 1] >= 0x30 && bytes[i - 1] <= 0x39,
+                   bytes[i + 1] >= 0x30 && bytes[i + 1] <= 0x39 {
+                    out.append(0x5C)
+                }
+                out.append(b)
+            }
+            return String(decoding: out, as: UTF8.self)
         }
         guard text.utf8.contains(0x60) else { return escape(text) }
         let source = text as NSString
@@ -111,6 +184,58 @@ package struct AnswerText: View {
     }
 }
 
+private enum AnswerTextCache {
+    enum Rendered {
+        case inline(AttributedString)
+        case blocks([RenderedMarkdownBlock])
+    }
+
+    private final class RenderedBox: NSObject {
+        let value: Rendered
+        init(_ value: Rendered) { self.value = value }
+    }
+
+    private final class AttributedBox: NSObject {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    nonisolated(unsafe) private static let renderedCache: NSCache<NSString, RenderedBox> = {
+        let cache = NSCache<NSString, RenderedBox>()
+        cache.countLimit = 512
+        return cache
+    }()
+
+    nonisolated(unsafe) private static let attributedCache: NSCache<NSString, AttributedBox> = {
+        let cache = NSCache<NSString, AttributedBox>()
+        cache.countLimit = 2_048
+        return cache
+    }()
+
+    static func rendered(_ text: String) -> Rendered {
+        let key = text as NSString
+        if let hit = renderedCache.object(forKey: key) {
+            return hit.value
+        }
+        let value: Rendered
+        if AnswerText.containsBlockMarkup(text) {
+            value = .blocks(MarkdownBlock.parse(text).map(RenderedMarkdownBlock.init))
+        } else {
+            value = .inline(AnswerText.attributed(DisplaySoftBreak.text(text)))
+        }
+        renderedCache.setObject(RenderedBox(value), forKey: key)
+        return value
+    }
+
+    static func attributed(for text: String) -> AttributedString? {
+        attributedCache.object(forKey: text as NSString)?.value
+    }
+
+    static func storeAttributed(_ value: AttributedString, for text: String) {
+        attributedCache.setObject(AttributedBox(value), forKey: text as NSString)
+    }
+}
+
 package enum DisplaySoftBreak {
     private static let tokenExpression = try! NSRegularExpression(
         pattern: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|https?://\S+|www\.\S+"#)
@@ -120,12 +245,23 @@ package enum DisplaySoftBreak {
         try! NSRegularExpression(pattern: #"\]\([^)]*\)"#),
     ]
 
+    nonisolated(unsafe) private static let cache: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 2_048
+        return c
+    }()
+
     package static func text(_ source: String) -> String {
         guard source.contains("@") || source.contains("://") || source.contains("www.") else { return source }
+        let key = source as NSString
+        if let hit = cache.object(forKey: key) { return hit as String }
         let ns = source as NSString
         let full = NSRange(location: 0, length: ns.length)
         let matches = tokenExpression.matches(in: source, range: full)
-        guard !matches.isEmpty else { return source }
+        guard !matches.isEmpty else {
+            cache.setObject(key, forKey: key)
+            return source
+        }
         let protected = protectedRanges(in: source, full: full)
         var result = ""
         var cursor = 0
@@ -137,8 +273,12 @@ package enum DisplaySoftBreak {
             result += broken(ns.substring(with: match.range))
             cursor = end
         }
-        if cursor == 0 { return source }
+        if cursor == 0 {
+            cache.setObject(key, forKey: key)
+            return source
+        }
         result += ns.substring(from: cursor)
+        cache.setObject(result as NSString, forKey: key)
         return result
     }
 
@@ -172,32 +312,56 @@ package enum DisplaySoftBreak {
     }
 }
 
+private enum RenderedMarkdownBlock {
+    case prose(AttributedString)
+    case heading(Int, AttributedString)
+    case quote(AttributedString)
+    case item(String, AttributedString)
+    case code(String)
+    case table(header: [AttributedString], rows: [[AttributedString]])
+
+    init(_ block: MarkdownBlock) {
+        switch block {
+        case .prose(let body): self = .prose(AnswerText.attributed(DisplaySoftBreak.text(body)))
+        case .heading(let level, let body): self = .heading(level, AnswerText.attributed(DisplaySoftBreak.text(body)))
+        case .quote(let body): self = .quote(AnswerText.attributed(DisplaySoftBreak.text(body)))
+        case .item(let marker, let body): self = .item(marker, AnswerText.attributed(DisplaySoftBreak.text(body)))
+        case .code(let body): self = .code(body)
+        case .table(let header, let rows):
+            self = .table(
+                header: header.map { AnswerText.attributed(DisplaySoftBreak.text($0)) },
+                rows: rows.map { row in row.map { AnswerText.attributed(DisplaySoftBreak.text($0)) } }
+            )
+        }
+    }
+}
+
 private struct MarkdownBlocks: View {
-    let text: String
+    let blocks: [RenderedMarkdownBlock]
 
     var body: some View {
         VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
-            ForEach(Array(MarkdownBlock.parse(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
         }
     }
 
-    @ViewBuilder private func blockView(_ block: MarkdownBlock) -> some View {
+    @ViewBuilder private func blockView(_ block: RenderedMarkdownBlock) -> some View {
         switch block {
         case .prose(let body):
-            Text(AnswerText.attributed(DisplaySoftBreak.text(body)))
+            Text(body)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let body):
-            Text(AnswerText.attributed(DisplaySoftBreak.text(body)))
+            Text(body)
                 .font(level <= 2 ? .headline : .callout.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         case .quote(let body):
             HStack(alignment: .top, spacing: DarvisSpace.compact.value) {
                 RoundedRectangle(cornerRadius: 1).fill(Color.secondary.opacity(0.5)).frame(width: 2)  // design-ok:
-                Text(AnswerText.attributed(DisplaySoftBreak.text(body)))
+                Text(body)
                     .foregroundStyle(.darvisSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -205,7 +369,7 @@ private struct MarkdownBlocks: View {
         case .item(let marker, let body):
             HStack(alignment: .firstTextBaseline, spacing: DarvisSpace.compact.value) {
                 Text(verbatim: marker).foregroundStyle(.darvisSecondary).fixedSize()
-                Text(AnswerText.attributed(DisplaySoftBreak.text(body)))
+                Text(body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -227,10 +391,10 @@ private struct MarkdownBlocks: View {
         }
     }
 
-    private func tableRow(_ cells: [String], header: Bool) -> some View {
+    private func tableRow(_ cells: [AttributedString], header: Bool) -> some View {
         HStack(spacing: DarvisSpace.compact.value) {
             ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                Text(AnswerText.attributed(DisplaySoftBreak.text(cell)))
+                Text(cell)
                     .font(header ? .callout.weight(.medium) : .callout)
                     .lineLimit(2)
                     .frame(minWidth: 72, alignment: .leading)
@@ -312,15 +476,29 @@ private enum MarkdownBlock {
     }
 
     private static func heading(_ line: String) -> MarkdownBlock? {
-        guard let match = line.range(of: #"^(#{1,6})\s+"#, options: .regularExpression) else { return nil }
-        let marks = line[match].filter { $0 == "#" }.count
-        return .heading(marks, String(line[match.upperBound...]))
+        guard line.first == "#" else { return nil }
+        let hashes = line.prefix(while: { $0 == "#" })
+        guard (1...6).contains(hashes.count) else { return nil }
+        let rest = line[hashes.endIndex...]
+        guard let first = rest.first, first.isWhitespace else { return nil }
+        let body = rest.drop(while: { $0.isWhitespace })
+        return .heading(hashes.count, String(body))
     }
 
     private static func listItem(_ line: String) -> MarkdownBlock? {
-        guard let match = line.range(of: #"^([-*+]|\d+[.)])\s+"#, options: .regularExpression) else { return nil }
-        let marker = String(line[match]).trimmingCharacters(in: .whitespaces)
-        return .item(marker, String(line[match.upperBound...]))
+        guard let first = line.first else { return nil }
+        if first == "-" || first == "*" || first == "+" {
+            let rest = line.dropFirst()
+            guard let sp = rest.first, sp.isWhitespace else { return nil }
+            return .item(String(first), String(rest.drop(while: { $0.isWhitespace })))
+        }
+        guard first.isASCII && first.isNumber else { return nil }
+        let digits = line.prefix(while: { $0.isASCII && $0.isNumber })
+        let afterDigits = line[digits.endIndex...]
+        guard let punct = afterDigits.first, (punct == "." || punct == ")") else { return nil }
+        let afterPunct = afterDigits.dropFirst()
+        guard let sp = afterPunct.first, sp.isWhitespace else { return nil }
+        return .item(String(digits) + String(punct), String(afterPunct.drop(while: { $0.isWhitespace })))
     }
 
     private static func isTableLine(_ line: String) -> Bool { line.contains("|") }

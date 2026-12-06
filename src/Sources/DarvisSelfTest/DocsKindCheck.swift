@@ -20,7 +20,7 @@ func docsKindCheck() async throws {
           "ADR, spec, status and impact names under src and scripts fail")
     let allowed = ["README.md", "AGENTS.md", "CLAUDE.md", "FLAKY.md", "THIRD_PARTY_NOTICES.md", "DARVIS-SOUL.md",
                    "llms.txt", "llms-full.txt",
-                   "design/COPY.md", "design/copy-baseline.tsv", "design/statecharts/README.md",
+                   "design/COPY.md", "design/DESIGN.md", "design/copy-baseline.tsv", "design/statecharts/README.md",
                    "design/statecharts/luna-ok-card/report.md", "docs/README.md", "docs/tutorials/getting-started.md",
                    "docs/how-to/connect-coding-agents.md", "docs/reference/index.md",
                    "docs/explanation/architecture.md", "docs/readme/canvas-pen-route.png",
@@ -55,7 +55,7 @@ enum DocsKind {
     static let docsRootGuides: Set<String> = ["docs/README.md"]
     static let docsFolders = ["docs/evals/", "docs/evidence/", "docs/release/", "docs/readme/",
                               "docs/tutorials/", "docs/how-to/", "docs/reference/", "docs/explanation/"]
-    static let designDocs: Set<String> = ["design/COPY.md"]
+    static let designDocs: Set<String> = ["design/COPY.md", "design/DESIGN.md"]
     static let designFolders = ["design/statecharts/"]
     static let designFolderDocs: Set<String> = ["README.md", "report.md"]
     static let docExtensions: Set<String> = ["md", "markdown", "txt", "rst", "log"]

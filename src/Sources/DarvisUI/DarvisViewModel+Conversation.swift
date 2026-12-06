@@ -13,6 +13,8 @@ extension DarvisViewModel {
         }
         guard !isDemo else { errorMessage = "미리보기 중 실행 안 됨 · 미리보기 종료 필요"; return }
         let idea = IdeaCapture.parse(draft) != nil
+        let effectiveMode = outboxItem.map { $0.composerMode ?? .chat } ?? composerMode
+        let workMode = effectiveMode == .work && !fromRoom && !keepsComposer && !sendsCallLine && !sendsSessionAsk && !idea
         if let onCall, followUpTaskID == nil, CallMode.isOpenRequest(draft) {
             draft = ""; pendingAttachments = []; errorMessage = nil
             onCall()
@@ -30,7 +32,7 @@ extension DarvisViewModel {
         guard !isListening else { errorMessage = "녹음 중 · 녹음 끝낸 뒤 보내기"; return }
         if usesVoice { trace("send: voice request, \(attachments.count) picture(s)") }
         if followUpTaskID == nil, !idea, WorkPlanCommand.parse(draft) != nil { openWorkPlan(); return }
-        if followUpTaskID == nil, !idea, attachments.isEmpty, !bypassesWorkPlanSuggestion, WorkPlanSuggestion.shouldSuggest(draft) {
+        if followUpTaskID == nil, !idea, !workMode, attachments.isEmpty, !bypassesWorkPlanSuggestion, WorkPlanSuggestion.shouldSuggest(draft) {
             if usesVoice { trace("send: suggested a work plan") }
             suggestWorkPlan(draft, usesVoice: usesVoice); return
         }
@@ -39,13 +41,16 @@ extension DarvisViewModel {
         let selectedRecord = tasks.first { $0.id == followUpTaskID }
         var followUpID = followUpTaskID
         var followUpRecord = tasks.first { $0.id == followUpID }
+        if workMode, let record = followUpRecord, !record.kind.isCodingAgent || record.agentConversation == true {
+            followUpID = nil; followUpRecord = nil
+        }
         if idea, followUpRecord?.kind != .conversation { followUpID = nil; followUpRecord = nil }
         var newProjectAgent: TaskKind?
         let parsedCommand: AgentCommand?
         do { parsedCommand = idea ? nil : try AgentCommand.parse(text) }
         catch { pendingAttachments = attachments; errorMessage = error.localizedDescription; return }
         let callWorker = sendsCallLine && RequestRoute.namesCodingWorker(text)
-        let namedEngine = parsedCommand.flatMap { $0.isConversation && !callWorker ? ConversationEngine.named($0.kind) : nil }
+        let namedEngine = parsedCommand.flatMap { $0.isConversation && !callWorker && !workMode ? ConversationEngine.named($0.kind) : nil }
         let agentCommand = namedEngine == nil ? parsedCommand : nil
         if let command = agentCommand,
            command.startsNewSession || followUpRecord?.kind != command.kind || followUpRecord?.agentConversation == true {
@@ -79,9 +84,9 @@ extension DarvisViewModel {
         let browserAction: BrowserAction?
         let pageURL: URL?
         let researchQuery: String?
-        let coding = !pointed && !idea && !namesBot && namedEngine == nil && routesAsCoding(text, sessionAsk: sendsSessionAsk)
+        let coding = !pointed && !idea && !namesBot && namedEngine == nil && (workMode || routesAsCoding(text, sessionAsk: sendsSessionAsk))
         let codingWorker = coding && agentCommand == nil && RequestRoute.namesCodingWorker(text)
-        let skipsCommands = textOnly || codingWorker
+        let skipsCommands = textOnly || codingWorker || (workMode && coding)
         let readChromeTab = !skipsCommands && followUpID == nil && ChromeTabCommand.matches(text)
         if !skipsCommands, followUpID == nil, agentCommand == nil,
            case .failed(_, let error) = RequestRoute.decide(text, among: [.launchableApp, .agentApp, .appControl, .calculation,
@@ -183,7 +188,9 @@ extension DarvisViewModel {
         if kind == .conversation, offersConversationEngines, !agentConversation {
             let picked = conversationEngineRoot.flatMap { root in conversationEngines.picked(root) ? conversationEngines.stored(root) : nil }
                 ?? (followUpID == nil ? conversationEngines.pendingForRequest : nil)
-            request.conversationPick = ConversationModelPick.turnPick(engine: picked)
+            let pickedAt = conversationEngineRoot.flatMap { root in conversationEngines.picked(root) ? conversationEngines.pickedAt(root) : nil }
+                ?? (followUpID == nil ? conversationEngines.pendingPickedAt : nil)
+            request.conversationPick = ConversationModelPick.turnPick(engine: picked, enginePickedAt: pickedAt)
         }
         #endif
         if agentConversation {
@@ -702,6 +709,8 @@ extension DarvisViewModel {
 
     public static let wholeDraftOnlyLine = "Mac 화면의 확인 카드에서만 허용 · 거절은 여기서도 가능"
 
+    public static let maskedOnMacLine = "숨긴 내용이 있는 확인 · Mac에서만 허용, 거절은 여기서도 가능"
+
     public static let unstampedMacLine = "Mac 업데이트 필요 · Mac에서 결정"
 
     public func decideApproval(task: TaskRecord, decision: CodexApprovalDecision, spoken: Bool = false, wholeDraft: Bool = false) {
@@ -718,8 +727,13 @@ extension DarvisViewModel {
             return
         }
         let wholeForm = wholeDraft && !spoken && client.acceptsWholeDraft
+        if approval.diffCut, decision != .decline { errorMessage = CodexFileChange.cutRefusal; return }
         if approval.acceptsOnlyWholeDraft, decision != .decline, !wholeForm {
             errorMessage = Self.wholeDraftOnlyLine
+            return
+        }
+        if !client.acceptsWholeDraft, decision != .decline, approval.hidesFieldOnPhone {
+            errorMessage = Self.maskedOnMacLine
             return
         }
         var submission = CodexApprovalSubmission(approval: approval, decision: decision, spoken: spoken ? true : nil)
@@ -751,139 +765,11 @@ extension DarvisViewModel {
                 guard let self, generation == self.connectionGeneration else { return }
                 PhoneHaptics.play(.sendFailed)
                 self.release(.deciding(task.id))
+                if ApprovalDecide.refusedBeforeClaim(error), self.pendingDecision?.requestID == sent.requestID { self.pendingDecision = nil }
                 self.errorMessage = error.localizedDescription
                 self.approvalDecisionFailed?(task)
                 self.refresh()
             }
         }
-    }
-
-    public var codexTaskChoices: [TaskRecord] { CodexTaskThreads.latest(in: tasks) }
-
-    public var agentTaskChoices: [TaskRecord] {
-        (codexTaskChoices + CodexTaskThreads.latest(in: tasks, kind: .claude)).sorted { $0.createdAt > $1.createdAt }
-    }
-
-    public var followUpTaskChoices: [TaskRecord] {
-        let conversations = [TaskKind.conversation, .research].flatMap { kind in
-            CodexTaskThreads.latest(in: tasks, kind: kind).filter(\.canFollowUp)
-        }
-        return (agentTaskChoices + conversations).sorted { $0.createdAt > $1.createdAt }
-    }
-
-    public var selectedFollowUpTask: TaskRecord? { tasks.first { $0.id == followUpTaskID } }
-
-    public var canChangeFollowUpTarget: Bool {
-        !isDemo && !isBusy && isTalkQuiet && !showCodexPrompt && !showWorkPlan && !isConnectingAgentSession
-    }
-
-    public func loadAgentSessions() {
-        guard let client, reachesMac else { agentSessionError = "Mac 끊김"; return }
-        let id = UUID(), generation = connectionGeneration, kind = agentSessionKind
-        agentSessionLoadID = id; agentSessions = []; agentSessionError = nil; isLoadingAgentSessions = true
-        Task { [weak self] in
-            do {
-                let sessions = try await client.listAgentSessions(kind)
-                guard let self, self.agentSessionLoadID == id, self.connectionGeneration == generation else { return }
-                self.agentSessions = sessions; self.isLoadingAgentSessions = false
-            } catch {
-                guard let self, self.agentSessionLoadID == id, self.connectionGeneration == generation else { return }
-                self.agentSessionError = error.localizedDescription; self.isLoadingAgentSessions = false
-            }
-        }
-    }
-
-    func resetAgentSessions() {
-        agentSessionLoadID = UUID(); agentSessions = []; agentSessionError = nil
-        isLoadingAgentSessions = false; showExternalAgentSessions = false
-    }
-
-    public func selectAgentSession(_ session: AgentSession) {
-        guard canChangeFollowUpTarget, session.unavailableReason == nil, let client, isConnected else { return }
-        let generation = connectionGeneration
-        busy = .connecting; agentSessionError = nil
-        Task { [weak self] in
-            do {
-                let record = try await client.connectAgentSession(session.kind, threadID: session.threadID)
-                guard let self, self.connectionGeneration == generation else { return }
-                self.upsertTask(record)
-                self.release(.connecting)
-                _ = self.selectFollowUpTask(record.id)
-            } catch {
-                guard let self, self.connectionGeneration == generation else { return }
-                self.release(.connecting); self.agentSessionError = error.localizedDescription
-            }
-        }
-    }
-
-    public func followUpUnavailableReason(_ id: UUID) -> String? {
-        guard let task = tasks.first(where: { $0.id == id }) else {
-            return "선택한 작업 없음 · 다시 선택"
-        }
-        if task.kind.isCodingAgent, !CodexTaskThreads.isLatest(id, in: tasks, kind: task.kind) {
-            return "같은 작업에 더 최근 말 있음 · 최신 작업 선택"
-        }
-        guard task.canFollowUp else {
-            if task.canContinue { return "작업 카드에서 이어 하기" }
-            if task.kind.isCodingAgent, task.status.isTerminal || task.status == .unknown, task.threadID == nil {
-                return "이어 할 세션 없음 · ‘새 대화’로 보내기"
-            }
-            return task.status == .unknown || task.status == .failed || task.status == .cancelled
-                ? "종료 상태 확인 필요 · 작업 카드"
-                : "작업 끝난 뒤 선택 가능"
-        }
-        if task.kind.isCodingAgent && task.agentConversation != true, !RunningSessions.followsProject(task, projectPath: projectPath, tasks: tasks) {
-            return "프로젝트 필요 · Mac 설정에서 선택"
-        }
-        return nil
-    }
-
-    @discardableResult
-    public func selectFollowUpTask(_ id: UUID?) -> Bool {
-        guard canChangeFollowUpTarget else { return false }
-        if let id, let reason = followUpUnavailableReason(id) { errorMessage = reason; return false }
-        followUpTaskID = id
-        if id == nil { recentConversationID = nil }
-        composerFocusRequestID = UUID()
-        showTaskPicker = false
-        errorMessage = nil
-        return true
-    }
-
-    package func viewTask(_ id: UUID) {
-        freshConversationSince = nil
-        viewTaskRequest = id
-        showTaskPicker = false
-    }
-
-    package func consumeViewTaskRequest() { viewTaskRequest = nil }
-
-    @discardableResult
-    package func startNewConversation() -> Bool {
-        guard selectFollowUpTask(nil) else { return false }
-        freshConversationSince = Date()
-        return true
-    }
-
-    package func markResultsSeen() {
-        if unseenResultTaskID != nil { unseenResultTaskID = nil }
-    }
-
-    public func focusComposer() {
-        guard canChangeFollowUpTarget else { return }
-        composerFocusPending = true
-        composerFocusRequestID = UUID()
-        showTaskPicker = false
-    }
-
-    public func consumeComposerFocus() -> Bool {
-        defer { composerFocusPending = false }
-        return composerFocusPending
-    }
-
-    public func sendFollowUp(task: TaskRecord, text: String) {
-        guard selectFollowUpTask(task.id) else { return }
-        draft = text
-        if !text.isEmpty { send() }
     }
 }

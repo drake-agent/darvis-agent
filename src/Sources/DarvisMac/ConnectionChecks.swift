@@ -15,6 +15,7 @@ struct ConnectionStatus: Equatable {
 struct ModelAvailability: Equatable {
     var codex: Bool
     var claude: Bool
+    var antigravity: Bool = false
     var ds4: Bool
     var remoteWhisper: Bool
     var macSpeech: Bool
@@ -23,7 +24,7 @@ struct ModelAvailability: Equatable {
     var claudeInstalled = false
 
     func available(_ choice: ModelPreferences.Conversation) -> Bool {
-        switch choice { case .gpt: codex; case .claude: claude; case .local: ds4 }
+        switch choice { case .gpt: codex; case .claude: claude; case .antigravity: antigravity; case .local: ds4 }
     }
     func available(_ choice: ModelPreferences.Coding) -> Bool {
         switch choice { case .codex: codex; case .claude: claude }
@@ -147,6 +148,7 @@ enum ConnectionChecks {
         var result: [ConnectionItem: ConnectionStatus] = [:]
         let login = codexStatus()
         let claudeState = claudeStatus()
+        let agyState = antigravityStatus()
         let chosenLocal = LocalModels.selected()
         async let addedLocal: Bool = {
             guard let chosenLocal, !chosenLocal.isRemote, let base = chosenLocal.base else { return false }
@@ -155,11 +157,12 @@ enum ConnectionChecks {
         let (reachable, whisper, ds4) = await machine
         let localAnswers = chosenLocal?.isRemote == false ? await addedLocal : ds4
         let macSpeech = macSpeechStatus()
-        let availability = ModelAvailability(codex: login.state == .ready, claude: claudeState.state == .ready, ds4: localAnswers,
+        let availability = ModelAvailability(codex: login.state == .ready, claude: claudeState.state == .ready,
+                                             antigravity: agyState.state == .ready, ds4: localAnswers,
                                              remoteWhisper: reachable, macSpeech: macSpeech.state != .missing)
         result[.codex] = login
         result[.claude] = claudeState
-        result[.conversation] = conversationStatus(preferences.conversation, availability: availability, claude: claudeState, reachable: reachable)
+        result[.conversation] = conversationStatus(preferences.conversation, availability: availability, claude: claudeState, antigravity: agyState, reachable: reachable)
         result[.machine] = machineStatus(host: MachineRegistry.host(for: .localModel), reachable: reachable, ds4: ds4)
         result[.whisper] = speechStatus(preferences.speech, whisper: whisper, reachable: reachable, macSpeech: macSpeech, availability: availability)
         result[.chrome] = chrome()
@@ -169,7 +172,8 @@ enum ConnectionChecks {
     }
 
     static func conversationStatus(_ choice: ModelPreferences.Conversation, availability: ModelAvailability,
-                                   claude: ConnectionStatus, reachable: Bool) -> ConnectionStatus {
+                                   claude: ConnectionStatus, antigravity: ConnectionStatus = .init(state: .missing, detail: "Antigravity CLI(agy) 없음"),
+                                   reachable: Bool) -> ConnectionStatus {
         let gptCovers = availability.codex ? " · 지금은 GPT가 대신 답함" : ""
         switch choice {
         case .gpt:
@@ -180,6 +184,10 @@ enum ConnectionChecks {
             return availability.claude
                 ? .init(state: .ready, detail: "Claude 구독으로 대화 · 실패하면 GPT")
                 : .init(state: .missing, detail: claude.detail + gptCovers)
+        case .antigravity:
+            return availability.antigravity
+                ? .init(state: .ready, detail: "Antigravity(agy) 공식 CLI 로그인으로 직접 대화")
+                : .init(state: .missing, detail: antigravity.detail)
         case .local:
             guard let chosen = LocalModels.selected() else { return .init(state: .missing, detail: "로컬 모델 없음 · 설정 → 모델에서 추가" + gptCovers) }
             if availability.ds4 { return .init(state: .ready, detail: "로컬 모델 \(chosen.name) · 웹은 GPT") }
@@ -206,6 +214,13 @@ enum ConnectionChecks {
             return .init(state: .missing, detail: DarvisProfile.isGuest
                          ? "Claude Code가 없어요. claude.ai/download의 안내대로 Claude Code를 설치하고 로그인한 뒤 다시 확인을 눌러 주세요."
                          : "Claude Code CLI를 찾지 못했어요.")
+        }
+        return .init(state: .ready, detail: loginNotChecked)
+    }
+
+    private static func antigravityStatus() -> ConnectionStatus {
+        guard executable("agy") != nil || RemoteAgentConfig.isEnabled() else {
+            return .init(state: .missing, detail: "Antigravity CLI(agy) 없음 · 대화에 필요")
         }
         return .init(state: .ready, detail: loginNotChecked)
     }

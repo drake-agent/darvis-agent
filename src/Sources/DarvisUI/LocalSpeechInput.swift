@@ -52,7 +52,12 @@ final class LocalSpeechInput: SpeechInput {
         let micAllowed = await AVCaptureDevice.requestAccess(for: .audio)
         guard micAllowed else { throw SpeechFailure.permission }
         guard current == generation else { throw CancellationError() }
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: SpeechLanguages.locale())),
+        #if os(iOS)
+        let localeID = PhonePrefs.speechLocale()
+        #else
+        let localeID = SpeechLanguages.locale()
+        #endif
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeID)),
               recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else { throw SpeechFailure.unavailable }
         self.recognizer = recognizer
         #if os(iOS)

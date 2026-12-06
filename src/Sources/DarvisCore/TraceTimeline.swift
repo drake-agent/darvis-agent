@@ -72,6 +72,10 @@ public struct TraceTimeline: Sendable, Equatable {
             case .status: point(.status, line, event, event.status ?? "상태", failed: event.status == TaskStatus.failed.rawValue)
             case .acceptPersisted, .acceptAck, .generation, .cancel, .truncated:
                 point(.status, line, event, event.kind.rawValue, failed: event.kind == .truncated)
+            case .timerFired: point(.status, line, event, "타이머 · " + (event.name ?? ""))
+            case .launch: point(.status, line, event, "시작 · " + (event.name ?? ""))
+            case .steerClaim: point(.status, line, event, "한마디")
+            case .inputAnswer: point(.status, line, event, "답변")
             }
         }
         let end = duration

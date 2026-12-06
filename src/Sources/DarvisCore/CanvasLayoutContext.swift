@@ -35,6 +35,7 @@ public struct CanvasLayoutContext: Equatable, Sendable {
 
     public static func scrub(_ text: String) -> String {
         let flags = text.replacingOccurrences(of: #"`(--[A-Za-z0-9_-]+)`"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: SecretText.commandFlagInCode, with: "$1 ", options: .regularExpression)
         return SecretText.scrub(SecretText.scrubCommand(flags))
     }
 
