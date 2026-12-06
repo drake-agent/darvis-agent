@@ -58,7 +58,7 @@ struct DarvisHistoryPicker: View {
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.darvisPress).disabled(!model.canChangeFollowUpTarget)
+            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value)).disabled(!model.canChangeFollowUpTarget)
             .accessibilityHint("현재 글은 유지하고 이전 대화와의 연결을 해제합니다")
         }
 
@@ -105,7 +105,7 @@ struct DarvisHistoryPicker: View {
                         .font(.callout).foregroundStyle(.darvisSecondary)
                         .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                         .darvisPadding(.horizontal, .compact).contentShape(Rectangle())
-                }.buttonStyle(.darvisPress)
+                }.buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
                     .accessibilityHint("7일이 지난 기록을 펼칩니다")
             }
         }
@@ -152,7 +152,7 @@ struct DarvisHistoryPicker: View {
                         in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.darvisPress)
+        .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value, selected: selected))
         .accessibilityLabel("\(task.title)\(entry.count > 1 ? ", \(entry.count)번 주고받음" : ""). \(DarvisTheme.kindTitle(task.kind)). \(detail(task) ?? task.status.title)")
         .accessibilityValue(selected ? "이어서 보낼 대상" : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -245,7 +245,7 @@ struct DarvisHistoryPicker: View {
             .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .compact)
             .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
             .contentShape(Rectangle())
-        }.buttonStyle(.darvisPress)
+        }.buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
             .disabled(session.unavailableReason != nil || !model.canChangeFollowUpTarget)
             .accessibilityLabel("\(session.title). \(session.kind.agentTitle). \(session.unavailableReason ?? "이어받기")")
     }

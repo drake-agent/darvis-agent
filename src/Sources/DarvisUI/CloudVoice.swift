@@ -298,9 +298,12 @@ package final class ReplyVoiceRouter: QwenSpeechGenerating {
 
     package static func handles(_ text: String, defaults: UserDefaults = .standard) -> Bool {
         if CloudVoice.speaks(text, defaults: defaults) { return true }
-        if CortexConfig.isEnabled(defaults) { return true }
-        return !DarvisProfile.isGuest && SpokenReply.voiceLanguage(for: text) == "ko-KR"
-            && defaults.string(forKey: ReplyVoices.key("ko-KR")) == QwenSpeechOutput.voiceID
+        let language = SpokenReply.voiceLanguage(for: text)
+        let picked = defaults.string(forKey: ReplyVoices.key(language)) ?? ""
+        if CortexConfig.isEnabled(defaults), !DarvisProfile.isGuest {
+            return picked.isEmpty || picked == QwenSpeechOutput.voiceID
+        }
+        return !DarvisProfile.isGuest && language == "ko-KR" && picked == QwenSpeechOutput.voiceID
     }
 
     package func generate(_ text: String, onChunk: @escaping (Data) -> Void,

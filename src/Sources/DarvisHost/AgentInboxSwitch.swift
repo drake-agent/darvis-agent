@@ -116,8 +116,8 @@ import DarvisCore
     }
 
     @discardableResult
-    public func decide(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision) -> Bool {
-        AgentPermissionDesk.shared.decide(ask.id, digest: ask.digest, decision: decision)
+    public func decide(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision, answer: String? = nil) -> Bool {
+        AgentPermissionDesk.shared.decide(ask.id, digest: ask.digest, decision: decision, answer: answer)
     }
 
     private static func describe(_ error: Error) -> String {
@@ -136,7 +136,8 @@ public final class AgentInboxBoard: @unchecked Sendable {
 
     public func phoneView(desk: AgentPermissionDesk = .shared, now: Date = Date()) -> AgentInbox.PhoneView? {
         guard AgentInboxSwitch.isEnabled else { return nil }
-        let summary = snapshot.summary(now: now)
-        return AgentInbox.PhoneView(total: summary.total, waiting: summary.waiting, asks: desk.asks)
+        let compatible = AgentInbox.Snapshot(sessions: snapshot.sessions.filter { $0.agent != .agy })
+        let summary = compatible.summary(now: now)
+        return AgentInbox.PhoneView(total: summary.total, waiting: summary.waiting, asks: desk.asks.filter { $0.agent != .agy })
     }
 }

@@ -127,11 +127,19 @@ public enum CortexConfig {
     public static let llmModelKey = "darvis.cortex.llm.model"
     public static let autoRouteKey = "darvis.cortex.autoRoute.enabled"
     public static let ttsVoiceKey = "darvis.cortex.ttsVoice"
+    public static let enabledSetting = Setting(enabledKey, default: false)
+    public static let autoRouteSetting = Setting(autoRouteKey, default: true)
+    public static let ttsVoiceSetting = Setting(ttsVoiceKey, default: defaultTTSVoice)
     public static let defaultTTSVoice = "ara"
     public static let ttsVoiceChoices: [(id: String, title: String)] = [("ara", "Ara"), ("eve", "Eve")]
     public static let defaultPort = 18090
     public static let defaultLLMPort = 18080
     public static let defaultLLMModel = "qwen4-35b-a3b-q8"
+
+    public static func ttsVoiceTitle(_ defaults: UserDefaults = .standard) -> String {
+        let id = ttsVoice(defaults)
+        return ttsVoiceChoices.first { $0.id == id }?.title ?? "Ara"
+    }
 
     public static func llmBaseURL(defaults: UserDefaults = .standard,
                                   environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -244,6 +252,51 @@ public enum AutoModelRouter {
         options: .caseInsensitive
     )
 
+    private static let ambientQueryRegex = try! NSRegularExpression(
+        pattern: #"(?:왜\s*깨졌|빌드\s*(?:어때|실패|왜)|ci\s*(?:어때|왜|실패)|테스트\s*(?:어때|왜|깨졌)|급한\s*거|결재|승인\s*(?:대기|있어|할)|뭐\s*(?:밀렸|기다리|해야)|지금\s*(?:상태|진행|상황)|무슨\s*일\s*(?:있어|돌아가)|what\s+broke|build\s+(?:status|fail)|ci\s+(?:status|fail)|any\s+urgent|pending\s+approval|what(?:'s| is)\s+(?:going on|running|happening))"#,
+        options: .caseInsensitive
+    )
+
+    private static let trailingImperativeRegex = try! NSRegularExpression(
+        pattern: #"(?:해\s*줘|해줘|해주세요|해\s*주세요|봐\s*줘|봐줘|알려\s*줘|알려줘|맡겨\s*줘|맡겨줘|잡아\s*줘|잡아줘|고쳐\s*줘|고쳐줘|진행시켜\s*줘|진행해\s*줘)[.!?~]*$"#,
+        options: .caseInsensitive
+    )
+
+    public static func looksLikeAmbientQuery(_ prompt: String) -> Bool {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return ambientQueryRegex.firstMatch(in: text, range: range) != nil
+    }
+
+    public static func terminateSentence(_ text: String) -> String {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let last = cleaned.last else { return "" }
+        return ".!?。！？".contains(last) ? cleaned : cleaned + "."
+    }
+
+    public static func topicEcho(for prompt: String, action: String, removing pattern: NSRegularExpression? = nil) -> String {
+        var cleaned = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pattern {
+            let range = NSRange(location: 0, length: (cleaned as NSString).length)
+            if let match = pattern.firstMatch(in: cleaned, range: range), let swiftRange = Range(match.range, in: cleaned) {
+                cleaned.removeSubrange(swiftRange)
+            }
+        }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",:·-")))
+        let trailRange = NSRange(location: 0, length: (cleaned as NSString).length)
+        cleaned = trailingImperativeRegex.stringByReplacingMatches(in: cleaned, range: trailRange, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = cleaned.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return terminateSentence(action) }
+        var topic = words.prefix(6).joined(separator: " ")
+        if topic.count > 28 {
+            topic = String(topic.prefix(28)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard topic.count >= 2 else { return terminateSentence(action) }
+        return terminateSentence("\(topic), \(action)")
+    }
+
     public static func fastPick(_ prompt: String, hasImages: Bool = false) -> AutoModelRoute? {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
@@ -258,7 +311,7 @@ public enum AutoModelRouter {
                     model: worker,
                     effort: tier == .local ? "low" : "high",
                     reason: reason,
-                    reflexSay: tier == .local ? "" : "바로 진행할게요.",
+                    reflexSay: tier == .local ? "" : topicEcho(for: text, action: "바로 진행할게요.", removing: regex),
                     source: "fast"
                 )
             }
@@ -269,7 +322,7 @@ public enum AutoModelRouter {
                 model: .sol,
                 effort: "medium",
                 reason: "화면 작업",
-                reflexSay: "화면 바로 보고 있어요.",
+                reflexSay: topicEcho(for: text, action: "화면 바로 보고 있어요."),
                 source: "fast"
             )
         }
@@ -279,7 +332,7 @@ public enum AutoModelRouter {
                 model: .opus,
                 effort: "medium",
                 reason: "본체 · Captain/Dasks",
-                reflexSay: "바로 확인해볼게요.",
+                reflexSay: topicEcho(for: text, action: "바로 확인해볼게요."),
                 source: "fast"
             )
         }

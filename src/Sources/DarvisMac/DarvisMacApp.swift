@@ -126,6 +126,7 @@ struct DarvisMacApp: App {
                     await DasksReportBanner.post(text)
                 })
             let dispatcher = guest ? nil : CodingDispatcher(available: codexURL != nil || claudeURL != nil)
+            let externalAgents: (any ExternalAgentControlling)? = guest ? nil : LiveExternalAgentController(computer: computer)
             dispatcher?.setBots(model.callJobs.botCatalog)
             let diagrams = guest ? nil : CanvasDiagramBoard.shared
             diagrams?.bind(newStore) { id in await MainActor.run { LivePagesSetup.pages().contains { $0.id == id } } }
@@ -150,7 +151,7 @@ struct DarvisMacApp: App {
                profile: profile, routines: routineScheduler, triggers: eventTriggers,
                pages: LivePagesSetup.start(directory: directory, guest: guest), waits: agentWaits, goals: goalHeartbeat, darvisSelf: darvisSelf,
                dasksWatches: dasksReport,
-               dispatcher: dispatcher, diagrams: diagrams)
+               dispatcher: dispatcher, externalAgents: externalAgents, diagrams: diagrams)
             let makeCodex: (URL) -> CodexConversationServer = { executable in
                 let launch = CodexConversationServer.chatLaunch()
                 return CodexConversationServer(executable: executable, tools: tools, environment: launch.environment, extraConfig: launch.extraConfig)
@@ -424,11 +425,22 @@ struct DarvisMacApp: App {
                                     conversation: conversation, approvalDirectory: DarvisProfile.supportDirectory, briefWriter: briefWriter,
                                     screenContext: { await AgentBrief.screenContext(chromePortName: ChromeTabReader.portName) },
                                     moment: MomentContext(probes: SystemMomentProbes.shared), workers: workers,
-                                    teamRun: { TeamRun.setting.value() })
+                                    teamRun: { TeamRun.setting.value() },
+                                    planUsage: { UsageBoard.shared.snapshot })
             missions.bind(client)
             dispatcher?.bind(client)
             host = client
-            if LaunchMode.isPlain { Task { await client.resumeReceived(); await client.resumeCrossReviews(); await client.resumeTeamRuns(); await client.checkFanIn() } }
+            let initialUsageRead: Task<Void, Never>? = LaunchMode.isPlain
+                ? UsageLive.start(codex: codexURL, claude: claudeURL, client: client) : nil
+            if LaunchMode.isPlain {
+                Task {
+                    await client.resumeReceived()
+                    await initialUsageRead?.value
+                    await client.resumeCrossReviews()
+                    await client.resumeTeamRuns()
+                    await client.checkFanIn()
+                }
+            }
             notchPanel.onFanInShown = { turn in Task { await client.fanInShown(turn) } }
             notchPanel.onCompareShown = { group in Task { await client.compareShown(group) } }
             notchPanel.onSpotAnswer = { id, answer in Task { await client.answerSpot(id, answer: answer) } }
@@ -481,25 +493,30 @@ struct DarvisMacApp: App {
                     GoalCenter.shared.focusedGoalID = goalID
                     model.openSettings(page: .routines)
                     notchPanel.showSettings()
-                    NSApp.activate()
+                    NSApp.activate(ignoringOtherApps: true)
                 }
                 notchPanel.onOpenDasks = { showDasksCard($0) }
                 notchPanel.onOpenGoals = openGoals
                 HomeDeckLive.start(open: { showDasksCard($0) }, openGoals: { openGoals(nil) })
             }
             if LaunchMode.isPlain { KeepAwakeLive.start(model: model) }
-            if LaunchMode.isPlain { UsageLive.start(codex: codexURL, claude: claudeURL, client: client) }
             if LaunchMode.isPlain { AutoContinueTicker.shared.start(client) }
             let cortexVoice = CortexSpeechGenerator()
-            let qwenVoice = FallbackSpeechGenerator(primary: cortexVoice, fallback: MachineQwenGenerator(),
-                                                    primaryAvailable: { cortexVoice.isAvailable })
+            let rawQwenVoice = FallbackSpeechGenerator(primary: cortexVoice, fallback: MachineQwenGenerator(),
+                                                       primaryAvailable: { cortexVoice.isAvailable })
+            let qwenVoice = CachingSpeechGenerator(
+                inner: rawQwenVoice,
+                cache: .shared,
+                voiceKey: { cortexVoice.isAvailable ? cortexVoice.voiceKey : "qwen" }
+            )
             let systemVoice = SystemVoiceGenerator(), cloudVoice = CloudVoiceGenerator()
             HostSpeech.shared.currentGenerator = {
-                switch UserDefaults.standard.string(forKey: ReplyVoices.key("ko-KR")) {
+                switch UserDefaults.standard.string(forKey: ReplyVoices.key("ko-KR")) ?? "" {
                 case CloudVoice.voiceID where CloudVoice.current() != nil: return cloudVoice
                 case QwenSpeechOutput.voiceID where !guest: return qwenVoice
-                case ReplyVoices.system: return CortexConfig.isEnabled() && !guest ? qwenVoice : systemVoice
-                default: return CortexConfig.isEnabled() && !guest ? qwenVoice : nil
+                case ReplyVoices.system: return systemVoice
+                case "": return CortexConfig.isEnabled() && !guest ? qwenVoice : nil
+                default: return nil
                 }
             }
             if LaunchMode.isPlain, !DarvisProfile.isGuest { LocalAskSwitch.shared.bind(client) }
@@ -510,6 +527,7 @@ struct DarvisMacApp: App {
                     if !asks.isEmpty, !notchPanel.isExpanded { notchPanel.show(expanded: true, activate: false) }
                 }
                 AgentInboxModel.shared.decide = { ask, decision in AgentInboxSwitch.shared.decide(ask, decision) }
+                AgentInboxModel.shared.answerQuestion = { ask, decision, answer in AgentInboxSwitch.shared.decide(ask, decision, answer: answer) }
                 AgentInboxModel.shared.open = { AgentInboxOpener.open($0) }
                 AgentInboxSwitch.shared.bind()
             }
@@ -586,7 +604,89 @@ struct DarvisMacApp: App {
                     return (learn.lunaText, learn.claudeText)
                 }
             }
+            let meetingResearchServer = MeetingCopilotTools.makeResearchServer(tools: tools) {
+                await client.allowedProjectPaths()
+            }
+            let meetingClaude: ClaudeConversation? = claudeURL.map {
+                ClaudeConversation(
+                    executable: $0,
+                    tools: tools,
+                    server: meetingResearchServer,
+                    workingDirectory: directory.appendingPathComponent("meeting-research", isDirectory: true),
+                    timeout: .seconds(45),
+                    logDirectory: directory,
+                    environment: ClaudeConversation.chatEnvironment(),
+                    persistsSessions: false
+                )
+            }
+            let meetingResearcher: MeetingCopilotRunner.ResearchExecutor = { query, context in
+                if let meetingClaude {
+                    do {
+                        let prompt = MeetingCopilotTools.makeResearchPrompt(query: query, context: context)
+                        let answer = try await ConversationTools.$confirmation.withValue({ _ in .declined }) {
+                            try await meetingClaude.turn(chain: UUID(), prompt: prompt, history: [], effort: "low", voice: false, onDelta: { _ in })
+                        }
+                        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { return trimmed }
+                    } catch {
+                    }
+                }
+                let prefetched = await MeetingCopilotTools.preFetchFallbackContext(query: query, tools: tools)
+                let combinedContext = [context, prefetched].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                let fallbackPrompt = MeetingCopilotTools.makeResearchPrompt(query: query, context: combinedContext)
+                return try await thoughtWriter(
+                    "너는 회의 중 화면 옆에서 조용히 조사·확인해 주는 Darvis 어시스턴트야. 핵심 사실만 1~3문장의 쉬운 한국어로 답해.", // copy:prompt
+                    fallbackPrompt
+                )
+            }
+            let meetingActionServer = MeetingCopilotTools.makeActionServer(tools: tools) {
+                await client.allowedProjectPaths()
+            }
+            let meetingActionClaude: ClaudeConversation? = claudeURL.map {
+                ClaudeConversation(
+                    executable: $0,
+                    tools: tools,
+                    server: meetingActionServer,
+                    workingDirectory: directory.appendingPathComponent("meeting-actions", isDirectory: true),
+                    timeout: .seconds(90),
+                    logDirectory: directory,
+                    environment: ClaudeConversation.chatEnvironment(),
+                    persistsSessions: false
+                )
+            }
+            let meetingActionExecutor: MeetingCopilotRunner.ActionExecutor = { prompt, context, onStep in
+                if let meetingActionClaude {
+                    let actionPrompt = MeetingCopilotTools.makeActionPrompt(query: prompt, context: context)
+                    let reporter = ConversationWorkReporter(
+                        plan: { title, _ in
+                            await onStep(title)
+                        },
+                        started: { step in
+                            let label = step.target.isEmpty ? step.verb : "\(step.verb) · \(step.target)"
+                            await onStep(label)
+                        },
+                        finished: { _, _, _, _ in }
+                    )
+                    do {
+                        let answer = try await ConversationTools.$work.withValue(reporter) {
+                            try await ConversationTools.$confirmation.withValue({ request in
+                                await MeetingHUDController.shared.requestApproval(request)
+                            }) {
+                                try await meetingActionClaude.turn(chain: UUID(), prompt: actionPrompt, history: [], effort: "low", voice: false, onDelta: { _ in })
+                            }
+                        }
+                        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { return trimmed }
+                    } catch {
+                        if error is CancellationError { throw error }
+                    }
+                }
+                return try await meetingResearcher(prompt, context)
+            }
             ThoughtCenter.shared.configure(base: directory, model: model, panel: notchPanel, writer: thoughtWriter,
+                                           meetingResearcher: meetingResearcher,
+                                           meetingActionExecutor: meetingActionExecutor,
+                                           stopScreenWork: { computer.stop() },
                                            interruptTalk: { shortcut.interruptArming() })
             ThoughtHotKey.shared.onPress = { ThoughtCenter.shared.toggle() }
             _ = HaloPluginsSetup.start(directory: directory, claude: claudeURL, model: model, panel: notchPanel, guest: guest)
@@ -678,6 +778,7 @@ private actor LocalEscalationFlag {
 
 extension MachineQwenGenerator: HostVoiceGenerating {}
 extension FallbackSpeechGenerator: HostVoiceGenerating {}
+extension CachingSpeechGenerator: HostVoiceGenerating {}
 extension CloudVoiceGenerator: HostVoiceGenerating {}
 
 enum MenuBarFace {

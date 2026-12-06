@@ -136,29 +136,25 @@ public struct PhoneDecisionDock: View {
                 .foregroundStyle(DarvisTheme.attention(for: scheme))
             Spacer(minLength: 0)
             if tray.items.count > 1 {
-                HStack(spacing: DarvisSpace.tight.value) {
+                HStack(spacing: DarvisSpace.hairline.value) {
                     Button { step(-1, count: tray.items.count) } label: {
                         Image(systemName: "chevron.left")
-                            .frame(minWidth: DarvisSpace.section.value, minHeight: DarvisSpace.section.value)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.darvisIcon(size: DarvisSpace.section.value, hitWidth: DarvisSpace.gutter.value, hitHeight: DarvisSpace.gutter.value))
                     .accessibilityLabel("이전 항목")
                     Text(verbatim: "\(activeIndex + 1)/\(tray.items.count)")
                         .monospacedDigit()
                     Button { step(1, count: tray.items.count) } label: {
                         Image(systemName: "chevron.right")
-                            .frame(minWidth: DarvisSpace.section.value, minHeight: DarvisSpace.section.value)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.darvisIcon(size: DarvisSpace.section.value, hitWidth: DarvisSpace.gutter.value, hitHeight: DarvisSpace.gutter.value))
                     .accessibilityLabel("다음 항목")
                 }
                 .darvisFont(.caption)
                 .foregroundStyle(.darvisSecondary)
                 if let onOpenTasks {
                     Button("목록", action: onOpenTasks)
-                        .buttonStyle(.plain)
-                        .darvisFont(.caption, weight: .medium)
-                        .foregroundStyle(.darvisSecondary)
+                        .buttonStyle(.darvisLink(small: true))
                         .accessibilityLabel("작업 목록 열기")
                 }
             }
@@ -237,47 +233,24 @@ public struct PhoneDecisionDock: View {
             }
             HStack(spacing: DarvisSpace.compact.value) {
                 Button("열기") { open(item) }
-                    .buttonStyle(.darvisPress)
-                    .darvisFont(.callout, weight: .semibold)
-                    .foregroundStyle(openSecondary ? AnyShapeStyle(.darvisSecondary) : AnyShapeStyle(DarvisTheme.onAccent(for: scheme)))
-                    .darvisPadding(.horizontal, .regular)
-                    .frame(minHeight: DarvisTarget.minimum)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill(openSecondary ? Color.primary.opacity(DarvisOpacity.line.value) : DarvisTheme.accent(for: scheme))
-                    )
+                    .buttonStyle(.darvisAction(openSecondary ? .secondary : .primary, size: .regular, shape: .control, tall: true))
                     .accessibilityLabel("\(item.title) 열기")
                 Spacer(minLength: 0)
                 if quickApprove, let approvalTask {
+                    let deciding = model.decidingTaskID == approvalTask.id
                     Button("거절") {
                         PhoneHaptics.play(.sent)
                         model.decideApproval(task: approvalTask, decision: .decline, wholeDraft: false)
                     }
-                    .buttonStyle(.darvisPress)
-                    .darvisFont(.callout, weight: .semibold)
-                    .foregroundStyle(.primary)
-                    .darvisPadding(.horizontal, .regular)
-                    .frame(minHeight: DarvisTarget.minimum)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill(Color.primary.opacity(DarvisOpacity.line.value))
-                    )
-                    .disabled(!canActInline || model.decidingTaskID == approvalTask.id)
+                    .buttonStyle(.darvisAction(.secondary, size: .regular, shape: .control, tall: true))
+                    .disabled(!canActInline || deciding)
 
                     Button("허용") {
                         PhoneHaptics.play(.sent)
                         model.decideApproval(task: approvalTask, decision: .accept, wholeDraft: false)
                     }
-                    .buttonStyle(.darvisPress)
-                    .darvisFont(.callout, weight: .semibold)
-                    .foregroundStyle(DarvisTheme.onAccent(for: scheme))
-                    .darvisPadding(.horizontal, .roomy)
-                    .frame(minHeight: DarvisTarget.minimum)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill(DarvisTheme.accent(for: scheme))
-                    )
-                    .disabled(!canActInline || model.decidingTaskID == approvalTask.id)
+                    .buttonStyle(.darvisAction(.primary, size: .roomy, shape: .control, tall: true, pending: deciding))
+                    .disabled(!canActInline || deciding)
                 }
             }
         }

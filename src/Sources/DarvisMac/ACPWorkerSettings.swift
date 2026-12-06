@@ -50,7 +50,7 @@ struct ACPWorkerSettings: View {
             }
             if editing != nil { form } else {
                 HStack(spacing: DarvisSpace.compact.value) {
-                    Button { formGeneration += 1; editing = ACPWorker(name: "", executable: "") } label: { Label("일꾼 추가…", systemImage: "plus") }
+                    Button { formGeneration += 1; editing = ACPWorker(name: "", executable: "") } label: { Label("추가", systemImage: "plus") }
                     ForEach(ACPWorker.presets.filter { preset in !workers.contains { $0.name == preset.name } }, id: \.name) { preset in
                         Button(preset.name) { start(from: preset) }
                     }

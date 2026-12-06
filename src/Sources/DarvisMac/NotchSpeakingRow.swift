@@ -72,15 +72,38 @@ private struct SpeakButtonStyle: ButtonStyle {
     let stop: Bool
     let on: Bool
     func makeBody(configuration: Configuration) -> some View {
-        let light = stop || on
-        configuration.label
-            .font(.system(size: DarvisTextSize.caption.value, weight: .medium))
-            .foregroundStyle(light ? Color.black : Color.white)
-            .frame(width: NotchPanelController.speakButtonSize, height: NotchPanelController.speakButtonSize)
-            .background(Circle().fill(light ? DarvisNotchStyle.accent.opacity(configuration.isPressed ? 0.76 : 1)
-                                            : Color.white.opacity(configuration.isPressed ? 0.28 : 0.16)))
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .frame(width: NotchPanelController.speakButtonHit, height: NotchPanelController.speakButtonHit)
-            .contentShape(Rectangle())
+        SpeakButtonBody(configuration: configuration, light: stop || on)
+    }
+
+    private struct SpeakButtonBody: View {
+        let configuration: ButtonStyleConfiguration
+        let light: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+        @Environment(\.darvisNotchReducedMotion) private var forcedReduceMotion
+        @State private var hovering = false
+
+        private var reduced: Bool { systemReduceMotion || forcedReduceMotion }
+        private var isPressed: Bool { configuration.isPressed && isEnabled }
+        private var isHovered: Bool { hovering && isEnabled }
+
+        var body: some View {
+            let fill: Color = light
+                ? DarvisNotchStyle.accent
+                : Color.white.opacity(isPressed ? DarvisOpacity.pressed.value : (isHovered ? 0.24 : DarvisOpacity.hover.value)) // design-ok:
+            configuration.label
+                .font(.system(size: DarvisTextSize.caption.value, weight: .medium))
+                .foregroundStyle(light ? Color.black : Color.white)
+                .frame(width: NotchPanelController.speakButtonSize, height: NotchPanelController.speakButtonSize)
+                .background(Circle().fill(fill))
+                .overlay(Circle().strokeBorder(Color.white.opacity(!light && isHovered ? DarvisOpacity.pressed.value : 0), lineWidth: 1).allowsHitTesting(false))
+                .brightness(light ? (isPressed ? -0.10 : (isHovered ? 0.08 : 0)) : 0)
+                .scaleEffect(isPressed && !reduced ? 0.93 : 1)
+                .frame(width: NotchPanelController.speakButtonHit, height: NotchPanelController.speakButtonHit)
+                .contentShape(Rectangle())
+                .animation(isPressed ? DarvisButtonMotion.pressDown : DarvisButtonMotion.release, value: isPressed)
+                .animation(DarvisButtonMotion.hover, value: hovering)
+                .onHover { hovering = $0 }
+        }
     }
 }

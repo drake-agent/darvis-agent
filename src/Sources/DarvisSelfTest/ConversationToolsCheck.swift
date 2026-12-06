@@ -287,7 +287,7 @@ extension SelfTest {
         try require(ConversationTools.names == ["get_weather", "read_page", "open_app", "open_in_browser", "calculate", "current_apps",
                                                 "hide_app", "read_chrome_tab", "textedit_new_document", "textedit_write", "remember", "forget", "recall",
                                                 "arrange_windows", "start_mission", "dasks_turns", "dasks_status", "dasks_ready", "dasks_doing",
-                                                "dasks_create_card", "dasks_steer", "dasks_stop_card", "dasks_reprioritize"], "registered tool allowlist")
+                                                "dasks_create_card", "dasks_steer", "dasks_stop_card", "dasks_reprioritize", "dasks_handoff"], "registered tool allowlist")
         let valid: [(String, Any?, ConversationToolCall)] = [
             ("get_weather", ["location": "부산"], .weather("부산")), ("get_weather", #"{"location":""}"#, .weather("")),
             ("read_page", ["url": "https://www.example.org/a"], .readPage(URL(string: "https://www.example.org/a")!)),

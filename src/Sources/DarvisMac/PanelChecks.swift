@@ -199,6 +199,15 @@ func checkNotchPanel(to directory: URL) async throws {
                 + "expanded \(controller.isExpanded), settings \(model.showSettings), tasks kept \(model.tasks == tasks), "
                 + "new windows \(added))")
         }
+        NotificationCenter.default.post(name: AgentChatWindowController.willShow, object: nil)
+        guard !controller.isExpanded else {
+            throw PanelCheckError.failed("AgentChatWindowController.willShow did not collapse the expanded notch panel")
+        }
+        controller.openConversation()
+        NotificationCenter.default.post(name: DasksDecisionWindowController.willShow, object: nil)
+        guard !controller.isExpanded else {
+            throw PanelCheckError.failed("DasksDecisionWindowController.willShow did not collapse the expanded notch panel")
+        }
         controller.hide()
     }
     let model = DarvisViewModel(); model.loadPreview("idle")

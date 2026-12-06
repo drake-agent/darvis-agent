@@ -205,6 +205,7 @@ extension SelfTest {
             SelfTestMode("--engine-writers", ci: [.laneD]) { try await engineWritersCheck() },
             SelfTestMode("--phone-thoughts", ci: [.laneD]) { try await phoneThoughtsCheck() },
             SelfTestMode("--meeting-record", ci: []) { try await meetingRecordCheck() },
+            SelfTestMode("--meeting-copilot", ci: [.laneE]) { try await meetingCopilotCheck() },
             SelfTestMode("--call-recap", ci: [.laneE]) { try callRecapCheck(); try await callJobSummaryHoldCheck(); try await callRecapNamedLineCheck() },
         ],
         [
@@ -272,6 +273,7 @@ extension SelfTest {
             SelfTestMode("--worker-ledger", ci: [.laneB]) { try await workerLedgerCheck() },
             SelfTestMode("--stop-cascade", ci: [.laneE]) { try await stopCascadeCheck() },
             SelfTestMode("--soul-file", ci: []) { try soulFileCheck() },
+            SelfTestMode("--memory-tidy", ci: []) { try memoryTidyCheck() },
             SelfTestMode("--copy-lint-write-baseline", ci: []) { try copyLintCheck(writeBaseline: true) },
             SelfTestMode("--copy-lint", ci: []) { try copyLintCheck() },
             SelfTestMode("--question-gate", ci: []) { try await questionGateCheck() },
@@ -298,6 +300,7 @@ extension SelfTest {
             SelfTestMode("--phone-today", ci: []) { try await phoneTodayCheck() },
             SelfTestMode("--phone-chat-cards", ci: []) { try await phoneChatCardsCheck() },
             SelfTestMode("--agent-permission", ci: []) { try await agentPermissionCheck() },
+            SelfTestMode("--agent-hook-ask-done", ci: []) { try await agentHookAskDoneCheck() },
             SelfTestMode("--agent-push", ci: []) { try await agentPushCheck() },
             SelfTestMode("--task-activity-push", ci: []) { try await taskActivityPushCheck() },
             SelfTestMode("--received-resume", ci: []) { try await receivedResumeCheck() },
@@ -306,6 +309,8 @@ extension SelfTest {
         ],
         [
             SelfTestMode("--agent-workspace", ci: []) { try await agentWorkspaceCheck() },
+            SelfTestMode("--agent-control-plane", ci: [.laneB]) { try await agentControlPlaneCheck() },
+            SelfTestMode("--machine-handoff", ci: [.laneB]) { try await machineHandoffCheck() },
             SelfTestMode("--restore-point", ci: []) { try await restorePointCheck() },
             SelfTestMode("--terminal-handoff", ci: []) { try await terminalHandoffCheck() },
         ],

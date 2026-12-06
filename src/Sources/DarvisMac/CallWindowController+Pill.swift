@@ -111,7 +111,7 @@ extension CallWindowController {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
-        let hosting = NSHostingView(rootView: CallPillRoot(model: model, call: state, controller: self))
+        let hosting = ClickThroughHostingView(rootView: CallPillRoot(model: model, call: state, controller: self))
         hosting.sizingOptions = []
         hosting.frame = NSRect(origin: .zero, size: size)
         hosting.autoresizingMask = [.width, .height]

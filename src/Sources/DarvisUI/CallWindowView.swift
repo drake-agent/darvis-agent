@@ -258,13 +258,8 @@ package struct CallWindowView<Work: View>: View {
             HStack(spacing: DarvisSpace.compact.value) {
                 Button(action: onEnd) {
                     Image(systemName: "xmark").font(.system(size: DarvisTextSize.caption.value, weight: .medium)).foregroundStyle(CallPalette.star.opacity(0.8))
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(CallPalette.star.opacity(0.1)))
-                        .overlay(Circle().strokeBorder(CallPalette.line))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisIcon(size: 18, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac)) // design-ok:
                 .opacity(hovering || call.previewHover ? 1 : 0)
                 .accessibilityLabel("통화 끝내기")
                 .help("통화 끝내기 · esc")
@@ -294,9 +289,7 @@ package struct CallWindowView<Work: View>: View {
                 }
                 if !compact {
                     Button("담당 고르기") { showsBotProfiles = true }
-                        .buttonStyle(.plain)
-                        .darvisFont(.caption)
-                        .foregroundStyle(CallPalette.silver)
+                        .buttonStyle(.darvisLink(small: true, tint: CallPalette.silver))
                         .fixedSize()
                         .popover(isPresented: $showsBotProfiles, arrowEdge: .bottom) {
                             BotProfilesView(model: model).darvisCanvas().environment(\.colorScheme, .dark)
@@ -454,7 +447,7 @@ package struct CallWindowView<Work: View>: View {
                 .textFieldStyle(.plain).font(.body).foregroundStyle(CallPalette.star)
                 .onSubmit(sendTyped)
             Button(action: sendTyped) { Image(systemName: "arrow.up.circle.fill").font(.system(size: DarvisTextSize.title.value)) }
-                .buttonStyle(.plain).foregroundStyle(CallPalette.star)
+                .buttonStyle(.darvisPress).foregroundStyle(CallPalette.star)
                 .disabled(call.typed.trimmingCharacters(in: .whitespaces).isEmpty)
                 .accessibilityLabel("보내기")
         }
@@ -503,17 +496,6 @@ package struct CallRoundButton: View {
         .buttonStyle(CallRoundPressStyle())
         .accessibilityLabel(label)
         .help(label)
-    }
-}
-
-private struct CallRoundPressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion || !configuration.isPressed ? 1 : 0.97)
-            .opacity(reduceMotion && configuration.isPressed ? 0.8 : 1)
-            .animation(reduceMotion ? nil : DarvisNotchMotion.strongEaseOut(duration: 0.16), value: configuration.isPressed)
     }
 }
 

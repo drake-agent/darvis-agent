@@ -15,6 +15,7 @@ extension HostClient {
             let prompt = TeamRun.attackPrompt(build: current)
             var reason: String?
             if executable.map({ !FileManager.default.isExecutableFile(atPath: $0.path) }) ?? true { reason = TeamRun.Reason.agentMissing(agent) }
+            else if let limit = usageSkipReason(for: agent) { reason = TeamRun.Reason.usageLimit(limit) }
             else if SecretText.refusesCodingSend(prompt) { reason = TeamRun.Reason.secret }
             do {
                 if let reason {
@@ -28,8 +29,26 @@ extension HostClient {
         case .pending?:
             if let attack = await store.teamTask(of: current.id, step: .attack) {
                 if attack.status.isTerminal { await settleAttack(build: current.id); return true }
-                if attack.status == .queued, !submitted.contains(attack.id) { submitted.insert(attack.id); scheduleExecution(attack) }
+                if attack.status == .queued, !submitted.contains(attack.id) {
+                    if let limit = usageSkipReason(for: attack.kind.agent) {
+                        let reason = TeamRun.Reason.usageLimit(limit)
+                        do {
+                            if try await store.skipQueuedTeamStep(build: current.id, step: .attack, helper: attack.id,
+                                                                  generation: attack.generation, reason: reason) {
+                                notifyChanged()
+                            }
+                        } catch { persistenceFaults[current.id] = error.localizedDescription }
+                        return false
+                    }
+                    submitted.insert(attack.id); scheduleExecution(attack)
+                }
                 return true
+            }
+            if let limit = usageSkipReason(for: CrossReview.reviewer(of: current.kind)) {
+                do { _ = try await store.markTeamRun(current.id, step: .attack, expected: .pending, to: .failed, reason: TeamRun.Reason.usageLimit(limit)) }
+                catch { persistenceFaults[current.id] = error.localizedDescription }
+                notifyChanged()
+                return false
             }
             return await submitAttack(current, prompt: TeamRun.attackPrompt(build: current))
         default:
@@ -102,12 +121,26 @@ extension HostClient {
         if let fix = await store.teamTask(of: id, step: .fix) {
             if fix.status.isTerminal { await settleTeamFix(build: id) }
             else if fix.status == .queued, !submitted.contains(fix.id), let thread = build.threadID {
-                submitted.insert(fix.id); scheduleExecution(fix, existingThread: thread)
+                if let limit = usageSkipReason(for: fix.kind.agent) {
+                    let reason = TeamRun.Reason.usageLimit(limit)
+                    do {
+                        if try await store.skipQueuedTeamStep(build: id, step: .fix, helper: fix.id,
+                                                              generation: fix.generation, reason: reason) {
+                            notifyChanged()
+                        }
+                    } catch { persistenceFaults[id] = error.localizedDescription }
+                    await judgeAttention(id)
+                } else {
+                    submitted.insert(fix.id); scheduleExecution(fix, existingThread: thread)
+                }
             }
             return
         }
         guard let review = await store.crossReviewTask(of: id), let thread = build.threadID else {
             return await failTeamStep(id, .fix, reason: TeamRun.Reason.noSession)
+        }
+        if let limit = usageSkipReason(for: build.kind.agent) {
+            return await failTeamStep(id, .fix, reason: TeamRun.Reason.usageLimit(limit))
         }
         let reviewer = CrossReview.reviewer(of: build.kind)
         let prompt = TeamRun.fixPrompt(findings: TeamRun.findings(review.result), reviewer: reviewer)
@@ -159,6 +192,9 @@ extension HostClient {
 
     private func recheckInput(_ build: TaskRecord) async -> Result<String, CrossReviewSkip> {
         guard let review = await store.crossReviewTask(of: build.id), review.threadID != nil else { return .failure(.init(text: TeamRun.Reason.noSession)) }
+        if let limit = usageSkipReason(for: review.kind.agent) {
+            return .failure(.init(text: TeamRun.Reason.usageLimit(limit)))
+        }
         switch await crossReviewChange(build) {
         case .failure(let skip): return .failure(skip)
         case .success(let change):
@@ -175,7 +211,20 @@ extension HostClient {
         }
         if let existing = await store.teamTask(of: id, step: .recheck) {
             if existing.status.isTerminal { await settleRecheck(build: id) }
-            else if existing.status == .queued, !submitted.contains(existing.id) { submitted.insert(existing.id); scheduleExecution(existing, existingThread: thread) }
+            else if existing.status == .queued, !submitted.contains(existing.id) {
+                if let limit = usageSkipReason(for: existing.kind.agent) {
+                    let reason = TeamRun.Reason.usageLimit(limit)
+                    do {
+                        if try await store.skipQueuedTeamStep(build: id, step: .recheck, helper: existing.id,
+                                                              generation: existing.generation, reason: reason) {
+                            notifyChanged()
+                        }
+                    } catch { persistenceFaults[id] = error.localizedDescription }
+                    await judgeAttention(id)
+                } else {
+                    submitted.insert(existing.id); scheduleExecution(existing, existingThread: thread)
+                }
+            }
             return
         }
         var prompt = known
@@ -241,7 +290,11 @@ extension HostClient {
     public func resumeTeamRuns() async {
         for build in await store.all() where build.teamRun != nil {
             if build.status == .queued, build.teamRun?.attack != nil {
-                if build.teamRun?.attack == .pending { _ = await holdForAttack(build) } else { await releaseBuild(build.id) }
+                if build.teamRun?.attack == .pending {
+                    if !(await holdForAttack(build)) { await releaseBuild(build.id) }
+                } else {
+                    await releaseBuild(build.id)
+                }
             }
             if build.teamRun?.fix == .pending {
                 await startTeamFix(build: build.id)

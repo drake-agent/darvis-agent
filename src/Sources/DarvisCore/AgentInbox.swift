@@ -2,8 +2,71 @@ import Foundation
 
 public enum AgentInbox {
     public enum Agent: String, Codable, Sendable, CaseIterable {
-        case claude, codex
-        public var name: String { self == .claude ? "Claude Code" : "Codex" }
+        case claude, codex, agy
+        public var name: String {
+            switch self {
+            case .claude: return "Claude Code"
+            case .codex: return "Codex"
+            case .agy: return "Antigravity"
+            }
+        }
+    }
+
+    public enum CompletionOutcome: String, Codable, Sendable, CaseIterable {
+        case succeeded, failed, blocked
+        public var label: String {
+            switch self {
+            case .succeeded: return "완료"
+            case .failed: return "실패"
+            case .blocked: return "막힘"
+            }
+        }
+    }
+
+    public struct CompletionReport: Codable, Sendable, Equatable {
+        public static let maxSummaryCharacters = 500
+        public static let maxFiles = 32
+        public static let maxFilePathCharacters = 300
+
+        public var outcome: CompletionOutcome
+        public var summary: String
+        public var files: [String]
+        public var taskID: String?
+        public var runID: String?
+
+        public init(outcome: CompletionOutcome, summary: String, files: [String] = [],
+                    taskID: String? = nil, runID: String? = nil) {
+            self.outcome = outcome; self.summary = summary; self.files = files
+            self.taskID = taskID; self.runID = runID
+        }
+
+        public func validated() -> CompletionReport? {
+            let cleanSummary = AgentInbox.clean(summary, limit: Self.maxSummaryCharacters).map(SecretText.scrub)
+            guard let cleanSummary, !cleanSummary.isEmpty else { return nil }
+            guard files.count <= Self.maxFiles else { return nil }
+            var cleanFiles: [String] = []
+            var seen: Set<String> = []
+            for raw in files {
+                guard !raw.contains("\0"), let cleaned = AgentInbox.clean(raw, limit: Self.maxFilePathCharacters) else { return nil }
+                let scrubbed = SecretText.scrub(cleaned)
+                if seen.insert(scrubbed).inserted { cleanFiles.append(scrubbed) }
+            }
+            let idAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
+            func validID(_ raw: String?) -> String?? {
+                guard let raw else { return .some(nil) }
+                guard !raw.isEmpty, raw.utf8.count <= AgentInbox.maxSessionIDBytes,
+                      raw.unicodeScalars.allSatisfy(idAllowed.contains) else { return nil }
+                return .some(raw)
+            }
+            guard let validTask = validID(taskID), let validRun = validID(runID) else { return nil }
+            return CompletionReport(outcome: outcome, summary: cleanSummary, files: cleanFiles,
+                                    taskID: validTask, runID: validRun)
+        }
+
+        public var previewLine: String {
+            let suffix = files.isEmpty ? "" : " (\(files.count)개 파일)"
+            return "[\(outcome.label)] \(summary)\(suffix)"
+        }
     }
 
     public enum State: String, Codable, Sendable {
@@ -26,9 +89,12 @@ public enum AgentInbox {
         public var state: State
         public var message: String?
         public var hook: String?
+        public var report: CompletionReport?
 
-        public init(agent: Agent, sessionID: String, cwd: String, state: State, message: String? = nil, hook: String? = nil) {
-            self.agent = agent; self.sessionID = sessionID; self.cwd = cwd; self.state = state; self.message = message; self.hook = hook
+        public init(agent: Agent, sessionID: String, cwd: String, state: State, message: String? = nil,
+                    hook: String? = nil, report: CompletionReport? = nil) {
+            self.agent = agent; self.sessionID = sessionID; self.cwd = cwd; self.state = state
+            self.message = message; self.hook = hook; self.report = report
         }
 
         public func validated() -> Event? {
@@ -37,7 +103,12 @@ public enum AgentInbox {
                   sessionID.unicodeScalars.allSatisfy(allowed.contains),
                   cwd.hasPrefix("/"), cwd.utf8.count <= AgentInbox.maxCwdBytes, !cwd.contains("\0") else { return nil }
             var copy = self
-            copy.message = AgentInbox.clean(message)
+            if let report {
+                guard let validReport = report.validated() else { return nil }
+                copy.report = validReport
+                if copy.message == nil { copy.message = validReport.previewLine }
+            }
+            copy.message = AgentInbox.clean(copy.message)
             if let hook {
                 let hookAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
                 copy.hook = hook.count <= 64 && hook.unicodeScalars.allSatisfy(hookAllowed.contains) ? hook : nil
@@ -46,12 +117,12 @@ public enum AgentInbox {
         }
     }
 
-    static func clean(_ text: String?) -> String? {
+    static func clean(_ text: String?, limit: Int = maxMessageCharacters) -> String? {
         guard let text else { return nil }
         let scalars = text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : Character($0) }
         let folded = String(scalars).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !folded.isEmpty else { return nil }
-        return String(folded.prefix(maxMessageCharacters))
+        return String(folded.prefix(limit))
     }
 
     public static func claudeEvent(_ payload: Data) -> Event? {
@@ -99,13 +170,15 @@ public enum AgentInbox {
         public var message: String?
         public var lastSeen: Date
         public var stateSince: Date
+        public var report: CompletionReport?
 
         public var id: String { "\(agent.rawValue):\(sessionID)" }
         public var folderName: String { (cwd as NSString).lastPathComponent }
 
-        public init(agent: Agent, sessionID: String, cwd: String, state: State, message: String?, lastSeen: Date, stateSince: Date) {
+        public init(agent: Agent, sessionID: String, cwd: String, state: State, message: String?, lastSeen: Date,
+                    stateSince: Date, report: CompletionReport? = nil) {
             self.agent = agent; self.sessionID = sessionID; self.cwd = cwd; self.state = state; self.message = message
-            self.lastSeen = lastSeen; self.stateSince = stateSince
+            self.lastSeen = lastSeen; self.stateSince = stateSince; self.report = report
         }
 
         public func effectiveState(now: Date) -> State? {
@@ -130,11 +203,13 @@ public enum AgentInbox {
                 session.state = event.state
                 session.cwd = event.cwd
                 session.message = event.state == .working ? nil : (event.message ?? session.message)
+                session.report = event.state == .working ? nil : (event.report ?? session.report)
                 session.lastSeen = now
                 next.sessions[index] = session
             } else {
                 next.sessions.append(Session(agent: event.agent, sessionID: event.sessionID, cwd: event.cwd, state: event.state,
-                                             message: event.state == .working ? nil : event.message, lastSeen: now, stateSince: now))
+                                             message: event.state == .working ? nil : event.message, lastSeen: now, stateSince: now,
+                                             report: event.state == .working ? nil : event.report))
             }
             return next.pruned(now: now)
         }

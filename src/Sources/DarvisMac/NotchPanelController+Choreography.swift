@@ -200,7 +200,10 @@ extension NotchPanelController {
     nonisolated static let hideFromCaptureKey = "darvis.notch.hideFromCapture"
     nonisolated static let hideFromCapture = Setting(hideFromCaptureKey, default: false)
     static var hidesFromCapture: Bool { UserDefaults.standard.bool(forKey: hideFromCaptureKey) }
-    func applyCaptureVisibility() { panel?.sharingType = Self.hidesFromCapture ? .none : .readOnly }
+    func applyCaptureVisibility() {
+        panel?.sharingType = Self.hidesFromCapture ? .none : .readOnly
+        MeetingHUDController.shared.applyCaptureVisibility()
+    }
 
     func showSettings() {
         guard model?.showCodexPrompt != true, model?.isSendingWorkPlan != true, model?.isSendingCodexPrompt != true else { return }

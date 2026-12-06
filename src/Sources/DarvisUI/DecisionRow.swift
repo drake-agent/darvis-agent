@@ -165,8 +165,52 @@ package struct DecisionLinkStyle: ButtonStyle {
     var tall = false
     package init(small: Bool = false, tall: Bool = false) { self.small = small; self.tall = tall }
     package func makeBody(configuration: Configuration) -> some View {
-        DecisionLinkLabel(small: small, tall: tall) { configuration.label }
-            .opacity(configuration.isPressed ? 0.6 : 1)
+        DecisionLinkBody(configuration: configuration, small: small, tall: tall)
+    }
+
+    private struct DecisionLinkBody: View {
+        let configuration: ButtonStyleConfiguration
+        let small: Bool
+        let tall: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+        @Environment(\.darvisNotchReducedMotion) private var forcedReduceMotion
+        #if os(macOS)
+        @State private var hovering = false
+        #endif
+
+        private var reduced: Bool { systemReduceMotion || forcedReduceMotion }
+        private var isPressed: Bool { configuration.isPressed && isEnabled }
+        private var isHovered: Bool {
+            #if os(macOS)
+            hovering && isEnabled
+            #else
+            false
+            #endif
+        }
+
+        var body: some View {
+            let ink = scheme == .dark ? Color.white : Color.primary
+            let pill = RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous)
+            let hoverAlpha = isPressed ? DarvisOpacity.line.value : (isHovered ? DarvisOpacity.edge.value : 0)
+            DecisionLinkLabel(small: small, tall: tall) { configuration.label }
+                .foregroundStyle(isHovered || isPressed ? AnyShapeStyle(ink) : AnyShapeStyle(.secondary))
+                .darvisPadding(.horizontal, .tight)
+                .background(pill.fill(ink.opacity(hoverAlpha)))
+                .contentShape(Rectangle())
+                .scaleEffect(isPressed && !reduced ? 0.97 : 1)
+                .opacity(isPressed && reduced ? DarvisOpacity.secondary.value : 1)
+                .animation(isPressed ? DarvisButtonMotion.pressDown : DarvisButtonMotion.release, value: isPressed)
+                #if os(macOS)
+                .animation(DarvisButtonMotion.hover, value: hovering)
+                .onHover { hovering = $0 }
+                #else
+                .onChange(of: configuration.isPressed) { _, down in
+                    if down && isEnabled { PhoneHaptics.play(.tap) }
+                }
+                #endif
+        }
     }
 }
 

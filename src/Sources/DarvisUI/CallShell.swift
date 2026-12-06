@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import DarvisCore
 
@@ -40,6 +41,10 @@ package struct CallShell<Content: View>: View {
         self.call = call; self.faceState = faceState; self.color = color; self.content = content()
     }
 
+    @State private var hostWindow: NSWindow?
+    @State private var dragStartMouse: CGPoint?
+    @State private var dragStartOrigin: CGPoint?
+
     package var body: some View {
         GeometryReader { geometry in
             let card = CGRect(x: CallShellMetrics.margin, y: call.cardTop, width: max(0, geometry.size.width - 2 * CallShellMetrics.margin),
@@ -50,12 +55,16 @@ package struct CallShell<Content: View>: View {
             let top = CallShellMetrics.radius * p, bottom = CallShellMetrics.notchRadius + (CallShellMetrics.radius - CallShellMetrics.notchRadius) * p
             let shape = MorphShape(rect: frame, top: top, bottom: bottom)
             ZStack(alignment: .topLeading) {
-                if call.layout == .bubble {
-                    if !call.drawsOffscreen { CallGlassBlur().mask(shape) }
-                    shape.fill(CallPalette.space.opacity(0.62))
-                } else {
-                    shape.fill(CallPalette.space)
+                Group {
+                    if call.layout == .bubble {
+                        if !call.drawsOffscreen { CallGlassBlur().mask(shape) }
+                        shape.fill(CallPalette.space.opacity(0.62))
+                    } else {
+                        shape.fill(CallPalette.space)
+                    }
                 }
+                .contentShape(shape)
+                .gesture(windowDragGesture)
                 content
                     .frame(width: card.width, height: card.height)
                     .padding(.leading, card.minX).padding(.top, card.minY)
@@ -63,6 +72,9 @@ package struct CallShell<Content: View>: View {
                     .opacity(Self.contentOpacity(p))
                     .mask(shape)
             }
+            .background(CallShellWindowReader { window in
+                if hostWindow !== window { hostWindow = window }
+            })
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .overlayPreferenceValue(CallFaceFrameKey.self) { target in
                 if p < 1, let target {
@@ -72,6 +84,27 @@ package struct CallShell<Content: View>: View {
         }
         .coordinateSpace(name: CallShellMetrics.space)
         .environment(\.colorScheme, call.lightScene ? .light : .dark)
+    }
+
+    private var windowDragGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { _ in
+                guard let window = hostWindow else { return }
+                let mouse = NSEvent.mouseLocation
+                if dragStartMouse == nil {
+                    dragStartMouse = mouse
+                    dragStartOrigin = window.frame.origin
+                }
+                guard let startMouse = dragStartMouse, let startOrigin = dragStartOrigin else { return }
+                window.setFrameOrigin(NSPoint(
+                    x: startOrigin.x + (mouse.x - startMouse.x),
+                    y: startOrigin.y + (mouse.y - startMouse.y)
+                ))
+            }
+            .onEnded { _ in
+                dragStartMouse = nil
+                dragStartOrigin = nil
+            }
     }
 
     private func flyingFace(target: CallFaceFrame, start: CGRect, p: Double) -> some View {
@@ -97,6 +130,30 @@ package struct CallShell<Content: View>: View {
         let t = min(1, max(0, t))
         let smooth = t * t * t * (t * (6 * t - 15) + 10)
         return smooth + 0.04 * sin(.pi * t) * t
+    }
+}
+
+private struct CallShellWindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> PassiveWindowView {
+        let view = PassiveWindowView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: PassiveWindowView, context: Context) {
+        nsView.onWindow = onWindow
+        onWindow(nsView.window)
+    }
+
+    final class PassiveWindowView: NSView {
+        var onWindow: ((NSWindow?) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
     }
 }
 #endif

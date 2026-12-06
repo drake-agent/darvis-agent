@@ -34,6 +34,13 @@ public struct DarvisPanelHeader: View {
 
     package static let characterCenter = CGPoint(x: 32 + 44 / 2, y: 56 / 2)
 
+    package static func rightWingReservedWidth(hasCall: Bool, recordingThought: Bool) -> CGFloat {
+        let buttonCount = 3 + (hasCall ? 1 : 0) + (recordingThought ? 1 : 0)
+        let buttonWidth: CGFloat = 34 // design-ok:
+        let buttonsSpan = CGFloat(buttonCount) * buttonWidth + CGFloat(max(0, buttonCount - 1)) * DarvisSpace.tight.value
+        return DarvisSpace.gutter.value + buttonsSpan + DarvisSpace.tight.value
+    }
+
     @State private var showsMenu = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.darvisNotchReducedMotion) private var forcedReduceMotion
@@ -63,14 +70,13 @@ public struct DarvisPanelHeader: View {
                         historyButton
                     }
                     Button { showsMenu.toggle() } label: {
-                        headerGhostCircle {
-                            Image(systemName: "ellipsis").darvisFont(.callout, weight: .medium)
-                        }
-                    }.buttonStyle(.darvisPress)
-                        .accessibilityLabel("패널 메뉴")
-                        .help("패널 메뉴 · 설정")
-                        .disabled(model.showCodexPrompt || model.isSendingCodexPrompt)
-                        .popover(isPresented: $showsMenu, arrowEdge: .bottom) { panelMenu }
+                        Image(systemName: "ellipsis").darvisFont(.callout, weight: .medium)
+                    }
+                    .buttonStyle(headerGhostStyle)
+                    .accessibilityLabel("패널 메뉴")
+                    .help("패널 메뉴 · 설정")
+                    .disabled(model.showCodexPrompt || model.isSendingCodexPrompt)
+                    .popover(isPresented: $showsMenu, arrowEdge: .bottom) { panelMenu }
                     control("chevron.up", label: "패널 접기", ghost: true, action: onCollapse)
                         .disabled(model.showCodexPrompt || model.isSendingCodexPrompt)
                 }
@@ -182,21 +188,20 @@ public struct DarvisPanelHeader: View {
         let waiting = overviewHasWaiting || model.hasPendingDecision
         let hasSignal = waiting || model.unseenResultTaskID != nil
         return Button(action: action) {
-            headerGhostCircle {
-                Image(systemName: showingOverview ? "bubble.left" : "square.stack")
-                    .darvisFont(.callout, weight: .medium)
-            }
-            .overlay(alignment: .topTrailing) {
-                if !showingOverview && hasSignal {
-                    Circle()
-                        .fill(waiting ? DarvisTheme.attention(for: .dark) : DarvisNotchStyle.accent)
-                        .frame(width: 6, height: 6) // design-ok:
-                        .offset(x: -5, y: 6) // design-ok:
-                        .accessibilityHidden(true)
-                }
+            Image(systemName: showingOverview ? "bubble.left" : "square.stack")
+                .darvisFont(.callout, weight: .medium)
+        }
+        .buttonStyle(headerGhostStyle)
+        .overlay(alignment: .topTrailing) {
+            if !showingOverview && hasSignal {
+                Circle()
+                    .fill(waiting ? DarvisTheme.attention(for: .dark) : DarvisNotchStyle.accent)
+                    .frame(width: 6, height: 6) // design-ok:
+                    .offset(x: -5, y: 6) // design-ok:
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
-        .buttonStyle(.darvisPress)
         .disabled(model.showCodexPrompt || model.isSendingCodexPrompt)
         .accessibilityLabel(showingOverview ? "대화" : "현황 · 기록")
         .accessibilityValue(waiting ? "확인할 일 있음" : model.unseenResultTaskID != nil ? "새 결과" : "")
@@ -207,11 +212,9 @@ public struct DarvisPanelHeader: View {
 
     private var callButton: some View {
         Button { (model.onNotchCall ?? model.onCall)?() } label: {
-            headerGhostCircle {
-                Image(systemName: "phone").darvisFont(.callout, weight: .medium)
-            }
+            Image(systemName: "phone").darvisFont(.callout, weight: .medium)
         }
-        .buttonStyle(.darvisPress)
+        .buttonStyle(headerGhostStyle)
         .disabled(model.isDemo)
         .accessibilityLabel("통화")
         .accessibilityHint("노치에서 통화를 시작합니다")
@@ -220,32 +223,29 @@ public struct DarvisPanelHeader: View {
 
     private var thoughtButton: some View {
         Button { model.onThoughtRecord?() } label: {
-            headerGhostCircle {
-                Image(systemName: model.isRecordingThought ? "stop.circle.fill" : "record.circle")
-                    .darvisFont(.callout, weight: .medium)
-                    .foregroundStyle(model.isRecordingThought ? AnyShapeStyle(DarvisTheme.error(for: .dark)) : AnyShapeStyle(.primary))
-            }
+            Image(systemName: model.isRecordingThought ? "stop.circle.fill" : "record.circle")
+                .darvisFont(.callout, weight: .medium)
+                .foregroundStyle(model.isRecordingThought ? AnyShapeStyle(DarvisTheme.error(for: .dark)) : AnyShapeStyle(.primary))
         }
-        .buttonStyle(.darvisPress)
+        .buttonStyle(headerGhostStyle)
         .accessibilityLabel(model.isRecordingThought ? "생각 녹음 멈추고 정리" : "생각 녹음")
         .help(model.isRecordingThought ? "녹음 멈추고 메모 정리" : "생각 녹음")
     }
 
     private var historyButton: some View {
         Button { model.showExternalAgentSessions = false; model.showTaskPicker.toggle() } label: {
-            headerGhostCircle {
-                Image(systemName: "square.stack").darvisFont(.callout, weight: .medium)
-            }
-            .overlay(alignment: .topTrailing) {
-                if model.unseenResultTaskID != nil || model.hasPendingDecision {
-                    Circle().fill(model.hasPendingDecision ? DarvisTheme.attention(for: .dark) : DarvisNotchStyle.accent)
-                        .frame(width: 6, height: 6) // design-ok:
-                        .offset(x: -5, y: 6) // design-ok:
-                        .accessibilityHidden(true)
-                }
+            Image(systemName: "square.stack").darvisFont(.callout, weight: .medium)
+        }
+        .buttonStyle(headerGhostStyle)
+        .overlay(alignment: .topTrailing) {
+            if model.unseenResultTaskID != nil || model.hasPendingDecision {
+                Circle().fill(model.hasPendingDecision ? DarvisTheme.attention(for: .dark) : DarvisNotchStyle.accent)
+                    .frame(width: 6, height: 6) // design-ok:
+                    .offset(x: -5, y: 6) // design-ok:
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
-        .buttonStyle(.darvisPress)
         .accessibilityLabel("기록")
         .accessibilityValue(model.hasPendingDecision ? "확인할 일 있음" : model.unseenResultTaskID != nil ? "새 결과" : "")
         .help("기록")
@@ -298,26 +298,25 @@ public struct DarvisPanelHeader: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func headerGhostCircle<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .frame(width: 28, height: 28) // design-ok:
-            .background(Circle().fill(.white.opacity(DarvisOpacity.wash.value)))
-            .overlay(Circle().strokeBorder(.white.opacity(DarvisOpacity.edge.value), lineWidth: 0.5))
-            .frame(width: 34, height: DarvisTarget.minimum) // design-ok:
-            .contentShape(Rectangle())
+    private var headerGhostStyle: DarvisIconButtonStyle {
+        .darvisIcon(size: DarvisTarget.compactMac, hitWidth: 34, hitHeight: DarvisTarget.minimum) // design-ok:
     }
 
+    @ViewBuilder
     private func control(_ symbol: String, label: String, hint: String = "", ghost: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if ghost {
-                headerGhostCircle {
-                    Image(systemName: symbol).darvisFont(.callout, weight: .medium)
-                }
-            } else {
-                Image(systemName: symbol).font(.body.weight(.medium))
-                    .frame(width: DarvisTarget.minimum, height: DarvisTarget.minimum).contentShape(Rectangle())
+        if ghost {
+            Button(action: action) {
+                Image(systemName: symbol).darvisFont(.callout, weight: .medium)
             }
-        }.buttonStyle(.darvisPress).accessibilityLabel(label).accessibilityHint(hint).help(label)
+            .buttonStyle(headerGhostStyle)
+            .accessibilityLabel(label).accessibilityHint(hint).help(label)
+        } else {
+            Button(action: action) {
+                Image(systemName: symbol).font(.body.weight(.medium))
+            }
+            .buttonStyle(.darvisIcon(size: DarvisTarget.compactMac, hitWidth: DarvisTarget.minimum, hitHeight: DarvisTarget.minimum))
+            .accessibilityLabel(label).accessibilityHint(hint).help(label)
+        }
     }
 }
 

@@ -330,15 +330,18 @@ private struct CanvasBrowserTileCard: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(CallPalette.star)
             Spacer(minLength: 0)
-            Button("계속하기") {
+            Button {
                 workspace.onResumeLogin?()
+            } label: {
+                Text("계속하기")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CallPalette.onAccent)
+                    .darvisPadding(.horizontal, .compact)
+                    .darvisPadding(.vertical, .tight)
+                    .background(Capsule().fill(CallPalette.corona))
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(CallPalette.onAccent)
-            .darvisPadding(.horizontal, .compact)
-            .darvisPadding(.vertical, .tight)
-            .background(Capsule().fill(CallPalette.corona))
+            .buttonStyle(.darvisPress)
         }
         .darvisPadding(.horizontal, .regular)
         .darvisPadding(.vertical, .compact)
@@ -635,18 +638,21 @@ struct CanvasBrowserActivityPanel: View {
             }
             Spacer(minLength: 0)
             if workspace.runState.isActive && !workspace.autoFollow {
-                Button("따라가기") {
+                Button {
                     workspace.autoFollow = true
                     if let active = workspace.tiles.first(where: \.isActiveByAgent)?.id ?? workspace.tiles.last?.id {
                         onFocusTile(active)
                     }
+                } label: {
+                    Text("따라가기")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(CallPalette.browserCursor)
+                        .darvisPadding(.horizontal, .compact)
+                        .darvisPadding(.vertical, .hairline)
+                        .background(Capsule().fill(CallPalette.line))
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(CallPalette.browserCursor)
-                .darvisPadding(.horizontal, .compact)
-                .darvisPadding(.vertical, .hairline)
-                .background(Capsule().fill(CallPalette.line))
+                .buttonStyle(.darvisPress)
             }
             if workspace.runState.isActive {
                 Button {
@@ -655,10 +661,8 @@ struct CanvasBrowserActivityPanel: View {
                     Image(systemName: "stop.fill")
                         .font(.caption2)
                         .foregroundStyle(CallPalette.red)
-                        .frame(width: CanvasBrowserMetrics.headerButton, height: CanvasBrowserMetrics.headerButton)
-                        .background(Circle().fill(CallPalette.line))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisIcon(size: CanvasBrowserMetrics.headerButton, hitWidth: CanvasBrowserMetrics.headerButton, hitHeight: CanvasBrowserMetrics.headerButton))
                 .accessibilityLabel("멈춤")
                 .help("브라우저 에이전트 멈춤")
             } else {
@@ -668,9 +672,8 @@ struct CanvasBrowserActivityPanel: View {
                     Image(systemName: "xmark")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(CallPalette.dim)
-                        .frame(width: CanvasBrowserMetrics.headerButton, height: CanvasBrowserMetrics.headerButton)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisIcon(size: CanvasBrowserMetrics.headerButton, hitWidth: CanvasBrowserMetrics.headerButton, hitHeight: CanvasBrowserMetrics.headerButton))
                 .accessibilityLabel("활동 닫기")
             }
             Button {
@@ -679,9 +682,8 @@ struct CanvasBrowserActivityPanel: View {
                 Image(systemName: workspace.activityExpanded ? "chevron.up" : "chevron.down")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(CallPalette.dim)
-                    .frame(width: CanvasBrowserMetrics.headerButton, height: CanvasBrowserMetrics.headerButton)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisIcon(size: CanvasBrowserMetrics.headerButton, hitWidth: CanvasBrowserMetrics.headerButton, hitHeight: CanvasBrowserMetrics.headerButton))
             .accessibilityLabel(workspace.activityExpanded ? "접기" : "펼치기")
         }
         .darvisPadding(.horizontal, .regular)
@@ -711,16 +713,17 @@ struct CanvasBrowserActivityPanel: View {
                 .foregroundStyle(CallPalette.star)
             Spacer(minLength: 0)
             Button("타일 보기") { onFocusTile(tileID) }
-                .buttonStyle(.plain)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(CallPalette.silver)
-            Button("계속하기") { workspace.onResumeLogin?() }
-                .buttonStyle(.plain)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(CallPalette.onAccent)
-                .darvisPadding(.horizontal, .compact)
-                .darvisPadding(.vertical, .tight)
-                .background(Capsule().fill(CallPalette.corona))
+                .buttonStyle(.darvisLink(small: true, tint: CallPalette.silver))
+            Button { workspace.onResumeLogin?() } label: {
+                Text("계속하기")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(CallPalette.onAccent)
+                    .darvisPadding(.horizontal, .compact)
+                    .darvisPadding(.vertical, .tight)
+                    .background(Capsule().fill(CallPalette.corona))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.darvisPress)
         }
         .darvisPadding(.horizontal, .regular)
         .darvisPadding(.vertical, .compact)

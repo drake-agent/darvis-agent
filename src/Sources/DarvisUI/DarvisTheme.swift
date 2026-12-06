@@ -309,6 +309,10 @@ private struct Pressed<Label: View>: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.darvisNotchReducedMotion) private var forcedReduceMotion
     @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovering = false
+    #endif
     var body: some View {
         let reduced = systemReduceMotion || forcedReduceMotion
         #if os(iOS)
@@ -318,10 +322,15 @@ private struct Pressed<Label: View>: View {
             .animation(isPressed ? .easeOut(duration: 0.08) : PhoneMotion.release, value: isPressed)
             .onChange(of: isPressed) { _, down in if down && isEnabled { PhoneHaptics.play(.tap) } }
         #else
+        let pressBrightness: Double = isEnabled && isPressed ? (scheme == .dark ? -0.07 : -0.09)
+            : (isEnabled && hovering ? (scheme == .dark ? 0.08 : -0.04) : 0)
         label
-            .scaleEffect(isPressed && !reduced ? 0.96 : 1)
-            .opacity(isPressed ? 0.8 : (isEnabled ? 1 : 0.5))
-            .animation(.easeOut(duration: 0.1), value: isPressed)
+            .brightness(pressBrightness)
+            .scaleEffect(isPressed && isEnabled && !reduced ? 0.97 : 1)
+            .opacity(isEnabled ? (reduced && isPressed ? 0.85 : 1) : 0.45)
+            .animation(isPressed ? .easeOut(duration: 0.07) : .interactiveSpring(response: 0.22, dampingFraction: 0.78), value: isPressed)
+            .animation(.easeOut(duration: 0.1), value: hovering)
+            .onHover { hovering = $0 }
         #endif
     }
 }

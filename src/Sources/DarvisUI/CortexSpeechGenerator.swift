@@ -32,6 +32,36 @@ package final class CortexSpeechGenerator: QwenSpeechGenerating {
         CortexConfig.baseURL(defaults: defaults) != nil && unavailableUntil.expired
     }
 
+    package var voiceKey: String {
+        "cortex:\(CortexConfig.ttsVoice(defaults))"
+    }
+
+    package var isGenerating: Bool { activeTask != nil }
+
+    package func fetchBackgroundPCM(_ text: String) async -> Data? {
+        guard isAvailable, !isGenerating, let base = CortexConfig.baseURL(defaults: defaults),
+              !text.isEmpty, text.count <= 200 else { return nil }
+        var urlRequest = URLRequest(url: base.appendingPathComponent("v1/tts/stream"))
+        urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 8
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let body = try? JSONSerialization.data(withJSONObject: [
+            "text": text,
+            "voice": CortexConfig.ttsVoice(defaults),
+            "background": true
+        ]) else { return nil }
+        urlRequest.httpBody = body
+        do {
+            let (data, response) = try await URLSession.shared.data(for: urlRequest)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let even = data.count - (data.count % 2)
+            guard even > 0, even <= InstantVoiceCache.maxClipBytes else { return nil }
+            return even == data.count ? data : data.prefix(even)
+        } catch {
+            return nil
+        }
+    }
+
     package func generate(_ text: String, onChunk: @escaping (Data) -> Void,
                           completion: @escaping (Result<Void, Error>) -> Void) {
         cancel()
@@ -242,6 +272,12 @@ package final class FallbackSpeechGenerator: QwenSpeechGenerating {
         activeID = UUID()
         primary.cancel()
         fallback.cancel()
+    }
+
+    package func release() {
+        activeID = UUID()
+        primary.release()
+        fallback.release()
     }
 }
 #endif

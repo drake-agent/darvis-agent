@@ -125,7 +125,13 @@ extension ConversationTools {
         case .dasksSteer: ConversationToolCatalog.irreversibleMark(DasksSteerDraft.toolName)
         case .dasksStop: ConversationToolCatalog.irreversibleMark(DasksStopDraft.toolName)
         case .dasksReprioritize: ConversationToolCatalog.irreversibleMark(DasksPriorityDraft.toolName)
+        case .dasksHandoff: ConversationToolCatalog.irreversibleMark(DasksHandoffDraft.toolName)
         case .dispatchCoding: ConversationToolCatalog.irreversibleMark(ConversationToolCatalog.dispatchCoding)
+        case .codingFollowUp: ConversationToolCatalog.irreversibleMark(CodingFollowUpDraft.toolName)
+        case .codingStop: ConversationToolCatalog.irreversibleMark(CodingStopDraft.toolName)
+        case .codingHandoff: ConversationToolCatalog.irreversibleMark(CodingHandoffDraft.toolName)
+        case .t3Dispatch: ConversationToolCatalog.irreversibleMark(T3CodeDispatchDraft.toolName)
+        case .grokBotSend: ConversationToolCatalog.irreversibleMark(GrokBotSendDraft.toolName)
         case .compareAgents: ConversationToolCatalog.irreversibleMark(ConversationToolCatalog.compareAgents)
         case .comparePick: ConversationToolCatalog.irreversibleMark(ConversationToolCatalog.comparePick)
         default: nil

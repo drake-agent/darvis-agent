@@ -93,6 +93,7 @@ import DarvisUI
             choice("call_addressee_unsure", SettingsRowNames.callAddresseeUnsure.spoken, AddresseeSettings.unsureSetting,
                    AddresseeSettings.Unsure.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .ask ? ["확인", "묻기"] : $0 == .drop ? ["버리기", "안 보내기"] : ["그냥 보내기"]) }),
             toggle("call_addressee_show_ignored", SettingsRowNames.callAddresseeShowIgnored.spoken, AddresseeSettings.showIgnoredSetting),
+            toggle("call_recall", SettingsRowTitle.callRecall, CallRecap.enabledSetting),
             SettingSpec(id: "glass_intensity", label: SettingsRowTitle.glassIntensity, risk: .direct,
                         kind: .fraction(defaultValue: DarvisNotchLook.glassIntensity.defaultValue, step: 0.05, more: ["투명", "연하게", "연한", "옅게", "흐리게", "밝게"],
                                         less: ["진하게", "진한", "짙게", "불투명", "어둡게", "선명하게"]),
@@ -117,6 +118,7 @@ import DarvisUI
                                 .fixedVoices?.map { SettingOption($0, $0) } ?? []
                         },
                         unavailable: "외부 목소리 서비스를 먼저 골라 주세요 (cloud_voice_service)."),
+            toggle("cortex_auto_route", SettingsRowTitle.cortexAutoRoute, CortexConfig.autoRouteSetting),
             choice("conversation_model", SettingsRowTitle.conversationModel, ModelPreferences.conversationSetting,
                    ModelPreferences.conversationChoices.map {
                        let aliases: [String]
@@ -152,7 +154,7 @@ import DarvisUI
         if guest { specs.removeAll { $0.id == "conversation_model" || $0.id == "coding_tool" || $0.id == "local_model" } }
         if guest { specs.removeAll { $0.id == "dasks_board" || $0.id == "add_local_model" } }
         if guest { specs.removeAll { $0.id == "darvis_self" } }
-        if guest { specs.removeAll { $0.id == "call_xai_realtime" || $0.id == "cortex_tts_voice" } }
+        if guest { specs.removeAll { $0.id == "call_xai_realtime" || $0.id == "cortex_tts_voice" || $0.id == "cortex_auto_route" } }
         if !guest {
             specs.insert(choice("speech_recognition", SettingsRowTitle.speechRecognition, ModelPreferences.speechSetting, speechOptions, followUp: keepOneLanguage),
                          at: specs.firstIndex { $0.id == "deep_reasoning" }!)

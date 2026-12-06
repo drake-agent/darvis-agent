@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import DarvisCore
 
 public enum AgentWorkspace {
@@ -116,7 +117,7 @@ public enum AgentWorkspace {
     }
 
     public static func changes(_ folder: URL, base: String, excluding: [String], absentAtStart: [String] = [], withDiff: Bool = true)
-        async -> (diff: String, paths: [String], skipped: [String], gone: [String], added: Int, removed: Int, moved: Bool, unread: Int)? {
+        async -> (diff: String, paths: [String], skipped: [String], gone: [String], added: Int, removed: Int, moved: Bool, unread: Int, contentDigest: String?)? {
         guard let top = await git(folder, ["rev-parse", "--show-toplevel"]) else { return nil }
         let topURL = URL(fileURLWithPath: top, isDirectory: true)
         guard let names = await gitRaw(topURL, ["diff", "--name-status", "-z", "-M", base, "--", ":/"]),
@@ -145,26 +146,58 @@ public enum AgentWorkspace {
         for path in added {
             if let lines = newFileLineCount(topURL.appendingPathComponent(path)) { totals.added += lines } else { unread += 1 }
         }
-        let paths = listed.split(separator: "\0").map(String.init) + added
-        for (index, path) in added.enumerated() where withDiff {
-            guard diff.utf8.count <= CrossReview.diffLimit * 2 else {
-                diff += "\(CrossReview.cutMarker)\(added.count - index) more new files are not shown]\n"
-                break
+        let sortedAdded = added.sorted()
+        let paths = listed.split(separator: "\0").map(String.init) + sortedAdded
+        var contentDigest: String?
+        if withDiff {
+            var hasher = SHA256()
+            func feed(_ bytes: Data) {
+                var len = UInt64(bytes.count).bigEndian
+                hasher.update(data: Data(bytes: &len, count: MemoryLayout<UInt64>.size))
+                hasher.update(data: bytes)
             }
-            let file = topURL.appendingPathComponent(path)
-            let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
-            guard attributes?[.type] as? FileAttributeType == .typeRegular, ((attributes?[.size] as? NSNumber)?.intValue ?? .max) <= 200_000,
-                  let data = try? Data(contentsOf: file), let text = String(data: data, encoding: .utf8) else {
-                diff += "diff --git a/\(path) b/\(path)\nnew file \(CrossReview.cutMarker)not text, or too big to show]\n"
-                continue
+            var complete = (unread == 0)
+            if complete {
+                feed(Data("tracked-patch".utf8))
+                feed(Data(diff.utf8))
             }
-            var lines = text.components(separatedBy: "\n")
-            if lines.last == "" { lines.removeLast() }
-            diff += "diff --git a/\(path) b/\(path)\nnew file\n--- /dev/null\n+++ b/\(path)\n@@ -0,0 +1,\(lines.count) @@\n"
-                + lines.map { "+" + $0 }.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
+            var diffCut = false
+            for (index, path) in sortedAdded.enumerated() {
+                let file = topURL.appendingPathComponent(path)
+                let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+                let isRegular = attributes?[.type] as? FileAttributeType == .typeRegular
+                let fileSize = (attributes?[.size] as? NSNumber)?.intValue ?? .max
+                let raw: Data? = (isRegular && fileSize <= 2_000_000) ? (try? Data(contentsOf: file)) : nil
+                if complete {
+                    if let raw, raw.count <= 2_000_000 {
+                        feed(Data("untracked".utf8))
+                        feed(Data(path.utf8))
+                        feed(raw)
+                    } else {
+                        complete = false
+                    }
+                }
+                guard !diffCut else { continue }
+                guard diff.utf8.count <= CrossReview.diffLimit * 2 else {
+                    diff += "\(CrossReview.cutMarker)\(sortedAdded.count - index) more new files are not shown]\n"
+                    diffCut = true
+                    continue
+                }
+                guard let raw, raw.count <= 200_000, let text = String(data: raw, encoding: .utf8) else {
+                    diff += "diff --git a/\(path) b/\(path)\nnew file \(CrossReview.cutMarker)not text, or too big to show]\n"
+                    continue
+                }
+                var lines = text.components(separatedBy: "\n")
+                if lines.last == "" { lines.removeLast() }
+                diff += "diff --git a/\(path) b/\(path)\nnew file\n--- /dev/null\n+++ b/\(path)\n@@ -0,0 +1,\(lines.count) @@\n"
+                    + lines.map { "+" + $0 }.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
+            }
+            if complete {
+                contentDigest = Data(hasher.finalize()).hex
+            }
         }
         let gone = excluding.filter { !absentAtStart.contains($0) && !FileManager.default.fileExists(atPath: topURL.appendingPathComponent($0).path) }
-        return (diff, paths, excludedSet.sorted().filter { changed.contains($0) }, gone, totals.added, totals.removed, moved, unread)
+        return (diff, paths, excludedSet.sorted().filter { changed.contains($0) }, gone, totals.added, totals.removed, moved, unread, contentDigest)
     }
 
     static func statusMoves(_ porcelain: String) -> Bool {

@@ -79,13 +79,14 @@ MODEL:
 - astra: 수학/알고리즘, 보안/코드 검증, 깐깐한 리뷰
 병렬 필요시 MODEL+MODEL2 (예: opus+astra, opus+neon).
 EFFORT: low, medium, high, max 중 하나.
-SAY: local이면 비워두고, 나머지는 자비스가 먼저 건넬 짧은 한국어 한 문장(8단어 이내, 모델명 금지).
+SAY: local이면 비워두고, 나머지는 사용자가 방금 말한 구체적 요청을 12단어 이내의 자연스러운 한 문장으로 되풀이·요약하며 지금 처리 중임을 알려줘(사용자 언어에 맞춰 한국어 또는 영어, 모델명 금지, 마침표로 끝내기, '잠깐만요' 같은 빈 말 금지).
 예시:
 local|low|
-sol|medium|화면 바로 확인하고 처리할게요.
-opus+astra|high|원인 파악하면서 같이 검증해볼게요.
-neon|high|전체 구조랑 UI 한번에 훑어볼게요.
-fable|medium|방향 몇 가지 바로 잡아볼게요."""
+sol|medium|지금 열린 화면에서 오류 부분 바로 확인해볼게요.
+opus+astra|high|음성 지연 원인 파악하고 수정 방향 같이 검증해볼게요.
+opus|medium|Plaud 원본 음성에서 목소리 재구성 가능한지 확인해볼게요.
+neon|high|전체 코드 구조랑 UI 흐름 한 번에 훑어볼게요.
+fable|medium|런칭 카피 방향 몇 가지 바로 잡아볼게요."""
 
 SYNTH_SYSTEM_PROMPT = """너는 Darvis(자비스)의 통합 목소리야. 뒤에서 여러 전문 일꾼이 분석한 결과를 받아 Alex에게 한 사람의 자연스러운 한국어로 핵심만 정리해서 전해줘.
 규칙:
@@ -116,10 +117,43 @@ SCREEN_CUE_RE = re.compile(
 )
 
 AMBIENT_QUERY_TOPICS: list[tuple[re.Pattern[str], list[str]]] = [
-    (re.compile(r"(?:왜\s*깨졌|빌드\s*(?:어때|실패|왜)|ci\s*(?:어때|왜|실패)|테스트\s*(?:어때|왜|깨졌))", re.I), ["ci", "build"]),
-    (re.compile(r"(?:급한\s*거|결재|승인\s*(?:대기|있어|할)|뭐\s*(?:밀렸|기다리|해야))", re.I), ["urgent", "dasks", "ci", "build"]),
-    (re.compile(r"(?:지금\s*(?:상태|진행|상황)|무슨\s*일\s*(?:있어|돌아가))", re.I), ["urgent", "tasks", "dasks", "ci", "build"]),
+    (re.compile(r"(?:왜\s*깨졌|빌드\s*(?:어때|실패|왜)|ci\s*(?:어때|왜|실패)|테스트\s*(?:어때|왜|깨졌)|what\s+broke|build\s+(?:status|fail)|ci\s+(?:status|fail))", re.I), ["ci", "build"]),
+    (re.compile(r"(?:급한\s*거|결재|승인\s*(?:대기|있어|할)|뭐\s*(?:밀렸|기다리|해야)|any\s+urgent|pending\s+approval)", re.I), ["urgent", "dasks", "ci", "build"]),
+    (re.compile(r"(?:지금\s*(?:상태|진행|상황)|무슨\s*일\s*(?:있어|돌아가)|what(?:'s| is)\s+(?:going on|running|happening))", re.I), ["urgent", "tasks", "dasks", "ci", "build"]),
 ]
+
+
+def is_ambient_query(prompt: str) -> bool:
+    text = prompt.strip()
+    if not text:
+        return False
+    return any(pat.search(text) for pat, _ in AMBIENT_QUERY_TOPICS)
+
+
+def _summarize_topic_echo(prompt: str, fallback: str, strip_pattern: Optional[re.Pattern[str]] = None) -> str:
+    """Produces a crisp Alexman-style 1-sentence echo naming the specific request subject."""
+    cleaned = prompt.strip()
+    if strip_pattern is not None:
+        cleaned = strip_pattern.sub("", cleaned, count=1).strip(" ,:·-")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"(?:해\s*줘|해줘|해주세요|해\s*주세요|봐\s*줘|봐줘|알려\s*줘|알려줘|맡겨\s*줘|맡겨줘|진행시켜\s*줘|진행해\s*줘)[.!?~]*$", "", cleaned).strip()
+    if not cleaned or len(cleaned) < 2:
+        return fallback
+    words = cleaned.split(" ")
+    if len(words) > 6:
+        cleaned = " ".join(words[:6])
+    if len(cleaned) > 28:
+        cleaned = cleaned[:28].rstrip()
+    return f"{cleaned}, {fallback}"
+
+
+def _terminate_sentence(text: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    if cleaned[-1] in ".!?。！？":
+        return cleaned
+    return cleaned + "."
 
 MODEL_REASONS = {
     "local": "빠른 로컬 즉답",
@@ -156,7 +190,7 @@ def fast_route(prompt: str, has_images: bool = False) -> Optional[dict[str, Any]
                 "parallel": [],
                 "effort": "low" if tier == "local" else "high",
                 "reason": reason,
-                "reflex_say": "" if tier == "local" else "바로 진행할게요.",
+                "reflex_say": "" if tier == "local" else _summarize_topic_echo(text, "바로 진행할게요.", pat),
                 "source": "fast",
             }
     if has_images or SCREEN_CUE_RE.search(text):
@@ -166,7 +200,7 @@ def fast_route(prompt: str, has_images: bool = False) -> Optional[dict[str, Any]
             "parallel": [],
             "effort": "medium",
             "reason": "화면 작업",
-            "reflex_say": "화면 바로 보고 있어요.",
+            "reflex_say": _summarize_topic_echo(text, "화면 바로 보고 있어요."),
             "source": "fast",
         }
     if TRIVIAL_LOCAL_RE.match(text):
@@ -271,7 +305,7 @@ def normalize_route(obj: Optional[dict[str, Any]]) -> dict[str, Any]:
     if effort not in VALID_EFFORTS:
         effort = "low" if tier == "local" else "medium"
     reason = str(obj.get("reason", "")).strip()[:80] or MODEL_REASONS.get(model, "자동 선택")
-    reflex_say = "" if tier == "local" else str(obj.get("reflex_say", "")).strip()[:120]
+    reflex_say = "" if tier == "local" else _terminate_sentence(str(obj.get("reflex_say", "")).strip()[:120])
     return {
         "tier": tier,
         "model": model,
@@ -540,7 +574,7 @@ async def handle_route(state: CortexState, body: dict[str, Any]) -> dict[str, An
             ROUTER_LLM_MODEL,
             ROUTER_SYSTEM_PROMPT,
             user_msg,
-            max_tokens=32,
+            max_tokens=48,
             timeout=2.0,
         )
         route = normalize_route(parse_compact_route(raw))

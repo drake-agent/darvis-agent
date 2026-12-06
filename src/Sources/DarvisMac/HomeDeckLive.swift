@@ -160,7 +160,7 @@ import DarvisUI
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.sharingType = NotchPanelController.hidesFromCapture ? .none : .readOnly
         panel.onCancel = { [weak self] in self?.dismiss() }
-        let host = NSHostingView(rootView: HomeDeckView(model: model))
+        let host = ClickThroughHostingView(rootView: HomeDeckView(model: model))
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
         host.layoutSubtreeIfNeeded()

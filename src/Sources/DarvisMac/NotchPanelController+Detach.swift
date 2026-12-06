@@ -53,6 +53,11 @@ extension NotchPanelController {
         let talk = CGPoint(x: shell.minX + DarvisPanelHeader.characterCenter.x, y: header.midY)
         let reach = DarvisTarget.minimum / 2 + DarvisSpace.tight.value
         guard abs(point.x - talk.x) > reach || abs(point.y - talk.y) > reach else { return }
+        let rightReserved = DarvisPanelHeader.rightWingReservedWidth(
+            hasCall: model?.onCall != nil && model?.callLive != true,
+            recordingThought: model?.onThoughtRecord != nil && model?.isRecordingThought == true
+        )
+        guard point.x < shell.maxX - rightReserved else { return }
         tearStart = NSEvent.mouseLocation
     }
 

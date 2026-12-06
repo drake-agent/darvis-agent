@@ -48,6 +48,7 @@ public enum TeamRun {
 
     public enum Reason {
         public static func agentMissing(_ agent: CodingAgent) -> String { "\(agent.title) 없음" }
+        public static func usageLimit(_ detail: String) -> String { "사용 한도 근접 · \(detail)" }
         public static let attackFailed = "공격 실패"
         public static let noCases = "공격 사례 없음"
         public static let secret = "비밀처럼 보이는 내용"
@@ -163,29 +164,49 @@ public enum TeamRun {
 
     public static func recheckPrompt(findings: String, diff: String, skipped: [String], builder: CodingAgent,
                                      diffLimit: Int = CrossReview.diffLimit) -> String {
-        let shown = CrossReview.cut(diff, limit: diffLimit)
-        var text = """
+        let skippedSection: String
+        if skipped.isEmpty {
+            skippedSection = ""
+        } else {
+            let names = skipped.prefix(CrossReview.skippedLimit).map {
+                $0.utf8.count > CrossReview.skippedNameLimit
+                    ? String(decoding: Array($0.utf8.prefix(CrossReview.skippedNameLimit)), as: UTF8.self) + "…" : $0
+            }.joined(separator: ", ") + (skipped.count > CrossReview.skippedLimit ? ", …" : "")
+            skippedSection = "\n\nLeft out (already changed before the task started): \(names)" // copy:prompt
+        }
+        let footer = "\n\nEnd your reply with one line `REVIEW: clean` (every finding fixed, nothing new) or `REVIEW: findings`, right before the DARVIS-OUTCOME line." // copy:prompt
+        let headerFixed = """
         Pass 2 of your cross review: \(builder.title) answered your findings. The diff below is this task's whole change as \
-        it is now, the fix included\(shown.cut ? " (cut to its first part: judge only what is shown)" : ""). For each earlier \
-        finding say fixed, not fixed, or made worse, with file:line, and report any new problem the fix brought. Do not \
-        change any file.
+        it is now, the fix included (cut to its first part: judge only what is shown). For each earlier \
+        finding say fixed, not fixed, or made worse, with file:line. Only report a new problem if it has a concrete failing \
+        trigger/reproduction case and file:line (no speculative worries or style nits). Do not change any file.
 
         Your earlier findings:
-        \(findings)
+
+        The change now:
+        ```diff
+        ```
+        """
+        let fixedBytes = headerFixed.utf8.count + skippedSection.utf8.count + footer.utf8.count + 200
+        let totalDynamic = max(2_000, CrossReview.promptLimit - fixedBytes)
+        let findingsCap = min(findingsLimit, max(1_000, totalDynamic - 1_500))
+        let fittedFindings = cutText(findings, findingsCap)
+        let maxDiffBytes = min(diffLimit, max(1_000, CrossReview.promptLimit - fixedBytes - fittedFindings.utf8.count))
+        let shown = CrossReview.cut(diff, limit: maxDiffBytes)
+        let text = """
+        Pass 2 of your cross review: \(builder.title) answered your findings. The diff below is this task's whole change as \
+        it is now, the fix included\(shown.cut ? " (cut to its first part: judge only what is shown)" : ""). For each earlier \
+        finding say fixed, not fixed, or made worse, with file:line. Only report a new problem if it has a concrete failing \
+        trigger/reproduction case and file:line (no speculative worries or style nits). Do not change any file.
+
+        Your earlier findings:
+        \(fittedFindings)
 
         The change now:
         ```diff
         \(shown.text)
         ```
-        """ // copy:prompt
-        if !skipped.isEmpty {
-            text += "\n\nLeft out (already changed before the task started): " + skipped.prefix(20).joined(separator: ", ") // copy:prompt
-        }
-        text += "\n\nEnd your reply with one line `REVIEW: clean` (every finding fixed, nothing new) or `REVIEW: findings`, right before the DARVIS-OUTCOME line." // copy:prompt
-        if text.utf8.count > CrossReview.promptLimit, diffLimit > 1_000 {
-            return recheckPrompt(findings: findings, diff: diff, skipped: skipped, builder: builder,
-                                 diffLimit: max(1_000, diffLimit - (text.utf8.count - CrossReview.promptLimit) - 200))
-        }
+        """ + skippedSection + footer // copy:prompt
         return text
     }
 

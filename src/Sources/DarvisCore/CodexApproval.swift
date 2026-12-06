@@ -64,7 +64,11 @@ public struct CodexApprovalRequest: Codable, Sendable, Equatable, Identifiable {
     public var acceptsOnlyWholeDraft: Bool {
         irreversible == DasksDraft.toolName || irreversible == DasksSteerDraft.toolName
             || irreversible == DasksStopDraft.toolName || irreversible == DasksPriorityDraft.toolName
+            || irreversible == DasksHandoffDraft.toolName
             || irreversible == ConversationToolCatalog.dispatchCoding
+            || irreversible == CodingFollowUpDraft.toolName || irreversible == CodingStopDraft.toolName
+            || irreversible == CodingHandoffDraft.toolName
+            || irreversible == T3CodeDispatchDraft.toolName || irreversible == GrokBotSendDraft.toolName
             || irreversible == ConversationToolCatalog.compareAgents || irreversible == ConversationToolCatalog.comparePick
             || irreversible == WorkCodingApproval.cardName
     }

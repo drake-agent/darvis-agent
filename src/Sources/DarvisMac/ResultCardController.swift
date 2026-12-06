@@ -100,7 +100,7 @@ final class ResultCardController {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.sharingType = NotchPanelController.hidesFromCapture ? .none : .readOnly
-        let host = NSHostingView(rootView: ResultCardView(controller: self))
+        let host = ClickThroughHostingView(rootView: ResultCardView(controller: self))
         host.sizingOptions = []
         panel.contentView = host
         window = panel
@@ -171,7 +171,7 @@ struct ResultCardView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
             Spacer(minLength: 0)
         }
         .font(.body.weight(.medium))
@@ -208,7 +208,7 @@ struct ResultCardView: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
         .accessibilityLabel("\(card.title), \(card.reviewLine ?? "") 결과 보기")
     }
 
@@ -217,12 +217,8 @@ struct ResultCardView: View {
             Image(systemName: "xmark")
                 .font(.system(size: DarvisTextSize.caption.value, weight: .medium))
                 .foregroundStyle(.white.opacity(0.8))
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(.white.opacity(DarvisOpacity.line.value)))
-                .frame(width: 28, height: 28)
-                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisIcon(size: 22, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac)) // design-ok:
         .accessibilityLabel("결과 카드 닫기")
     }
 
@@ -247,7 +243,7 @@ struct ResultCardView: View {
                     TaskOutputThumbnail(output: output, large: false)
                         .frame(width: ResultCard.stripThumb.width, height: ResultCard.stripThumb.height)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisPress)
                 .accessibilityLabel("\(output.kindWord) \(output.name) 열기")
             }
             if strip.more > 0 {
@@ -258,7 +254,7 @@ struct ResultCardView: View {
                         .frame(width: ResultCard.stripThumb.width, height: ResultCard.stripThumb.height)
                         .background(RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous).fill(.white.opacity(DarvisOpacity.edge.value)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
                 .accessibilityLabel("결과 \(strip.more)개 더 보기")
             }
             Spacer(minLength: 0)
@@ -278,14 +274,8 @@ struct ResultCardView: View {
     private func spotButton(_ title: String, answer: AttentionVerdict.Answer) -> some View {
         Button { controller.answer(answer) } label: {
             Text(verbatim: title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.white)
-                .darvisPadding(.horizontal, .regular)
-                .frame(height: 26)
-                .background(Capsule().fill(.white.opacity(answer == .ok ? 0.16 : 0.10)))
-                .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisAction(answer == .ok ? .primary : .secondary, size: .compact, shape: .capsule))
         .accessibilityLabel(title)
     }
 
@@ -318,7 +308,7 @@ struct ResultCardView: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
             .accessibilityLabel((card.lookReason != nil || card.asksSpot ? "\(card.title), \(card.action)"
                                 : card.success ? "\(card.title) 결과 보기" : "\(card.title) 실패, 확인") + (card.reviewLine.map { ", " + $0 } ?? ""))
             close

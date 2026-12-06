@@ -170,7 +170,7 @@ struct CallCanvasTopBar: View {
             .overlay(Capsule().strokeBorder(active ? CallPalette.browserCursor.opacity(DarvisOpacity.half.value) : CallPalette.line))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .keyboardShortcut("l", modifiers: .command)
         .help("브라우저 열기 · ⌘L")
         .accessibilityLabel("브라우저")
@@ -180,14 +180,16 @@ struct CallCanvasTopBar: View {
         HStack(spacing: DarvisSpace.hairline.value) {
             ForEach(CanvasViewMode.allCases, id: \.self) { mode in
                 let selected = call.canvasViewMode == mode
-                Button(mode.label) { call.setCanvasViewMode(mode) }
-                    .buttonStyle(.plain)
-                    .font(.caption.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? CallPalette.star : CallPalette.dim)
-                    .darvisPadding(.horizontal, .compact)
-                    .darvisPadding(.vertical, .tight)
-                    .background(Capsule().fill(selected ? CallPalette.line : Color.clear))
-                    .contentShape(Capsule())
+                Button { call.setCanvasViewMode(mode) } label: {
+                    Text(verbatim: mode.label)
+                        .font(.caption.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? CallPalette.star : CallPalette.dim)
+                        .darvisPadding(.horizontal, .compact)
+                        .darvisPadding(.vertical, .tight)
+                        .background(Capsule().fill(selected ? CallPalette.line : Color.clear))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.darvisPress)
             }
         }
         .darvisPadding(.hairline)

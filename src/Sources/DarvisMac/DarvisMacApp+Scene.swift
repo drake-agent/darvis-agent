@@ -152,11 +152,24 @@ extension DarvisMacApp {
     }
 
     func showDasksCard(_ card: String) {
-        let dasks = DasksTurnsModel.shared
-        dasks.focusedID = card
-        dasks.listOpen = !dasks.turns.contains { $0.id == card }
-        let controller = ensureAgentChatController()
-        controller.show()
+        let controller = ensureDasksDecisionController()
+        let call = CallWindowController.shared
+        controller.show(cardID: card, over: call.isOpen ? call.window : nil, onAskDarvis: { turn in
+            controller.close()
+            let dasks = DasksTurnsModel.shared
+            dasks.focus(turn)
+            dasks.listOpen = false
+            model.draft = dasks.askPrompt(turn)
+            let chat = ensureAgentChatController()
+            let activeCall = CallWindowController.shared
+            chat.show(focusedTaskID: nil, over: activeCall.isOpen ? activeCall.window : nil)
+        })
+    }
+
+    private func ensureDasksDecisionController() -> DasksDecisionWindowController {
+        let controller = AgentRoomWindow.dasksController ?? DasksDecisionWindowController(dasks: DasksTurnsModel.shared)
+        AgentRoomWindow.dasksController = controller
+        return controller
     }
 
     private func ensureAgentChatController() -> AgentChatWindowController {
@@ -243,5 +256,6 @@ private enum RenderFailure: Error { case noImage }
 
 @MainActor private enum AgentRoomWindow {
     static var controller: AgentChatWindowController?
+    static var dasksController: DasksDecisionWindowController?
     static var browserRuntime: CanvasBrowserRuntime?
 }

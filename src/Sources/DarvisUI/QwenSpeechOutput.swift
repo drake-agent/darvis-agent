@@ -63,16 +63,31 @@ package final class QwenSpeechOutput: SpeechOutput {
     private let sleep: @MainActor (Duration) async -> Void
     package static let slowestCharactersPerSecond = 1.5
     package static let phoneFirstChunkLimit: Duration = .milliseconds(1200)
+    package static let macFirstChunkLimit: Duration = .milliseconds(2500)
     private let logger = Logger(subsystem: "app.darvis", category: "QwenVoice")
 
     #if os(macOS)
     convenience init() {
         let cortex = CortexSpeechGenerator()
-        let localVoice = FallbackSpeechGenerator(primary: cortex, fallback: MachineQwenGenerator(),
-                                                 primaryAvailable: { cortex.isAvailable })
+        let rawLocal = FallbackSpeechGenerator(primary: cortex, fallback: MachineQwenGenerator(),
+                                               primaryAvailable: { cortex.isAvailable })
+        let localVoice = CachingSpeechGenerator(
+            inner: rawLocal,
+            cache: .shared,
+            voiceKey: { cortex.isAvailable ? cortex.voiceKey : "qwen" }
+        )
+        if CortexConfig.isEnabled() {
+            localVoice.prewarm(
+                texts: Acknowledgement.prewarmCues,
+                isBusy: { cortex.isGenerating },
+                fetcher: { text in await cortex.fetchBackgroundPCM(text) }
+            )
+        }
         let startFrames = CortexConfig.isEnabled() ? 2_400 : 15_360
         self.init(native: LocalSpeechOutput(), generator: ReplyVoiceRouter(qwen: localVoice, cloud: CloudVoiceGenerator()),
                   player: VoiceAudioPlayer(startFrames: startFrames),
+                  joinsQueued: true,
+                  firstChunkLimit: Self.macFirstChunkLimit,
                   allowsMixedLanguage: { CortexConfig.isEnabled() }) { ReplyVoiceRouter.handles($0) }
     }
     #endif
@@ -236,7 +251,7 @@ package final class QwenSpeechOutput: SpeechOutput {
         streamClosed = false
         let segment = Segment()
         let started = Date()
-        if let firstChunkLimit, !hasAudio {
+        if let firstChunkLimit {
             Task { @MainActor [weak self] in
                 await self?.sleep(firstChunkLimit)
                 guard let self, self.active == id, !self.streamClosed, segment.bytes == 0, !segment.over else { return }
@@ -247,8 +262,7 @@ package final class QwenSpeechOutput: SpeechOutput {
                 let answer = lines.first?.answer
                 self.nativeAnswer = answer
                 if self.qwenAnswer == answer { self.qwenAnswer = nil }
-                self.player.stop()
-                self.speakNative(lines, id: id)
+                self.recover(lines, id: id, spokenBytes: 0)
             }
         }
         generator.generate(text, onChunk: { [weak self] pcm in

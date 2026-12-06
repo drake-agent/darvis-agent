@@ -54,6 +54,21 @@ extension AgentInbox {
         return .answer(answer.decision, delivery: answer.delivery)
     }
 
+    public enum QuestionReply: Equatable, Sendable {
+        case answer(Decision, answer: String?, delivery: String?)
+        case kept
+        case none
+    }
+
+    public static func askQuestion(_ request: AskRequest, to endpoint: Endpoint, wait: TimeInterval) -> QuestionReply {
+        guard let body = try? JSONEncoder().encode(request), body.count <= maxBodyBytes,
+              let (code, reply) = exchange(body: body, to: endpoint, token: endpoint.token, path: askPath, timeout: 1, replyTimeout: wait)
+        else { return .none }
+        if code == 202 { return .kept }
+        guard code == 200, let decoded = try? JSONDecoder().decode(AskReply.self, from: reply) else { return .none }
+        return .answer(decoded.decision, answer: decoded.answer, delivery: decoded.delivery)
+    }
+
     @discardableResult
     public static func acknowledgeDecision(_ delivery: String, to endpoint: Endpoint) -> PostResult {
         guard let body = try? JSONEncoder().encode(DecisionAck(delivery: delivery)) else { return .refused(400) }
@@ -106,19 +121,55 @@ extension AgentInbox {
         guard sent else { return nil }
         var wait = timeval(tv_sec: Int(replyTimeout), tv_usec: Int32((replyTimeout - floor(replyTimeout)) * 1_000_000))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        let headerSeparator = Data("\r\n\r\n".utf8)
         var reply = Data()
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        while reply.count < 4096 {
-            let got = recv(fd, &buffer, buffer.count, 0)
-            guard got > 0 else { break }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        var headEnd: Range<Data.Index>?
+        var expectedBodyLength: Int?
+        var hitLimit = false
+        while true {
+            if let end = headEnd, let expected = expectedBodyLength, reply.count - end.upperBound >= expected {
+                break
+            }
+            let remaining = maxReplyBytes - reply.count
+            if remaining <= 0 {
+                var extra: UInt8 = 0
+                if recv(fd, &extra, 1, MSG_PEEK | MSG_DONTWAIT) > 0 { hitLimit = true }
+                break
+            }
+            let got = recv(fd, &buffer, min(buffer.count, remaining), 0)
+            if got < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if got == 0 { break }
             reply.append(contentsOf: buffer[0..<got])
+            if headEnd == nil, let found = reply.range(of: headerSeparator) {
+                headEnd = found
+                let headerText = String(decoding: reply[reply.startIndex..<found.lowerBound], as: UTF8.self)
+                let lines = headerText.components(separatedBy: "\r\n")
+                for line in lines.dropFirst() {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                    if name == "content-length" {
+                        let raw = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                        guard let length = Int(raw), length >= 0, found.upperBound + length <= maxReplyBytes else { return nil }
+                        expectedBodyLength = length
+                    }
+                }
+            }
         }
-        guard reply.count > 12 else { return nil }
-        let line = String(decoding: reply.prefix(64), as: UTF8.self)
-        let parts = line.split(separator: " ", maxSplits: 2)
+        guard !hitLimit, let headEnd, reply.count > 12 else { return nil }
+        let statusLine = String(decoding: reply[reply.startIndex..<headEnd.lowerBound], as: UTF8.self)
+            .components(separatedBy: "\r\n").first ?? ""
+        let parts = statusLine.split(separator: " ", maxSplits: 2)
         guard parts.count >= 2, let code = Int(parts[1]) else { return nil }
-        let bodyStart = reply.range(of: Data("\r\n\r\n".utf8))?.upperBound ?? reply.endIndex
-        return (code, Data(reply[bodyStart...]))
+        let body = Data(reply[headEnd.upperBound...])
+        if let expected = expectedBodyLength {
+            guard body.count >= expected else { return nil }
+            return (code, Data(body.prefix(expected)))
+        }
+        return (code, body)
     }
 }
 #endif

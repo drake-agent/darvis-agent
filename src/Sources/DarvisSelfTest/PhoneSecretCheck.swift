@@ -447,6 +447,7 @@ extension SelfTest {
             "acpWorker": { $0.acpWorker = ACPWorkerPin(id: UUID(), name: key, digest: "d") },
             "codeTrace": { $0.codeTrace = [CodeTraceSnippet(path: key, line: 1, start: 1, snippet: key, why: key)] },
             "contextNotes": { $0.contextNotes = [ConversationMessage(role: .system, text: key, createdAt: at)] },
+            "reviewDiffHash": { $0.reviewDiffHash = key },
             "compare": { $0.compare = CompareMark(group: UUID(), slot: 0, size: 2, question: key) },
             "compareOutcome": { $0.compareOutcome = CompareOutcome(synthesis: key, recommended: 0, summarizedAt: at) },
             "canvasDiagram": { $0.canvasDiagram = CanvasDiagram(boxes: [.init(id: "n", label: key, style: .note)]) },

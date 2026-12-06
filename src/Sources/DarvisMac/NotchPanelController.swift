@@ -56,7 +56,7 @@ final class NotchPanelController {
     @ObservationIgnored var model: DarvisViewModel?
     @ObservationIgnored var plugins: HaloPlugins?
     @ObservationIgnored var screenObserver: NSObjectProtocol?
-    @ObservationIgnored private var guideObserver: NSObjectProtocol?
+    @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
     @ObservationIgnored var previewNotch: CGSize?
     var pointerMovedAt = Date.distantPast
     @ObservationIgnored let approvalAlert = ApprovalAlertController()
@@ -246,12 +246,13 @@ final class NotchPanelController {
                                                                 object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.position(); self?.refreshFullscreen() }
         }
-        guideObserver = NotificationCenter.default.addObserver(forName: UsageGuideWindowController.willShow, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.model?.showSettings = false
-                if self.isExpanded { self.collapse() }
-            }
+        for name in [UsageGuideWindowController.willShow, AgentChatWindowController.willShow, DasksDecisionWindowController.willShow] {
+            windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.model?.showSettings = false; if self.isExpanded { self.collapse() }; if self.isDetached { self.detached?.close() }
+                }
+            })
         }
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
@@ -305,6 +306,7 @@ final class NotchPanelController {
         if let barKeyMonitor { NSEvent.removeMonitor(barKeyMonitor) }
         if let barLocalKeyMonitor { NSEvent.removeMonitor(barLocalKeyMonitor) }
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
         spaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
     }
 }
@@ -603,7 +605,11 @@ struct NotchPanelContent: View {
                 goals: LaunchMode.isPlain ? GoalCenter.shared.waitingGoals : [],
                 offers: LaunchMode.isPlain ? PlateOfferDesk.shared : nil,
                 onOpenDasks: { id in controller.onOpenDasks?(id) },
-                onOpenGoal: { controller.onOpenGoals?($0) }
+                onOpenGoal: { controller.onOpenGoals?($0) },
+                onOpenSession: { session in
+                    if controller.isExpanded { controller.collapse() }
+                    AgentInboxModel.shared.open?(session)
+                }
             )
             .onChange(of: controller.isExpanded) { _, expanded in
                 if expanded && LaunchMode.isPlain { GoalCenter.shared.refresh() }

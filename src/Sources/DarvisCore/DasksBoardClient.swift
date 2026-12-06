@@ -388,6 +388,33 @@ public actor DasksBoardClient {
         throw prefixPartial(.refused(response.statusCode, Self.errorText(data)))
     }
 
+    public func handoff(_ draft: DasksHandoffDraft, requestID: String = UUID().uuidString.lowercased()) async throws(DasksBoardError) -> String {
+        let meta = try await taskMeta(card: draft.card)
+        let msgID = String("handoff-\(requestID)".prefix(64))
+        let reasonText = draft.note.map { " (\($0))" } ?? ""
+        _ = try? await message(card: draft.card, requestID: msgID, text: "Alex (Darvis) 머신 핸드오프 -> \(draft.machine)\(reasonText)")
+        let note = "Alex (Darvis) 머신 핸드오프 -> \(draft.machine)\(reasonText)"
+        var fields: [String: Any] = [
+            "hold_machine": draft.machine,
+            "note": note
+        ]
+        if let version = meta.version { fields["expected_version"] = version }
+        if let runID = meta.runID { fields["job_end"] = runID }
+        let (data, response) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+            try DasksRequests.updateTask(board, card: draft.card, fields: fields, session: sid, csrf: csrf)
+        }
+        guard response.statusCode == 200 else { throw .refused(response.statusCode, Self.errorText(data)) }
+        if meta.claimedBy != nil {
+            let (relData, relResp) = try await signedSend { (sid: String, csrf: String) throws(DasksBoardError) -> URLRequest in
+                try DasksRequests.release(board, card: draft.card, note: note, force: true, session: sid, csrf: csrf)
+            }
+            guard relResp.statusCode == 200 else {
+                throw .refused(relResp.statusCode, "\(draft.card)의 대상 머신은 \(draft.machine)으로 지정했지만 담당 해제에 실패했어요: \(Self.errorText(relData))")
+            }
+        }
+        return "\(draft.card) 카드를 \(draft.machine)으로 인계했어요 (hold_machine=\(draft.machine)). 해당 머신의 러너가 이어받아 실행해요."
+    }
+
     static func cardID(_ value: Any?) -> String? {
         let id = (value as? String) ?? (value as? NSNumber).map { "\($0)" }
         guard let id, (1...200).contains(id.count), id.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else { return nil }

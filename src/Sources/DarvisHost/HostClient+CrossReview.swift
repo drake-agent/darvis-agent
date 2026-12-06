@@ -45,7 +45,19 @@ extension HostClient {
             case .pending?:
                 if let review = await store.crossReviewTask(of: record.id) {
                     if review.status.isTerminal { await settleCrossReview(build: record.id) }
-                    else if review.status == .queued, !submitted.contains(review.id) { submitted.insert(review.id); scheduleExecution(review) }
+                    else if review.status == .queued, !submitted.contains(review.id) {
+                        if let limit = usageSkipReason(for: review.kind.agent) {
+                            let reason = CrossReview.Reason.usageLimit(limit)
+                            do {
+                                if try await store.skipQueuedCrossReview(build: record.id, review: review.id,
+                                                                         generation: review.generation, reason: reason) {
+                                    notifyChanged()
+                                }
+                            } catch { persistenceFaults[record.id] = error.localizedDescription }
+                        } else {
+                            submitted.insert(review.id); scheduleExecution(review)
+                        }
+                    }
                 } else {
                     await submitCrossReview(record)
                 }
@@ -57,45 +69,86 @@ extension HostClient {
         }
     }
 
+    func usageSkipReason(for agent: CodingAgent) -> String? {
+        UsageGauge.skipReason(planUsage(), agent: CrossReview.usageAgent(for: agent), now: usageNow())
+    }
+
     func startCrossReview(_ build: TaskRecord) async {
-        let input = await crossReviewInput(build)
+        let agent = CrossReview.reviewer(of: build.kind)
+        let prepared = await crossReviewPrepared(build)
         do {
-            if case .failure(let reason) = input {
+            if case .failure(let reason) = prepared {
                 if try await store.markCrossReview(build.id, expected: nil, state: .init(state: .notRun, reason: reason.text)) != nil { notifyChanged() }
+                return
+            }
+            guard case .success(let input) = prepared else { return }
+            let limit = usageSkipReason(for: agent)
+            if let hash = input.diffHash,
+               let cached = await store.cachedCrossReview(reviewer: agent, diffHash: hash, excluding: build.id),
+               cached.state == .clean || limit != nil || !(teamRunOn && TeamRun.fixQualifies(build)) {
+                let reused = CrossReviewState(state: cached.state, reviewTaskID: cached.reviewTaskID, partial: cached.partial,
+                                              diffHash: hash, cachedFrom: cached.buildID)
+                if try await store.markCrossReview(build.id, expected: nil, state: reused) != nil { notifyChanged() }
+                return
+            }
+            if let limit {
+                let skipped = CrossReviewState(state: .notRun, reason: CrossReview.Reason.usageLimit(limit))
+                if try await store.markCrossReview(build.id, expected: nil, state: skipped) != nil { notifyChanged() }
                 return
             }
             guard try await store.markCrossReview(build.id, expected: nil, state: .init(state: .pending)) != nil else { return }
             notifyChanged()
+            await submitCrossReview(build, prompt: input.prompt, diffHash: input.diffHash)
         } catch { persistenceFaults[build.id] = error.localizedDescription; return }
-        guard case .success(let prompt) = input else { return }
-        await submitCrossReview(build, prompt: prompt)
     }
 
-    func submitCrossReview(_ build: TaskRecord, prompt known: String? = nil) async {
+    func submitCrossReview(_ build: TaskRecord, prompt known: String? = nil, diffHash knownHash: String? = nil) async {
         var failure: String?
         do {
             try beginMigrationOperation(admission: true)
             defer { migrationOperations -= 1 }
+            let agent = CrossReview.reviewer(of: build.kind)
             let prompt: String
-            if let known { prompt = known } else {
-                switch await crossReviewInput(build) {
-                case .success(let text): prompt = text
+            let diffHash: String?
+            if let known {
+                prompt = known
+                diffHash = knownHash
+            } else {
+                switch await crossReviewPrepared(build) {
+                case .success(let prepared):
+                    let limit = usageSkipReason(for: agent)
+                    if let hash = prepared.diffHash,
+                       let cached = await store.cachedCrossReview(reviewer: agent, diffHash: hash, excluding: build.id),
+                       cached.state == .clean || limit != nil || !(teamRunOn && TeamRun.fixQualifies(build)) {
+                        let reused = CrossReviewState(state: cached.state, reviewTaskID: cached.reviewTaskID, partial: cached.partial,
+                                                      diffHash: hash, cachedFrom: cached.buildID)
+                        _ = try await store.markCrossReview(build.id, expected: .pending, state: reused)
+                        notifyChanged(); await judgeAttention(build.id); return
+                    }
+                    if let limit {
+                        _ = try await store.markCrossReview(build.id, expected: .pending,
+                                                            state: .init(state: .notRun, reason: CrossReview.Reason.usageLimit(limit)))
+                        notifyChanged(); await judgeAttention(build.id); return
+                    }
+                    prompt = prepared.prompt
+                    diffHash = prepared.diffHash
                 case .failure(let reason):
                     _ = try await store.markCrossReview(build.id, expected: .pending, state: .init(state: .notRun, reason: reason.text))
                     notifyChanged(); await judgeAttention(build.id); return
                 }
             }
-            let agent = CrossReview.reviewer(of: build.kind)
             var request = TaskRequest(requestID: CrossReview.requestID(for: build.id), kind: agent.taskKind, prompt: prompt,
                                       target: agent.title, projectPath: build.projectPath)
             request.codexPrompt = .init(original: prompt, text: prompt)
             request.agentMode = AgentMode.review.rawValue
             request.reviewOf = build.id
+            request.reviewDiffHash = diffHash
             request.resumable = true
             try validateProject(request.projectPath, kind: request.kind)
             try refuseCodingSecret(request)
             let record = try await store.submit(request)
-            _ = try await store.markCrossReview(build.id, expected: .pending, state: .init(state: .pending, reviewTaskID: record.id))
+            _ = try await store.markCrossReview(build.id, expected: .pending,
+                                                state: .init(state: .pending, reviewTaskID: record.id))
             notifyChanged()
             guard record.status == .queued, !submitted.contains(record.id) else {
                 if record.status.isTerminal { await settleCrossReview(build: build.id) }
@@ -117,10 +170,13 @@ extension HostClient {
         guard let review = await store.crossReviewTask(of: build), review.status.isTerminal else { return }
         let state: CrossReviewState.State = review.status == .completed ? CrossReview.verdict(review.result) : .missing
         let partial = review.prompt.contains(CrossReview.cutMarker) ? true : nil
+        let current = await store.get(build)
+        let cacheHash = (state == .clean || state == .findings) ? review.reviewDiffHash : nil
         var fixing = false
-        if state == .findings, let current = await store.get(build), current.crossReview?.state == .pending { fixing = await claimTeamFix(current) }
+        if state == .findings, let current, current.crossReview?.state == .pending { fixing = await claimTeamFix(current) }
         do {
-            if try await store.markCrossReview(build, expected: .pending, state: .init(state: state, reviewTaskID: review.id, partial: partial)) != nil {
+            if try await store.markCrossReview(build, expected: .pending,
+                                               state: .init(state: state, reviewTaskID: review.id, partial: partial, diffHash: cacheHash)) != nil {
                 notifyChanged()
             }
         } catch { persistenceFaults[build] = error.localizedDescription }
@@ -180,16 +236,27 @@ extension HostClient {
     package struct CrossReviewSkip: Error { package let text: String }
 
     package func crossReviewInput(_ build: TaskRecord) async -> Result<String, CrossReviewSkip> {
+        await crossReviewPrepared(build).map(\.prompt)
+    }
+
+    private func crossReviewPrepared(_ build: TaskRecord) async -> Result<(prompt: String, diffHash: String?), CrossReviewSkip> {
         switch await crossReviewChange(build) {
         case .failure(let skip): return .failure(skip)
         case .success(let change):
             let prompt = CrossReview.prompt(build: build, diff: change.diff, skipped: change.skipped)
             guard !SecretText.refusesCodingSend(prompt) else { return .failure(.init(text: CrossReview.Reason.secret)) }
-            return .success(prompt)
+            let reviewer = CrossReview.reviewer(of: build.kind)
+            let normalizedProject = build.projectPath.map { AgentWorkspace.normalized($0) }
+            let hash: String? = change.contentDigest.map { digest in
+                CrossReview.cacheKey(reviewer: reviewer, projectPath: normalizedProject,
+                                     baseHead: build.buildStart?.head ?? "",
+                                     taskPrompt: build.prompt, diff: digest, skipped: change.skipped)
+            }
+            return .success((prompt, hash))
         }
     }
 
-    package func crossReviewChange(_ build: TaskRecord) async -> Result<(diff: String, skipped: [String]), CrossReviewSkip> {
+    package func crossReviewChange(_ build: TaskRecord) async -> Result<(diff: String, skipped: [String], contentDigest: String?), CrossReviewSkip> {
         let agent = CrossReview.reviewer(of: build.kind)
         let executable = agent == .claude ? claudeExecutable : codexExecutable
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -210,6 +277,6 @@ extension HostClient {
         }
         guard !changes.paths.contains(where: { CrossReview.credentialFile($0) }),
               !CrossReview.credentialText(changes.diff) else { return .failure(.init(text: CrossReview.Reason.secret)) }
-        return .success((changes.diff, changes.skipped))
+        return .success((changes.diff, changes.skipped, changes.contentDigest))
     }
 }

@@ -59,6 +59,10 @@ struct DarvisSettingsView: View {
     @AppStorage private var conversationModel: String
     @AppStorage private var codingModel: String
     @AppStorage var speechModel: String
+    @AppStorage private var cortexEnabled: Bool
+    @AppStorage private var cortexURL: String
+    @AppStorage private var cortexAutoRoute: Bool
+    @AppStorage private var cortexTTSVoice: String
     @State var availability: ModelAvailability?
     @State var connectionCheck = 0
     @State var connections: [ConnectionItem: ConnectionStatus] = [:]
@@ -131,6 +135,10 @@ struct DarvisSettingsView: View {
         _conversationModel = AppStorage(ModelPreferences.conversationSetting, store: defaults)
         _codingModel = AppStorage(ModelPreferences.codingSetting, store: defaults)
         _speechModel = AppStorage(ModelPreferences.speechSetting, store: defaults)
+        _cortexEnabled = AppStorage(CortexConfig.enabledSetting, store: defaults)
+        _cortexURL = AppStorage(wrappedValue: "", CortexConfig.urlKey, store: defaults)
+        _cortexAutoRoute = AppStorage(CortexConfig.autoRouteSetting, store: defaults)
+        _cortexTTSVoice = AppStorage(wrappedValue: CortexConfig.defaultTTSVoice, CortexConfig.ttsVoiceKey, store: defaults)
     }
 
     var body: some View {
@@ -161,9 +169,12 @@ struct DarvisSettingsView: View {
         } else { settingsBody }
     }
 
+    var isCortexActive: Bool { _ = cortexEnabled; _ = cortexURL; return !DarvisProfile.isGuest && CortexConfig.isEnabled(defaults) }
+    var cortexTTSVoiceTitle: String { _ = cortexTTSVoice; return CortexConfig.ttsVoiceTitle(defaults) }
+
     private var settingsBody: some View {
         HStack(spacing: 0) {
-            SettingsSidebar(page: $settingsPage, search: $search, statuses: connections, phoneOn: sharing.isRunning)
+            SettingsSidebar(page: $settingsPage, search: $search, statuses: connections, phoneOn: sharing.isRunning, cortexOn: isCortexActive)
                 .frame(width: 196) // design-ok:
             Divider().opacity(0.5)
             VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
@@ -364,6 +375,7 @@ struct DarvisSettingsView: View {
         } header: {
             Text("안내")
         }
+        GeneralAdvancedSection(defaults: defaults)
     }
 
     func autoLocked(_ reason: String) -> Text {
@@ -394,7 +406,7 @@ struct DarvisSettingsView: View {
                         Button("음성에서 바꾸기") { settingsPage = .voice }
                     } label: {
                         Text(SettingsRowNames.callVoice.screen)
-                        Text(callXAIRealtime ? "xAI 실시간 (Grok)" : "Darvis 기본")
+                        Text(callXAIRealtime ? "xAI 실시간 (Grok)" : (isCortexActive ? "Cortex · \(cortexTTSVoiceTitle)" : "Darvis 기본"))
                     }
                 }
             }
@@ -419,6 +431,22 @@ struct DarvisSettingsView: View {
                         }
                     }
                 }
+            }
+            Section {
+                Toggle(isOn: Binding(get: { callRecall }, set: { CallRecap.setEnabled($0, defaults: defaults) })) {
+                    Text(SettingsRowTitle.callRecall)
+                    Text("방금 끝난 통화를 다음 통화에 참고 · 끄면 삭제")
+                }
+                Picker("이어 듣는 시간", selection: Binding(get: { CallRecap.allowedMinutes.contains(callRecallMinutes) ? callRecallMinutes : CallRecap.defaultMinutes },
+                                                      set: { callRecallMinutes = $0 })) {
+                    Text("10분").tag(10)
+                    Text("30분").tag(30)
+                    Text("1시간").tag(60)
+                    Text("2시간").tag(120)
+                }
+                .disabled(!callRecall)
+            } header: {
+                Text("지난 통화")
             }
         }
     }
@@ -495,9 +523,9 @@ struct DarvisSettingsView: View {
         }
         Section {
             Button(SettingsRowTitle.restoreDefaults) {
-                glassIntensity = 0.55; minimizeIdle = true; satellites = true; bubbleBar = true; answerStrip = true; resultCard = true; resultCardMode = ResultCard.Mode.look.rawValue; agentLive = AgentLiveLine.Mode.always.rawValue; workerChips = true; characterColor = DarvisCharacterColor.night.hex
-                agentDetail = true
-                hideInFullscreen = true; externalNotch = NotchVisibility.External.always.rawValue
+                glassIntensity = DarvisNotchLook.glassIntensity.defaultValue
+                characterColor = DarvisCharacterColor.night.hex
+                hideFromCapture = NotchPanelController.hideFromCapture.defaultValue
                 for display in DarvisNotchLookTiles.Display.allCases { defaults.removeObject(forKey: display.storageKey) }
             }
         }
@@ -537,14 +565,41 @@ struct DarvisSettingsView: View {
                                    })
         let coding = Binding(get: { guest ? (_ = codingModel, ModelPreferences(defaults: defaults).coding).1
                                           : ModelPreferences.Coding(rawValue: codingModel) ?? .codex }, set: { codingModel = $0.rawValue })
+        let cortexOn = isCortexActive
+        let cortexAuto = cortexOn && cortexAutoRoute
         Section {
-            Picker(selection: conversation) {
-                ForEach(ModelPreferences.conversationChoices) { option in
-                    Text(choiceTitle(option.title, available: availability?.available(option))).tag(option)
-                }
-            } label: {
-                Text(SettingsRowTitle.conversationModel)
+            if cortexOn {
+                CortexAutoRouteRow(defaults: defaults)
             }
+            if !cortexAuto {
+                Picker(selection: conversation) {
+                    ForEach(ModelPreferences.conversationChoices) { option in
+                        Text(choiceTitle(option.title, available: availability?.available(option))).tag(option)
+                    }
+                } label: {
+                    Text(SettingsRowTitle.conversationModel)
+                }
+            }
+            Picker(SettingsRowNames.deepReasoning.screen, selection: $deepReasoning) {
+                Text("빠르게 답하기").tag(false)
+                Text("깊게 답하기").tag(true)
+            }
+            .pickerStyle(.segmented)
+            ComposerPickResetRow(defaults: defaults)
+            if !guest {
+                Toggle(isOn: $darvisSelf) {
+                    Text(SettingsRowNames.darvisSelf.screen)
+                    Text("모든 대화 · 한 Darvis · 모델 바뀌어도 기억 이어짐")
+                }
+                if darvisSelf {
+                    DarvisSelfStatusGroup()
+                }
+            }
+        } header: {
+            Text("대화")
+        }
+        .onChange(of: conversationModel) { Task { await checkConnections() } }
+        Section {
             Picker(selection: coding) {
                 ForEach(ModelPreferences.Coding.allCases) { option in
                     Text(choiceTitle(option.title, available: availability?.available(option))).tag(option)
@@ -552,26 +607,16 @@ struct DarvisSettingsView: View {
             } label: {
                 Text(SettingsRowTitle.codingTool)
             }
+        } header: {
+            Text("코딩")
         }
-        .onChange(of: conversationModel) { Task { await checkConnections() } }
         if !guest {
-            LocalModelSettings(defaults: defaults) { Task { await checkConnections() } }
+            if !cortexOn {
+                LocalModelSettings(defaults: defaults) { Task { await checkConnections() } }
+            }
             ACPWorkerSettings(defaults: defaults)
         }
         AgentConnectSection(model: AgentConnectModel.shared)
-        Section {
-            Picker(SettingsRowNames.deepReasoning.screen, selection: $deepReasoning) {
-                Text("빠르게 답하기").tag(false)
-                Text("깊게 답하기").tag(true)
-            }
-            .pickerStyle(.segmented)
-            if !guest {
-                Toggle(isOn: $darvisSelf) {
-                    Text(SettingsRowNames.darvisSelf.screen)
-                    Text("모든 대화 · 한 Darvis · 모델 바뀌어도 기억 이어짐")
-                }
-            }
-        }
     }
 
     var listensForOneLanguage: Bool {
@@ -627,8 +672,11 @@ struct ReplyVoicePicker: View {
     let defaults: UserDefaults
     @AppStorage private var selection: String
     @AppStorage private var providerRaw: String
+    @AppStorage private var cortexEnabled: Bool
+    @AppStorage private var cortexURL: String
 
     private var cloudProvider: CloudVoiceProvider? { _ = providerRaw; return CloudVoice.current(defaults) }
+    private var usesCortexAuto: Bool { _ = cortexEnabled; _ = cortexURL; return !DarvisProfile.isGuest && CortexConfig.isEnabled(defaults) }
 
     init(language: String, model: DarvisViewModel, defaults: UserDefaults) {
         self.language = language
@@ -636,13 +684,15 @@ struct ReplyVoicePicker: View {
         self.defaults = defaults
         _selection = AppStorage(wrappedValue: "", ReplyVoices.key(language), store: defaults)
         _providerRaw = AppStorage(wrappedValue: "", CloudVoice.providerKey, store: defaults)
+        _cortexEnabled = AppStorage(CortexConfig.enabledSetting, store: defaults)
+        _cortexURL = AppStorage(wrappedValue: "", CortexConfig.urlKey, store: defaults)
     }
 
     var body: some View {
         let voices = ReplyVoices.choices(for: language)
         HStack(spacing: DarvisSpace.compact.value) {
             Picker(language == "en-US" ? SettingsRowTitle.englishVoice : SettingsRowTitle.koreanVoice, selection: $selection) {
-                Text("자동 · \(voices.first.map(ReplyVoices.label) ?? "기본")").tag("")
+                Text(usesCortexAuto ? "자동 · Cortex (Drama-3)" : "자동 · \(voices.first.map(ReplyVoices.label) ?? "기본")").tag("")
                 Text("Mac 시스템 음성 (Siri 포함)").tag(ReplyVoices.system)
                 if language == "ko-KR" && !DarvisProfile.isGuest {
                     Text("맑고 부드러운 중고음 · Qwen").tag(QwenSpeechOutput.voiceID)
@@ -688,8 +738,10 @@ struct PermissionColumns: View {
     private var columns: [(title: String, locked: Bool, items: [Item])] {
         [("자동", false, [Item(title: "프로젝트 파일 읽기", detail: "읽기 전용")] + rules),
          ("먼저 확인", false, [Item(title: "명령 실행", detail: "10분 안에 답"),
-                              Item(title: "파일 바꾸기", detail: "전체 변경 내용 표시")]),
+                              Item(title: "파일 바꾸기", detail: "전체 변경 내용 표시"),
+                              Item(title: "브라우저 에이전트", detail: "단계별 확인")]),
          ("늘 확인", true, [Item(title: "파일 삭제", detail: "되돌리기 불가"),
+                            Item(title: "Dasks 카드 제어", detail: "지시·보류·우선순위 변경"),
                             Item(title: "메시지 보내기", detail: "규칙으로 변경 불가"),
                             Item(title: "결제", detail: "규칙으로 변경 불가"),
                             Item(title: "비밀번호 입력", detail: "규칙으로 변경 불가")])]

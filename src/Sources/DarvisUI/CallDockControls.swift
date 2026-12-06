@@ -6,6 +6,8 @@ struct CallModeSwitch: View {
     let isWork: Bool
     var compact: Bool = false
     let onToggle: () -> Void
+    @Namespace private var thumbSpace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -16,7 +18,9 @@ struct CallModeSwitch: View {
         .background(Capsule().fill(CallPalette.star.opacity(DarvisOpacity.wash.value)))
         .overlay(Capsule().strokeBorder(CallPalette.line, lineWidth: 1))
         .background {
-            Button("") { onToggle() }
+            Button("") {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : DarvisButtonMotion.release) { onToggle() }
+            }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
                 .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -27,20 +31,28 @@ struct CallModeSwitch: View {
     }
 
     private func segment(title: String, active: Bool, work: Bool) -> some View {
-        let fill: Color = active ? (work ? DarvisTheme.work : CallPalette.accent) : .clear
+        let fill: Color = work ? DarvisTheme.work : CallPalette.accent
         let ink: Color = active ? (work ? DarvisTheme.notchCanvas : CallPalette.onAccent) : CallPalette.silver
         return Button {
-            if !active { onToggle() }
+            if !active {
+                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : DarvisButtonMotion.release) { onToggle() }
+            }
         } label: {
             Text(verbatim: title)
                 .darvisFont(.caption, weight: active ? .semibold : .regular)
                 .foregroundStyle(ink)
                 .darvisPadding(.horizontal, compact ? .compact : .regular)
                 .frame(minHeight: compact ? DarvisSpace.loose.value : DarvisSpace.section.value)
-                .background(Capsule().fill(fill))
+                .background {
+                    if active {
+                        Capsule()
+                            .fill(fill)
+                            .matchedGeometryEffect(id: "call-mode-thumb", in: thumbSpace)
+                    }
+                }
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .accessibilityLabel(work ? "에이전트 작업 모드 켜기" : "일반 통화 모드")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -48,6 +60,7 @@ struct CallModeSwitch: View {
 
 struct CallNotchButton: View {
     let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
@@ -57,14 +70,16 @@ struct CallNotchButton: View {
                 Text("노치로")
                     .darvisFont(.caption, weight: .medium)
             }
-            .foregroundStyle(CallPalette.silver)
+            .foregroundStyle(hovering ? CallPalette.star : CallPalette.silver)
             .darvisPadding(.horizontal, .compact)
             .frame(height: 26) // design-ok:
-            .background(Capsule().fill(CallPalette.star.opacity(DarvisOpacity.wash.value)))
-            .overlay(Capsule().strokeBorder(CallPalette.line, lineWidth: 1))
+            .background(Capsule().fill(CallPalette.star.opacity(hovering ? DarvisOpacity.hover.value : DarvisOpacity.wash.value)))
+            .overlay(Capsule().strokeBorder(hovering ? CallPalette.star.opacity(DarvisOpacity.pressed.value) : CallPalette.line, lineWidth: 1))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
+        .animation(DarvisButtonMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
         .fixedSize()
         .accessibilityLabel("노치로")
         .help("통화를 상단 노치로 올리기")
@@ -126,11 +141,8 @@ struct CallCapsuleDock: View {
                 Image(systemName: "phone.down.fill")
                     .darvisFont(.callout, weight: .semibold)
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 36) // design-ok:
-                    .background(Capsule().fill(CallPalette.red))
-                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisIcon(size: 36, hitWidth: 40, hitHeight: 36, fill: CallPalette.red, capsule: true)) // design-ok:
             .keyboardShortcut(.cancelAction)
             .accessibilityLabel("통화 끝내기")
             .help("통화 끝내기 · esc")
@@ -163,11 +175,8 @@ struct CallCapsuleDock: View {
             Image(systemName: symbol)
                 .darvisFont(.callout, weight: .medium)
                 .foregroundStyle(tint ?? (on ? CallPalette.onAccent : CallPalette.star))
-                .frame(width: 36, height: 36) // design-ok:
-                .background(Circle().fill(on ? CallPalette.accent : .clear))
-                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisIcon(size: 36, hitWidth: 36, hitHeight: 36, active: on, fill: on ? CallPalette.accent : nil)) // design-ok:
         .accessibilityLabel(label)
         .help(label)
     }

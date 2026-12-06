@@ -43,6 +43,7 @@ package enum DarvisLeading: CGFloat, CaseIterable, Sendable {
 }
 
 package enum DarvisTarget {
+    package static let compactMac: CGFloat = 28
     package static let minimum: CGFloat = 44
 }
 
@@ -50,6 +51,8 @@ package enum DarvisOpacity: Double, CaseIterable, Sendable {
     case wash = 0.06
     case edge = 0.08
     case line = 0.12
+    case hover = 0.16
+    case pressed = 0.24
     case disabled = 0.45
     case half = 0.5
     case secondary = 0.6

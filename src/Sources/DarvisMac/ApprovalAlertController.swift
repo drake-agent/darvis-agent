@@ -4,7 +4,7 @@ import DarvisUI
 
 @MainActor final class ApprovalAlertController {
     private var panel: NSPanel?
-    private var hosting: NSHostingView<DarvisApprovalAlert>?
+    private var hosting: ClickThroughHostingView<DarvisApprovalAlert>?
     var isShowing: Bool { panel?.isVisible == true }
 
     func sync(model: DarvisViewModel, panelShowsDecision: Bool, screen: NSScreen?, onOpen: @escaping () -> Void) {
@@ -32,7 +32,7 @@ import DarvisUI
         window.becomesKeyOnlyIfNeeded = true
         window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: DarvisApprovalAlert(model: model, onOpen: onOpen))
+        let host = ClickThroughHostingView(rootView: DarvisApprovalAlert(model: model, onOpen: onOpen))
         host.sizingOptions = [.intrinsicContentSize]
         window.contentView = host
         hosting = host

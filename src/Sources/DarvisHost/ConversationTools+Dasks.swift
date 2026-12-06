@@ -66,6 +66,10 @@ extension ConversationTools {
         do { return try await client.reprioritize(draft, requestID: requestID) } catch { throw DarvisError.unsupported(error.message) }
     }
 
+    public static func dasksHandoffText(_ draft: DasksHandoffDraft, client: DasksBoardClient, requestID: String = UUID().uuidString.lowercased()) async throws -> String {
+        do { return try await client.handoff(draft, requestID: requestID) } catch { throw DarvisError.unsupported(error.message) }
+    }
+
     public static func dasksCreateText(_ draft: DasksDraft, client: DasksBoardClient) async throws -> String {
         try await dasksCreate(draft, client: client).line
     }
@@ -118,7 +122,11 @@ extension ConversationTools {
                   "priority": ["type": "string", "enum": ["p0", "p1", "p2", "p3"], "description": "새 우선순위(p0이 가장 높음)"],
                   "push": ["type": "boolean", "description": "true면 todo 상태의 카드를 레인 맨 앞으로 밀어 선장이 바로 잡게 함"],
                   "pause_card": ["type": "string", "description": "먼저 보류(일시정지)할 현재 실행 중인 카드 id. 교체 없이 우선순위만 바꿀 때는 빈 문자열"],
-                  "note": ["type": "string", "description": "우선순위 변경 사유 메모(한 줄, 500자·1,800바이트 이하). 없으면 빈 문자열"]])
+                  "note": ["type": "string", "description": "우선순위 변경 사유 메모(한 줄, 500자·1,800바이트 이하). 없으면 빈 문자열"]]),
+            tool(DasksHandoffDraft.toolName, "Dasks 카드를 다른 머신(remote-1, remote-2, eve 등)의 에이전트 러너로 넘긴다(hold_machine 지정 + 담당 해제). MacBook을 덮고 나가야 하거나 다른 Mac에서 이어서 돌려야 할 때 쓴다. 에이전트 작업 모드가 켜져 있어야 하며, Mac 화면에 전체 내용을 보여 주고 Alex가 허용해야 실행된다. 결과로 받은 문장을 그대로 말한다.", // copy:prompt
+                 ["card": ["type": "string", "description": "다른 머신으로 넘길 Dasks 카드 id(예: darvis.t-...)"],
+                  "machine": ["type": "string", "enum": DasksHandoffDraft.allowedMachines, "description": "작업을 이어받을 대상 머신(예: remote-1, remote-2, eve)"],
+                  "note": ["type": "string", "description": "인계 메모(한 줄, 500자·1,800바이트 이하). 없으면 빈 문자열"]])
         ]
     }
 
@@ -141,6 +149,12 @@ extension ConversationTools {
                   let pauseCard = object["pause_card"] as? String, let note = object["note"] as? String else { throw invalid(tool) }
             do { return .dasksReprioritize(try DasksPriorityDraft(card: card, priority: priority, push: pushNum.boolValue, pauseCard: pauseCard, note: note)) }
             catch { throw DarvisError.unsupported(error.message) }
+        case DasksHandoffDraft.toolName:
+            guard Set(object.keys) == ["card", "machine", "note"],
+                  let card = object["card"] as? String, let machine = object["machine"] as? String,
+                  let note = object["note"] as? String else { throw invalid(tool) }
+            do { return .dasksHandoff(try DasksHandoffDraft(card: card, machine: machine, note: note)) }
+            catch { throw DarvisError.unsupported(error.message) }
         default:
             throw invalid(tool)
         }
@@ -161,6 +175,9 @@ extension ConversationTools {
         case .dasksReprioritize(let draft):
             shown = draft.shown; token = draft.card
             run = { client, reqID in try await Self.dasksReprioritizeText(draft, client: client, requestID: reqID) }
+        case .dasksHandoff(let draft):
+            shown = draft.shown; token = draft.card
+            run = { client, reqID in try await Self.dasksHandoffText(draft, client: client, requestID: reqID) }
         default:
             return nil
         }

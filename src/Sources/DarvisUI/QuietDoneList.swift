@@ -32,7 +32,7 @@ struct NotchQuietDoneRow: View {
                 .frame(height: Self.height)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
             .accessibilityLabel(Attention.quietRow(quiet.count) + (seen > 0 ? ", " + Attention.seenRow(seen) : ""))
             .accessibilityHint(open ? "목록 닫기" : "목록 열기")
             if open {
@@ -40,7 +40,7 @@ struct NotchQuietDoneRow: View {
                     VStack(spacing: 0) {
                         ForEach(quiet, id: \.id) { task in
                             Button { onOpen(task.id) } label: { row(task) }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
                         }
                     }
                 }

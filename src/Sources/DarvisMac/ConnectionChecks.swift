@@ -40,7 +40,7 @@ struct ConnectionReport {
 }
 
 enum ConnectionItem: String, CaseIterable, Identifiable {
-    case conversation, codex, claude, machine = "studio", whisper, chrome, aside
+    case conversation, codex, claude, cortex, machine = "studio", whisper, chrome, aside
     var id: String { rawValue }
 
     static var visible: [ConnectionItem] {
@@ -48,7 +48,8 @@ enum ConnectionItem: String, CaseIterable, Identifiable {
             return MachineRegistry.machine(for: .localModel) == nil ? [.codex, .claude, .chrome] : [.codex, .claude, .machine, .whisper, .chrome]
         }
         let hasMachine = MachineRegistry.machine(for: .localModel) != nil
-        return allCases.filter { ($0 != .machine || hasMachine) && ($0 != .aside || asideInstalled) }
+        let hasCortex = CortexConfig.isEnabled()
+        return allCases.filter { ($0 != .cortex || hasCortex) && ($0 != .machine || hasMachine) && ($0 != .aside || asideInstalled) }
     }
 
     static var asideInstalled: Bool {
@@ -65,9 +66,10 @@ enum ConnectionItem: String, CaseIterable, Identifiable {
             }
         }
         switch self {
-        case .conversation: return "대화 (\(preferences.conversation.title))"
+        case .conversation: return CortexConfig.autoRouteEnabled() ? "대화 (Cortex 자동)" : "대화 (\(preferences.conversation.title))"
         case .codex: return "Codex 코딩"
         case .claude: return "Claude Code 코딩"
+        case .cortex: return "Cortex"
         case .machine: return MachineRegistry.machine(for: .localModel)?.name ?? "로컬 모델 컴퓨터"
         case .whisper: return "음성 인식 (\(preferences.speech.title))"
         case .chrome: return "Chrome 탭"
@@ -79,6 +81,7 @@ enum ConnectionItem: String, CaseIterable, Identifiable {
         switch self {
         case .conversation: "bubble.left.and.text.bubble.right"
         case .codex, .claude: "chevron.left.forwardslash.chevron.right"
+        case .cortex: "sparkles"
         case .machine: "macstudio"
         case .whisper: "waveform"
         case .chrome: "globe"
@@ -125,9 +128,12 @@ enum ConnectionChecks {
     }
 
     static func speechStatus(_ speech: ModelPreferences.Speech, whisper: Bool, reachable: Bool, macSpeech: ConnectionStatus,
-                             availability: ModelAvailability) -> ConnectionStatus {
+                             availability: ModelAvailability, cortex: CortexHealthProbe.Status? = nil) -> ConnectionStatus {
         switch speech {
         case .remote:
+            if let cortex, cortex.ok && cortex.stt {
+                return .init(state: .ready, detail: "Cortex Qwen3-ASR 준비됨")
+            }
             let name = MachineRegistry.name(for: .localModel)
             return whisper
                 ? .init(state: .ready, detail: "\(name) 받아쓰기 준비됨")
@@ -145,6 +151,10 @@ enum ConnectionChecks {
     static func all(preferences: ModelPreferences = .current) async -> ConnectionReport {
         if DarvisProfile.isGuest { return await guestAll(preferences: preferences) }
         async let machine = machineProbe()
+        async let cortexProbe: CortexHealthProbe.Status? = {
+            guard let base = CortexConfig.baseURL() else { return nil }
+            return await CortexHealthProbe.check(base: base)
+        }()
         var result: [ConnectionItem: ConnectionStatus] = [:]
         let login = codexStatus()
         let claudeState = claudeStatus()
@@ -155,16 +165,24 @@ enum ConnectionChecks {
             return (try? await LocalModels.models(at: base)) != nil
         }()
         let (reachable, whisper, ds4) = await machine
-        let localAnswers = chosenLocal?.isRemote == false ? await addedLocal : ds4
+        let cortex = await cortexProbe
+        let cortexLLM = cortex?.ok == true && cortex?.llm == true
+        let localAnswers = chosenLocal?.isRemote == false ? await addedLocal : (cortexLLM || ds4)
         let macSpeech = macSpeechStatus()
         let availability = ModelAvailability(codex: login.state == .ready, claude: claudeState.state == .ready,
                                              antigravity: agyState.state == .ready, ds4: localAnswers,
-                                             remoteWhisper: reachable, macSpeech: macSpeech.state != .missing)
+                                             remoteWhisper: (cortex?.ok == true && cortex?.stt == true) || reachable,
+                                             macSpeech: macSpeech.state != .missing)
         result[.codex] = login
         result[.claude] = claudeState
-        result[.conversation] = conversationStatus(preferences.conversation, availability: availability, claude: claudeState, antigravity: agyState, reachable: reachable)
+        if let cortex {
+            result[.cortex] = cortex.ok
+                ? .init(state: .ready, detail: cortex.summary)
+                : .init(state: .missing, detail: "끊김 · 설정 → 컴퓨터에서 Cortex 확인")
+        }
+        result[.conversation] = conversationStatus(preferences.conversation, availability: availability, claude: claudeState, antigravity: agyState, reachable: reachable, cortex: cortex)
         result[.machine] = machineStatus(host: MachineRegistry.host(for: .localModel), reachable: reachable, ds4: ds4)
-        result[.whisper] = speechStatus(preferences.speech, whisper: whisper, reachable: reachable, macSpeech: macSpeech, availability: availability)
+        result[.whisper] = speechStatus(preferences.speech, whisper: whisper, reachable: reachable, macSpeech: macSpeech, availability: availability, cortex: cortex)
         result[.chrome] = chrome()
         let aside = await MainActor.run { AsideConnectActions.current() }
         result[.aside] = .init(state: aside == .ready ? .ready : .missing, detail: aside.detail)
@@ -173,7 +191,12 @@ enum ConnectionChecks {
 
     static func conversationStatus(_ choice: ModelPreferences.Conversation, availability: ModelAvailability,
                                    claude: ConnectionStatus, antigravity: ConnectionStatus = .init(state: .missing, detail: "Antigravity CLI(agy) 없음"),
-                                   reachable: Bool) -> ConnectionStatus {
+                                   reachable: Bool, cortex: CortexHealthProbe.Status? = nil) -> ConnectionStatus {
+        if CortexConfig.autoRouteEnabled(), let cortex {
+            return cortex.ok
+                ? .init(state: .ready, detail: "Cortex 자동 모델 선택 · 본체 통합")
+                : .init(state: .off, detail: "Cortex 끊김 · \(choice.title) 대체")
+        }
         let gptCovers = availability.codex ? " · 지금은 GPT가 대신 답함" : ""
         switch choice {
         case .gpt:
@@ -190,6 +213,9 @@ enum ConnectionChecks {
                 : .init(state: .missing, detail: antigravity.detail)
         case .local:
             guard let chosen = LocalModels.selected() else { return .init(state: .missing, detail: "로컬 모델 없음 · 설정 → 모델에서 추가" + gptCovers) }
+            if chosen.isRemote, cortex?.ok == true, cortex?.llm == true {
+                return .init(state: .ready, detail: "Cortex · \(CortexConfig.llmModel()) · 웹은 GPT")
+            }
             if availability.ds4 { return .init(state: .ready, detail: "로컬 모델 \(chosen.name) · 웹은 GPT") }
             if !chosen.isRemote { return .init(state: .missing, detail: "로컬 모델 \(chosen.name) 응답 없음" + gptCovers) }
             return .init(state: .missing, detail: (reachable ? "\(MachineRegistry.name(for: .localModel)) 로컬 모델(DS4) 응답 없음" : "\(MachineRegistry.name(for: .localModel)) 연결 실패") + gptCovers)
@@ -210,6 +236,9 @@ enum ConnectionChecks {
     static let loginNotChecked = "설치됨 · 로그인은 실행할 때 확인"
 
     private static func claudeStatus() -> ConnectionStatus {
+        if !DarvisProfile.isGuest, let remoteHost = RemoteAgentConfig.remoteHost() {
+            return .init(state: .ready, detail: "\(remoteHost) 원격 실행")
+        }
         guard executable("claude") != nil else {
             return .init(state: .missing, detail: DarvisProfile.isGuest
                          ? "Claude Code가 없어요. claude.ai/download의 안내대로 Claude Code를 설치하고 로그인한 뒤 다시 확인을 눌러 주세요."
@@ -248,6 +277,9 @@ enum ConnectionChecks {
     }
 
     private static func codexStatus() -> ConnectionStatus {
+        if !DarvisProfile.isGuest, let remoteHost = RemoteAgentConfig.remoteHost() {
+            return .init(state: .ready, detail: "\(remoteHost) 원격 실행")
+        }
         guard executable("codex") != nil else {
             return .init(state: .missing, detail: DarvisProfile.isGuest
                          ? "ChatGPT 앱이 없어요. chatgpt.com/download에서 설치하고 로그인한 뒤 다시 확인을 눌러 주세요."
