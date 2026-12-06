@@ -19,11 +19,15 @@ func docsKindCheck() async throws {
                                "src/docs/status/today.txt", "scripts/IMPACT_MAP.markdown"]).count == 4,
           "ADR, spec, status and impact names under src and scripts fail")
     let allowed = ["README.md", "AGENTS.md", "CLAUDE.md", "FLAKY.md", "THIRD_PARTY_NOTICES.md", "DARVIS-SOUL.md",
+                   "llms.txt", "llms-full.txt",
                    "design/COPY.md", "design/copy-baseline.tsv", "design/statecharts/README.md",
-                   "design/statecharts/luna-ok-card/report.md", "docs/evals/2026-10-01-x.md", "docs/evidence/a/b.md",
+                   "design/statecharts/luna-ok-card/report.md", "docs/README.md", "docs/tutorials/getting-started.md",
+                   "docs/how-to/connect-coding-agents.md", "docs/reference/index.md",
+                   "docs/explanation/architecture.md", "docs/readme/canvas-pen-route.png",
+                   "docs/evals/2026-10-01-x.md", "docs/evidence/a/b.md",
                    "docs/release/rollback-drill.md", "scripts/tests/fixtures/release_manifest/PROVENANCE.md", "src/Sources/DarvisCore/TaskStatus.swift",
                    "file-length-baseline.txt", ".claude/skills/verify-darvis/SKILL.md", "assets/voice/README.md"]
-    check(DocsKind.violations(allowed).isEmpty, "the root guides, COPY.md, statecharts, docs evals/evidence/release, code and skills pass")
+    check(DocsKind.violations(allowed).isEmpty, "the root guides, COPY.md, statecharts, Diataxis docs, docs evals/evidence/release, code and skills pass")
 
     let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..").standardized
     var command = ChildProcess.Command(executable: URL(fileURLWithPath: "/usr/bin/git"),
@@ -48,7 +52,9 @@ func docsKindCheck() async throws {
 enum DocsKind {
     static let rootGuides: Set<String> = ["README.md", "AGENTS.md", "CLAUDE.md", "FLAKY.md", "THIRD_PARTY_NOTICES.md",
                                           "DARVIS-SOUL.md"]
-    static let docsFolders = ["docs/evals/", "docs/evidence/", "docs/release/"]
+    static let docsRootGuides: Set<String> = ["docs/README.md"]
+    static let docsFolders = ["docs/evals/", "docs/evidence/", "docs/release/", "docs/readme/",
+                              "docs/tutorials/", "docs/how-to/", "docs/reference/", "docs/explanation/"]
     static let designDocs: Set<String> = ["design/COPY.md"]
     static let designFolders = ["design/statecharts/"]
     static let designFolderDocs: Set<String> = ["README.md", "report.md"]
@@ -61,7 +67,7 @@ enum DocsKind {
 
     static func isBanned(_ path: String) -> Bool {
         let ext = (path as NSString).pathExtension.lowercased()
-        if path.hasPrefix("docs/") { return !docsFolders.contains { path.hasPrefix($0) } }
+        if path.hasPrefix("docs/") { return !docsRootGuides.contains(path) && !docsFolders.contains { path.hasPrefix($0) } }
         if !path.contains("/") { return ext == "md" && !rootGuides.contains(path) }
         if path.hasPrefix("design/") {
             guard ext == "md", !designDocs.contains(path) else { return false }
