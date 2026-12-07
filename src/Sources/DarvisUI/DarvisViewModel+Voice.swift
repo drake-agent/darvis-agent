@@ -15,24 +15,7 @@ package enum VoiceOutputOwner: Equatable, Sendable { case idle, speaking, record
 
 extension DarvisViewModel {
     public var voiceState: VoiceState {
-        if dictationTarget != nil {
-            switch talk {
-            case .listening: return .dictating(.capturing)
-            case .finishing, .attachingPictures: return .dictating(.finishing)
-            case .idle, .armed, .preparing: return .dictating(.waiting)
-            }
-        }
-        switch talk {
-        case .preparing: return .preparing
-        case .listening: return .listening
-        case .finishing, .attachingPictures: return .finishing
-        case .idle, .armed:
-            switch voiceOutput {
-            case .idle: return .idle
-            case .speaking: return .speaking
-            case .recordingThought: return .recordingThought
-            }
-        }
+        VoiceReducer.state(talk: talk.phase, dictating: dictationTarget != nil, output: voiceOutput)
     }
 
     public var isListening: Bool {
@@ -48,8 +31,8 @@ extension DarvisViewModel {
     public internal(set) var isSpeaking: Bool {
         get { voiceOutput == .speaking }
         set {
-            if newValue { if voiceOutput == .idle { voiceOutput = .speaking } }
-            else if voiceOutput == .speaking { voiceOutput = .idle }
+            let next = VoiceReducer.speaking(newValue, owner: voiceOutput)
+            if next != voiceOutput { voiceOutput = next }
         }
     }
 
@@ -58,13 +41,12 @@ extension DarvisViewModel {
     public var isRecordingThought: Bool {
         get { voiceOutput == .recordingThought }
         set {
-            if newValue {
-                guard voiceOutput != .recordingThought else { return }
-                voiceOutput = .recordingThought
-                stopSpeaking()
-            } else if voiceOutput == .recordingThought {
-                voiceOutput = .idle
-                scheduleDeferredNotices()
+            let (next, effect) = VoiceReducer.recordingThought(newValue, owner: voiceOutput)
+            if next != voiceOutput { voiceOutput = next }
+            switch effect {
+            case .none: break
+            case .stopSpeaking: stopSpeaking()
+            case .scheduleNotices: scheduleDeferredNotices()
             }
         }
     }
@@ -253,11 +235,7 @@ extension DarvisViewModel {
         if let requestID = tasks.first(where: { $0.id == key })?.requestID { voiceTiming.noteSound(requestID, answer: true) }
         noteSpoken(queuedLines[index].text)
         let text = queuedLines[index].text
-        if let now = spokenNow, now.answer == key, Date().timeIntervalSince(now.startedAt) < 0.15 {
-            spokenNow = SpokenNow(text: now.text + " " + text, answer: key, startedAt: now.startedAt)
-        } else {
-            spokenNow = SpokenNow(text: text, answer: key)
-        }
+        spokenNow = VoiceReducer.lineStarted(text, answer: key, previous: spokenNow, now: Date(), id: UUID())
         queuedLines.removeFirst(index + 1)
         playingAnswer = key
         canMuteSpeech = isSpeaking && speechOutput?.supportsMute == true
@@ -477,9 +455,7 @@ extension DarvisViewModel {
     }
 
     func canAnswerQuestion(_ target: QuestionSpeechTarget) -> Bool {
-        guard let task = tasks.first(where: { $0.id == target.taskID }), task.status == .awaitingInput,
-              let input = task.pendingInput, input.id == target.inputID, input.expiresAt > Date() else { return false }
-        return input.questions.contains { $0.id == target.questionID }
+        VoiceReducer.canAnswer(target, task: tasks.first(where: { $0.id == target.taskID }), now: Date())
     }
 
     private func beginSpeech(answerTarget: QuestionSpeechTarget?, onAnswerText: ((String) -> Void)?, dictate: Bool = false) {
@@ -508,7 +484,7 @@ extension DarvisViewModel {
         busy = .speech
         claimMicrophone()
         speech.onText = { [weak self] text in
-            guard let self, generation == self.speechGeneration else { return }
+            guard let self, VoiceReducer.accepts(generation: generation, current: self.speechGeneration) else { return }
             if let answerTarget, !self.canAnswerQuestion(answerTarget) || !self.isConnected {
                 self.stopListening()
                 return
@@ -519,7 +495,7 @@ extension DarvisViewModel {
             }
         }
         speech.onFinish = { [weak self] text, error in
-            guard let self, generation == self.speechGeneration else {
+            guard let self, VoiceReducer.accepts(generation: generation, current: self.speechGeneration) else {
                 self?.trace("transcript for #\(generation) arrived after it was stopped")
                 return
             }
@@ -565,7 +541,7 @@ extension DarvisViewModel {
                 self.talk = .attachingPictures(pointing)
                 Task { [weak self] in
                     let outcome = await pointing.finish(transcript: text)
-                    guard let self, generation == self.speechGeneration else {
+                    guard let self, VoiceReducer.accepts(generation: generation, current: self.speechGeneration) else {
                         self?.trace("pictures for #\(generation) ready after it was stopped; dropped")
                         pointing.cancel(); return
                     }
@@ -590,10 +566,10 @@ extension DarvisViewModel {
             else { self.errorMessage = "인식한 말 입력창에 남김 · 확인 후 보내기" }
         }
         Task { [weak self] in
-            guard let self, generation == self.speechGeneration, self.isPreparingSpeech else { return }
+            guard let self, VoiceReducer.accepts(generation: generation, current: self.speechGeneration), self.isPreparingSpeech else { return }
             do {
                 try await self.speech.start()
-                guard generation == self.speechGeneration else { return }
+                guard VoiceReducer.accepts(generation: generation, current: self.speechGeneration) else { return }
                 let heard = self.talk.heard
                 let capturing = self.speech.isCapturing || heard != nil
                 self.trace("listening #\(generation): \(capturing)")
@@ -602,7 +578,7 @@ extension DarvisViewModel {
                 guard capturing else { self.stopListening(); return }
                 self.talk = .listening(heard: heard)
             } catch {
-                guard generation == self.speechGeneration else { return }
+                guard VoiceReducer.accepts(generation: generation, current: self.speechGeneration) else { return }
                 self.speechPreparationTiming?.finish(error is CancellationError ? .cancelled : .failed)
                 if !(error is CancellationError) { PhoneHaptics.play(.listenFailed) }
                 self.stopListening()

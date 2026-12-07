@@ -22,9 +22,8 @@ func docsKindCheck() async throws {
                    "llms.txt", "llms-full.txt",
                    "design/COPY.md", "design/DESIGN.md", "design/copy-baseline.tsv", "design/statecharts/README.md",
                    "design/statecharts/luna-ok-card/report.md", "docs/README.md", "docs/tutorials/getting-started.md",
-                   "docs/how-to/connect-coding-agents.md", "docs/reference/index.md",
-                   "docs/explanation/architecture.md", "docs/readme/canvas-pen-route.png",
-                   "docs/evals/2026-10-01-x.md", "docs/evidence/a/b.md",
+                   "docs/how-to/voice-call-and-companion.md", "docs/reference/index.md",
+                   "docs/explanation/architecture.md", "docs/evals/2026-10-01-x.md", "docs/evidence/a/b.md",
                    "docs/release/rollback-drill.md", "scripts/tests/fixtures/release_manifest/PROVENANCE.md", "src/Sources/DarvisCore/TaskStatus.swift",
                    "file-length-baseline.txt", ".claude/skills/verify-darvis/SKILL.md", "assets/voice/README.md"]
     check(DocsKind.violations(allowed).isEmpty, "the root guides, COPY.md, statecharts, Diataxis docs, docs evals/evidence/release, code and skills pass")

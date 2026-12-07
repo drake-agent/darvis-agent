@@ -15,7 +15,7 @@ enum DasksReportBanner {
         return status == .authorized || status == .provisional
     }
 
-    static func post(_ text: String) async {
+    static func post(_ text: String, identifier: String? = nil) async {
         let center = UNUserNotificationCenter.current()
         guard await authorized() else { return }
         let parts = DasksReportBack.banner(text)
@@ -24,6 +24,7 @@ enum DasksReportBanner {
         content.body = parts.body
         content.sound = .default
         content.threadIdentifier = "dasks-report"
-        try? await center.add(UNNotificationRequest(identifier: "dasks-report-\(UUID().uuidString)", content: content, trigger: nil))
+        let requestID = identifier ?? "dasks-report-\(UUID().uuidString)"
+        try? await center.add(UNNotificationRequest(identifier: requestID, content: content, trigger: nil))
     }
 }

@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "paths": [
+    {
+      "id": "approval-and-permission-desk",
+      "name": "Agent approval rules, standing approvals, irreversible action gate, and coding-agent permissions",
+      "ownerFiles": [
+        "src/Sources/DarvisHost/ApprovalRules.swift",
+        "src/Sources/DarvisHost/StandingApproval.swift",
+        "src/Sources/DarvisHost/IrreversibleGate.swift",
+        "src/Sources/DarvisHost/AgentPermissionDesk.swift",
+        "src/Sources/DarvisHost/ClaudePermission.swift",
+        "src/Sources/DarvisCore/CodexApproval.swift"
+      ],
+      "specTest": "scripts/tests/test_golden_paths_lock.py",
+      "invariants": [
+        "Irreversible actions never bypass explicit human approval even when a standing approval exists",
+        "Denied or expired approval requests never execute",
+        "Coding agent commands outside approved permission rules fail closed"
+      ]
+    },
+    {
+      "id": "secret-and-protected-paths",
+      "name": "Secret text filter, protected paths, sealed environment, Keychain, and 1Password broker",
+      "ownerFiles": [
+        "src/Sources/DarvisCore/SecretText.swift",
+        "src/Sources/DarvisCore/SecretTextStrict.swift",
+        "src/Sources/DarvisCore/ProtectedPaths.swift",
+        "src/Sources/DarvisHost/SealedEnvironment.swift",
+        "src/Sources/DarvisHost/OnePasswordBroker.swift",
+        "src/Sources/DarvisCore/KeychainAccess.swift"
+      ],
+      "specTest": "scripts/tests/test_golden_paths_lock.py",
+      "invariants": [
+        "Secret-bearing text and protected paths fail closed before leaving the host or entering agent prompts",
+        "Sealed environments never inherit unallowlisted host secrets"
+      ]
+    },
+    {
+      "id": "paired-phone-transport",
+      "name": "Phone <-> Mac pairing, paired transport auth, host sharing, phone task filtering, and secure forms",
+      "ownerFiles": [
+        "src/Sources/DarvisCore/Pairing.swift",
+        "src/Sources/DarvisCore/PairedTransport.swift",
+        "src/Sources/DarvisCore/PairedComputers.swift",
+        "src/Sources/DarvisHost/HostSharing.swift",
+        "src/Sources/DarvisHost/PhoneTaskFilter.swift",
+        "src/Sources/DarvisHost/SecureFormSession.swift"
+      ],
+      "specTest": "scripts/tests/test_golden_paths_lock.py",
+      "invariants": [
+        "Revoked or unpaired devices cannot authenticate or read tasks",
+        "Filtered or secret-bearing tasks never leak over the phone transport"
+      ]
+    },
+    {
+      "id": "task-and-swarm-persistence",
+      "name": "TaskStore and SwarmStore durable local persistence",
+      "ownerFiles": [
+        "src/Sources/DarvisCore/TaskStore.swift",
+        "src/Sources/DarvisCore/SwarmStore.swift"
+      ],
+      "specTest": "scripts/tests/test_golden_paths_lock.py",
+      "invariants": [
+        "Persisted task and swarm state transitions preserve atomic write integrity"
+      ]
+    }
+  ],
+  "ownerHashes": {
+    "src/Sources/DarvisCore/CodexApproval.swift": "89f0abae064df4d058097e99e3d62e1db9090ea79aa8136dbf41c587d4aef80f",
+    "src/Sources/DarvisCore/KeychainAccess.swift": "7dc218516079bf7e40be2a5bc76c52967ee678c22c4683e1251faf15df8b1cbc",
+    "src/Sources/DarvisCore/PairedComputers.swift": "f07bc879129738c3d129da8c7409ea9083786ce60ffae5fbfa4c1db17fbacbf4",
+    "src/Sources/DarvisCore/PairedTransport.swift": "ae96cdfc4781cca492092e6aa635ee5a4d0909cee890dd041ed348c9603e218b",
+    "src/Sources/DarvisCore/Pairing.swift": "55827aa42b898ae720b5a472a07aa19f9b2170b5b26290093ac36efdd8dfabe9",
+    "src/Sources/DarvisCore/ProtectedPaths.swift": "557082bd601117cd0dc28f23d411df5b5611a680e4fe4d93e5d481dc60fb785b",
+    "src/Sources/DarvisCore/SecretText.swift": "f480f4d904690de02368afc9897d2ac679a7f383a0af5439d185244e4e959874",
+    "src/Sources/DarvisCore/SecretTextStrict.swift": "e6d1f7c83044e10dc2db5961b61e9cb5a5d74071a709196a78f6e1a68493cb98",
+    "src/Sources/DarvisCore/SwarmStore.swift": "2c06af65c5e665f20b975029232119aa3f033b46339dd0aff84758746ce4d2e0",
+    "src/Sources/DarvisCore/TaskStore.swift": "b75f98238907c6f5895377fe4038660c39bde4ff30b8ba335411238a27bd26f7",
+    "src/Sources/DarvisHost/AgentPermissionDesk.swift": "1d8425d1652a92796678744759e92ccf62129be352f1e4beb48ee9386b2157c6",
+    "src/Sources/DarvisHost/ApprovalRules.swift": "4998f40d79d9673db0b9de5c1a1440f47e638dbb10ea8cd14c018be1094eb79a",
+    "src/Sources/DarvisHost/ClaudePermission.swift": "b188153af92fa12dc5761d77b29aed2c0aa7d70497b2b3ae50bf61fe731651e2",
+    "src/Sources/DarvisHost/HostSharing.swift": "5680305f13fbe37ba1c4a38c9420cc05368237f0607195879cdca733981d6597",
+    "src/Sources/DarvisHost/IrreversibleGate.swift": "3179185321edcd753b191af745cbc4f7976847fe063b2d2384609990a6679756",
+    "src/Sources/DarvisHost/OnePasswordBroker.swift": "0957dfb036d2f2aa97c6c54b3cdd9fd5e2629c1a7ee7272c58fdbaf8bb79a386",
+    "src/Sources/DarvisHost/PhoneTaskFilter.swift": "729246ef6b7d028f4658262f97fd741c6cdb077da330c5c372e0b44889b92d4b",
+    "src/Sources/DarvisHost/SealedEnvironment.swift": "81c22b649ba2a3a3b020080edce2520f1993b3d6ae61d87e67bbda3b7365f13a",
+    "src/Sources/DarvisHost/SecureFormSession.swift": "019259e1b5e54f210c68b4b3e42b3e045da9589183f731d382c56ae2309607ac",
+    "src/Sources/DarvisHost/StandingApproval.swift": "a7facc7860dc41fbf31ff7b0883f5cbfb45b6161d30665b68693f301bf4a4ff5"
+  }
+}

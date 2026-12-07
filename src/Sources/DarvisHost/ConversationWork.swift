@@ -74,13 +74,23 @@ public enum ConversationWork {
             case .type(let text): return ("입력", "\(text.count)자 입력")
             case .key(let key): return ("키 누르기", key.rawValue)
             case .openApp(let name): return ("앱 열기", name)
+            case .openAppBackground(let name): return ("백그라운드 앱 열기", name)
             case .readText: return ("화면 글 읽기", "")
             case .readLines(let first, let last): return ("읽기", "\(first)–\(last)줄")
             case .scroll(_, _, let direction, let pages):
                 let arrow = ["up": "↑", "down": "↓", "left": "←", "right": "→"][direction.rawValue] ?? ""
                 return ("스크롤 \(arrow) \(pages == pages.rounded() ? String(Int(pages)) : String(format: "%.1f", pages))", "")
             case .pressElement(let app, _, let title): return ("누르기", [app, title].compactMap { $0 }.joined(separator: " · "))
-            case .listElements(let app): return ("버튼 목록 보기", app ?? "맨 앞 앱")
+            case .pressElementBackground(let app, let index, _, let title, _):
+                let target = title ?? index.map { "#\($0)" } ?? ""
+                return ("누르기", [app, target.isEmpty ? nil : target].compactMap { $0 }.joined(separator: " · "))
+            case .listElements(let app), .listElementsDiff(let app): return ("버튼 목록 보기", app ?? "맨 앞 앱")
+            case .setElementValue(let app, let index, _, let title, let text, _):
+                let field = title ?? index.map { "#\($0)" } ?? "\(text.count)자"
+                return ("백그라운드 입력", [app, field].compactMap { $0 }.joined(separator: " · "))
+            case .waitForElement(let app, let text, let title, _, _, _):
+                let target = title ?? text ?? ""
+                return ("요소 기다리기", [app, target.isEmpty ? nil : target].compactMap { $0 }.joined(separator: " · "))
             case .calendarEvents(let days): return ("일정 보기", "\(days)일")
             case .createEvent(let title, _, _, _): return ("일정 추가", title)
             case .media(let action): return ("재생 조절", "\(action)")
@@ -135,6 +145,8 @@ public enum ConversationWork {
         case .compareAgents(let request): return ("비교 실행", (request.folder as NSString).lastPathComponent)
         case .comparePick(_, let slot): return ("비교 결과 고르기", CompareRun.letter(slot))
         case .pickVariant(let pick): return ("버전 고르기", pick.letter)
+        case .subSession(.list): return ("서브 세션 목록 보기", "")
+        case .subSession(.read(let id, _)): return ("서브 세션 읽기", id)
         case .routine(let request):
             switch request {
             case .create(let routine): return ("루틴 만드는 중", routine.title)
@@ -184,6 +196,15 @@ public enum ConversationWork {
             case .refresh(let page): return ("페이지 새로 고침", page)
             case .save(let page): return ("페이지 저장", page)
             case .reopen(let page, _): return ("페이지 다시 열기", page)
+            }
+        case .instantRun(let request):
+            switch request {
+            case .start(let objective, _, _, _): return ("즉시 실행 시작", objective)
+            case .status: return ("즉시 실행 상태", "")
+            case .resume(_, let taskID, _): return ("즉시 실행 재개", taskID)
+            case .finish(_, .cancel): return ("즉시 실행 중단", "")
+            case .finish(_, .discard): return ("즉시 실행 폐기", "")
+            case .finish(_, .promote(_, let target, _)): return ("즉시 실행 승격", target)
             }
         }
     }

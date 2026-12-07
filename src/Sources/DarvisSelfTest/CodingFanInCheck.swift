@@ -8,7 +8,7 @@ extension SelfTest {
         setbuf(stdout, nil)
         let cases: [(String, (URL) async throws -> Void)] = [
             ("FI-1", fanInWaitsForAll), ("FI-2", fanInOnce), ("FI-3", fanInClosedApp), ("FI-4", fanInOwnCards),
-            ("FI-5", fanInModelLine), ("FI-6", fanInConversationGone), ("FI-7", fanInMixed),
+            ("FI-5", fanInModelLine), ("FI-6", fanInConversationGone), ("FI-7", fanInMixed), ("FI-8", fanInNeedsLook),
         ]
         var failed = 0
         for (name, run) in cases {
@@ -243,5 +243,38 @@ extension SelfTest {
         try require(card.height == ResultCard.summaryHeading + 4 * ResultCard.rowHeight + ResultCard.summaryBottom, "the card grows with its rows")
         let six = CodingFanIn.Group(turn: turn.id, tasks: (1...6).map { TaskRecord(kind: .codex, title: "작업 \($0)", prompt: "작업", target: "Codex", status: .completed) })
         try require(ResultCard.Card(group: six, turnExists: true).rows.count == 6, "a group of six shows all six rows")
+    }
+
+    static func fanInNeedsLook(_ root: URL) async throws {
+        let turnID = UUID()
+        func makeTask(outcome: AgentOutcome? = .succeeded, review: CrossReviewState? = .init(state: .clean),
+                      receipt: WorkReceipt? = WorkReceipt(count: 2, added: 20, removed: 5, paths: ["a.swift"], whole: true)) -> TaskRecord {
+            var task = TaskRecord(kind: .codex, title: "작업", prompt: "작업", target: "Codex", status: .completed)
+            task.dispatchedBy = turnID
+            task.codexPrompt = CodexPromptDraft(original: "작업", text: "작업")
+            task.agentOutcome = outcome
+            task.crossReview = review
+            task.workReceipt = receipt
+            return task
+        }
+        let quiet = CodingFanIn.Group(turn: turnID, tasks: [makeTask(), makeTask()])
+        try require(!CodingFanIn.needsLook(quiet), "all-clean whole small tasks are quiet")
+        let withFinding = CodingFanIn.Group(turn: turnID, tasks: [makeTask(), makeTask(review: .init(state: .findings))])
+        try require(CodingFanIn.needsLook(withFinding), "review findings require look")
+        let withPartial = CodingFanIn.Group(turn: turnID, tasks: [makeTask(review: .init(state: .clean, partial: true))])
+        try require(CodingFanIn.needsLook(withPartial), "partial review requires look")
+        let withFailure = CodingFanIn.Group(turn: turnID, tasks: [makeTask(outcome: .failed)])
+        try require(CodingFanIn.needsLook(withFailure), "failure requires look")
+        let withBig = CodingFanIn.Group(turn: turnID, tasks: [makeTask(receipt: WorkReceipt(count: 10, added: 500, removed: 10, paths: ["a.swift"], whole: true))])
+        try require(CodingFanIn.needsLook(withBig), "big change (>400 lines) requires look")
+        let withUnwhole = CodingFanIn.Group(turn: turnID, tasks: [makeTask(receipt: WorkReceipt(count: 1, added: 5, removed: 0, paths: nil, whole: false))])
+        try require(CodingFanIn.needsLook(withUnwhole), "unwhole receipt requires look")
+        let riskProject = root.appendingPathComponent("risk-proj")
+        try FileManager.default.createDirectory(at: riskProject, withIntermediateDirectories: true)
+        try Data("Secrets/*.swift\n".utf8).write(to: riskProject.appendingPathComponent(Attention.riskFileName))
+        var riskyTask = makeTask(receipt: WorkReceipt(count: 1, added: 5, removed: 1, paths: ["Secrets/Key.swift"], whole: true))
+        riskyTask.projectPath = riskProject.path
+        try require(CodingFanIn.needsLook(CodingFanIn.Group(turn: turnID, tasks: [riskyTask])),
+                    "per-project risk-paths.txt triggers look")
     }
 }

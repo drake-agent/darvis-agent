@@ -7,7 +7,7 @@ import DarvisCore
 
 public struct PhonePairingView: View {
     public enum ToolDestination: Equatable, Sendable {
-        case thoughts, pages, guide
+        case thoughts, pages, browser, guide
     }
 
     @Bindable var pairing: PhonePairing
@@ -412,6 +412,7 @@ public struct PhonePairingView: View {
             if pairing.pages.supports {
                 toolRow("페이지", systemImage: "doc.text", destination: .pages)
             }
+            toolRow("실시간 브라우저", systemImage: "globe", destination: .browser)
             toolRow("사용 가이드", systemImage: "book", destination: .guide)
         }
         .listRowBackground(DarvisTheme.cardFill(for: scheme))
@@ -430,6 +431,7 @@ public struct PhonePairingView: View {
                     switch destination {
                     case .thoughts: pairing.showThoughts = true
                     case .pages: pairing.showPages = true
+                    case .browser: pairing.showBrowser = true
                     case .guide: pairing.showGuide = true
                     }
                 }

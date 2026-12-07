@@ -164,6 +164,8 @@ public actor HostClient: DarvisClient {
     var acpWorkerList: @Sendable () -> [ACPWorker] = { ACPWorkers.all() }
     var fanInChecking = false
     var fanInAgain = false
+    var onContextNote: (@Sendable (UUID) async -> Void)?
+    public func setContextNoteListener(_ listener: (@Sendable (UUID) async -> Void)?) { onContextNote = listener }
     var compareWriter: CompareWriter?
     let irreversible: IrreversibleGate
     var afterApprovalClaimed: (@Sendable () async -> Void)?

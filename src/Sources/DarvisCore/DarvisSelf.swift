@@ -198,15 +198,17 @@ public enum DarvisSelfRules {
 public struct DarvisSelfMaterial: Sendable {
     public struct Turn: Sendable, Equatable {
         public var id: UUID, at: Date, prompt: String, answer: String
-        public init(id: UUID = UUID(), at: Date, prompt: String, answer: String) {
-            self.id = id; self.at = at; self.prompt = prompt; self.answer = answer
+        public var contextNotes: [ConversationMessage]
+        public init(id: UUID = UUID(), at: Date, prompt: String, answer: String, contextNotes: [ConversationMessage] = []) {
+            self.id = id; self.at = at; self.prompt = prompt; self.answer = answer; self.contextNotes = contextNotes
         }
     }
     public var openWork: [String]
     public var goals: [String]
     public var turns: [Turn]
-    public init(openWork: [String] = [], goals: [String] = [], turns: [Turn] = []) {
-        self.openWork = openWork; self.goals = goals; self.turns = turns
+    public var reportNotes: [ConversationMessage]
+    public init(openWork: [String] = [], goals: [String] = [], turns: [Turn] = [], reportNotes: [ConversationMessage] = []) {
+        self.openWork = openWork; self.goals = goals; self.turns = turns; self.reportNotes = reportNotes
     }
 
     public static func openWork(_ records: [TaskRecord], limit: Int = 20) -> [String] {
@@ -220,7 +222,16 @@ public struct DarvisSelfMaterial: Sendable {
     public static func turns(_ records: [TaskRecord], limit: Int = 40) -> [Turn] {
         records.filter { $0.kind == .conversation && $0.status == .completed && !($0.result ?? "").isEmpty }
             .sorted { $0.createdAt < $1.createdAt }.suffix(limit)
-            .map { Turn(id: $0.id, at: $0.createdAt, prompt: $0.prompt, answer: $0.result ?? "") }
+            .map { Turn(id: $0.id, at: $0.createdAt, prompt: $0.prompt, answer: $0.result ?? "", contextNotes: $0.contextNotes ?? []) }
+    }
+
+    public static func reportNotes(_ records: [TaskRecord], limit: Int = 20) -> [ConversationMessage] {
+        var seen = Set<UUID>()
+        let all = records.filter { $0.kind == .conversation }
+            .flatMap { $0.contextNotes ?? [] }
+            .sorted { $0.createdAt < $1.createdAt }
+            .filter { seen.insert($0.id).inserted }
+        return Array(all.suffix(limit))
     }
 }
 
@@ -269,6 +280,22 @@ public enum DarvisSelfCheckpoint {
         var budget = totalChars - first.count
         var kept: [[ConversationMessage]] = []
         let since = state.contextResetAt ?? (resetContext ? generation.startedAt : nil)
+        var seenNoteIDs = Set<UUID>()
+        let allNotes = (material.reportNotes + material.turns.flatMap(\.contextNotes))
+            .filter { note in since.map { note.createdAt >= $0 } ?? true }
+            .sorted { $0.createdAt < $1.createdAt }
+            .filter { seenNoteIDs.insert($0.id).inserted }
+        var keptNotes: [[ConversationMessage]] = []
+        var noteBudget = min(4_000, max(0, budget / 4))
+        for note in allNotes.reversed() {
+            let pair = [ConversationMessage(role: .user, text: CodingFanIn.contextPrompt),
+                        ConversationMessage(id: note.id, role: .assistant, text: clean(note.text, 600))]
+            let size = pair.reduce(0) { $0 + $1.text.count }
+            guard size <= noteBudget else { break }
+            noteBudget -= size
+            budget -= size
+            keptNotes.append(pair)
+        }
         for turn in material.turns.reversed() where since.map({ turn.at >= $0 }) ?? true || turn.id == state.contextResetTurn {
             let pair = [ConversationMessage(role: .user, text: "[" + formatter.string(from: turn.at) + "] " + clean(turn.prompt, promptChars)),
                         ConversationMessage(id: turn.id, role: .assistant, text: clean(turn.answer, answerChars))]
@@ -278,6 +305,7 @@ public enum DarvisSelfCheckpoint {
             kept.append(pair)
         }
         messages += kept.reversed().flatMap { $0 }
+        messages += keptNotes.reversed().flatMap { $0 }
         return messages
     }
 

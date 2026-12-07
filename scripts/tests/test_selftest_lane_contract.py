@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CI_YML = ROOT / ".github/workflows/ci.yml"
 TRACE_ISOLATION = ROOT / "scripts/check-selftest-trace-isolation.sh"
-MODES_SWIFT = ROOT / "src/Sources/DarvisSelfTest/SelfTestModes.swift"
+MODES_SWIFT = sorted((ROOT / "src/Sources/DarvisSelfTest").glob("SelfTestModes*.swift"))
 SELFTEST_SWIFT = ROOT / "src/Sources/DarvisSelfTest/SelfTest.swift"
 
 TAG_LIST = {
@@ -47,7 +47,7 @@ def lane_lists():
 
 
 def table_tags():
-    rows = re.findall(r'SelfTestMode\("(--[\w-]+)",\s*ci:\s*\[([^\]]*)\]', MODES_SWIFT.read_text())
+    rows = re.findall(r'SelfTestMode\("(--[\w-]+)",\s*ci:\s*\[([^\]]*)\]', "\n".join(f.read_text() for f in MODES_SWIFT))
     table = {}
     for flag, tags in rows:
         if flag in table:
@@ -77,7 +77,7 @@ class SelfTestLaneContractTest(unittest.TestCase):
             in_lists = listed.get(mode, set())
             if mode not in table:
                 if mode not in INLINE_WITH_VALUES | UNKNOWN_ON_PURPOSE:
-                    problems.append(f"{mode}: in {sorted(in_lists)} but has no SelfTestModes.swift row")
+                    problems.append(f"{mode}: in {sorted(in_lists)} but has no SelfTestModes*.swift row")
                 continue
             tagged = {TAG_LIST[t] for t in table[mode]}
             if tagged != in_lists:

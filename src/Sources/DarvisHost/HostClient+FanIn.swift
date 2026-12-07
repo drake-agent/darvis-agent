@@ -28,6 +28,7 @@ extension HostClient {
                 guard let write = try await store.summarizeFanIn(turn: group.turn, tasks: group.tasks.map(\.id),
                                                                  line: CodingFanIn.line(group), noteID: noteID, now: now) else { continue }
                 if let chain = write.chain { ConversationChainLedger.shared.answeredOutsideSessions(chain: chain, turnID: noteID) }
+                if let onContextNote { await onContextNote(noteID) }
                 notifyChanged()
             } catch {
                 continue

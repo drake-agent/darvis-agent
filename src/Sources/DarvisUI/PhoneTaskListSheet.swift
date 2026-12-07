@@ -9,6 +9,7 @@ public struct PhoneTaskListSheet: View {
     var showsClose = true
     var onOpenTask: ((UUID) -> Void)?
     var onJumpToTask: ((UUID) -> Void)?
+    var onOpenBrowser: (() -> Void)?
     @Bindable private var dasks = DasksTurnsModel.shared
     @State private var path: [UUID] = []
     @State private var showDasks = false
@@ -16,9 +17,11 @@ public struct PhoneTaskListSheet: View {
     @Environment(\.calendar) private var calendar
 
     public init(model: DarvisViewModel, inbox: AgentInboxModel, onClose: @escaping () -> Void, showsClose: Bool = true,
-                onOpenTask: ((UUID) -> Void)? = nil, onJumpToTask: ((UUID) -> Void)? = nil) {
+                onOpenTask: ((UUID) -> Void)? = nil, onJumpToTask: ((UUID) -> Void)? = nil,
+                onOpenBrowser: (() -> Void)? = nil) {
         self.model = model; self.inbox = inbox; self.onClose = onClose
         self.showsClose = showsClose; self.onOpenTask = onOpenTask; self.onJumpToTask = onJumpToTask
+        self.onOpenBrowser = onOpenBrowser
     }
 
     private var sections: [PhoneTaskList.Section] {
@@ -70,6 +73,15 @@ public struct PhoneTaskListSheet: View {
             .navigationTitle("작업")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if let onOpenBrowser {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("브라우저", systemImage: "globe") {
+                            PhoneHaptics.play(.tap)
+                            onOpenBrowser()
+                        }
+                        .accessibilityLabel("실시간 브라우저 열기")
+                    }
+                }
                 if showsClose { ToolbarItem(placement: .topBarTrailing) {
                     Button("닫기", systemImage: "xmark") { onClose() }
                         .labelStyle(.iconOnly).foregroundStyle(.primary).tint(.primary)

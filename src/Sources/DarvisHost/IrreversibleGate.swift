@@ -151,6 +151,7 @@ extension ConversationTools {
         case .settings(.change): ConversationToolCatalog.irreversibleMark("change_setting")
         case .settings(.undo): ConversationToolCatalog.irreversibleMark("undo_setting")
         case .livePage(.reopen(_, let replace)): ConversationToolCatalog.irreversibleMark("live_page", gated: replace)
+        case .instantRun(.finish(_, let action)): ConversationToolCatalog.irreversibleMark("instant_run_finish", gated: action.isGated)
         case .routine(.delete): ConversationToolCatalog.irreversibleMark("delete_routine")
         case .trigger(.delete): ConversationToolCatalog.irreversibleMark("delete_trigger")
         case .dasksCreate: ConversationToolCatalog.irreversibleMark(DasksDraft.toolName)

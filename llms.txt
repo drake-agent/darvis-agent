@@ -29,7 +29,7 @@
 
 ## Optional
 
-- [README](README.md): Product overview, Quick Start, and visual Call Canvas showcase.
+- [README](README.md): Human-friendly product overview, Quick Start, everyday workflows, "How to Use Darvis Well" tips, and visual Call Canvas showcase.
 - [AGENTS.md](AGENTS.md): Contributor guide, folder map, CI lanes, UI token rules, run-trace workflow, and headless screen capture map.
 - [DARVIS-SOUL.md](DARVIS-SOUL.md): Voice persona, reply structure, and `soul.md` / `darvis.md` runtime rules.
 - [UI Copy Standard](design/COPY.md): Korean UI copy v3 rules, lexicon, width limits, and `--copy-lint` checks.

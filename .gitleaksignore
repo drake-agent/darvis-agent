@@ -1,5 +1,9 @@
 # Synthetic secrets the selftests feed to the redactors (made-up values, not credentials).
 # Written by the export; one fingerprint per finding.
+contract/golden-paths.json:generic-api-key:71
+contract/golden-paths.json:generic-api-key:76
+contract/golden-paths.json:generic-api-key:77
+contract/golden-paths.json:generic-api-key:85
 src/Sources/DarvisHost/AgentPush.swift:generic-api-key:11
 src/Sources/DarvisSelfTest/CallWorkCheck.swift:generic-api-key:12
 src/Sources/DarvisSelfTest/CallWorkCheck.swift:generic-api-key:37

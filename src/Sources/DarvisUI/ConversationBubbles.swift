@@ -62,7 +62,8 @@ struct MessageBubble: View {
                     }
                     .accessibilityHidden(true)
                 }
-                AnswerText(message.text)
+                let cleanedAssistantText = DarvisBrowserHandoffDirective.extract(from: message.text).cleanedText
+                AnswerText(cleanedAssistantText)
                     .equatable()
                     .font(.body)
                     .textSelection(.enabled)
@@ -71,7 +72,7 @@ struct MessageBubble: View {
             .padding(.trailing, 48)  // design-ok:
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Darvis. \(message.text)")
+            .accessibilityLabel("Darvis. \(DarvisBrowserHandoffDirective.extract(from: message.text).cleanedText)")
         case .system:
             Text(verbatim: message.text)
                 .font(.caption)

@@ -365,7 +365,7 @@ public final class DarvisViewModel {
     @ObservationIgnored let voiceTiming = VoiceTurnTiming()
     @ObservationIgnored var speechRelease: (requestID: UUID, at: ContinuousClock.Instant)?
     @ObservationIgnored var callJobHeard: [String: ContinuousClock.Instant] = [:]
-    @ObservationIgnored var heldCallIntakeID: String?
+    @ObservationIgnored var heldCallSlot = CallIntakeReducer.HeldSlot()
     @ObservationIgnored var acknowledgementLineIDs: [UUID: UUID] = [:]
 
     public convenience init(client: (any DarvisClient)? = nil, connectionLabel: String = "연결되지 않음") {

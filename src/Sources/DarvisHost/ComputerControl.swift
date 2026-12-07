@@ -16,11 +16,16 @@ public enum ComputerCall: Sendable, Equatable {
     case type(String)
     case key(ComputerKey)
     case openApp(String)
+    case openAppBackground(String)
     case readText
     case readLines(first: Int, last: Int)
     case scroll(x: Double, y: Double, direction: ScrollDirection, pages: Double)
     case pressElement(app: String?, role: String?, title: String)
+    case pressElementBackground(app: String?, index: Int?, role: String?, title: String?, diff: Bool)
     case listElements(app: String?)
+    case listElementsDiff(app: String?)
+    case setElementValue(app: String?, index: Int?, role: String?, title: String?, text: String, diff: Bool)
+    case waitForElement(app: String?, text: String?, title: String?, role: String?, enabled: Bool?, timeoutSeconds: Double)
     case calendarEvents(days: Int)
     case createEvent(title: String, start: Date, end: Date, notes: String?)
     case media(MediaAction)
@@ -121,6 +126,7 @@ public protocol ComputerDriver: Sendable {
     func pasteKey() async -> UInt16?
     func pasteClipboard(to pid: Int32, key: UInt16) async throws
     func openApp(_ name: String) async throws -> String
+    func openApp(_ name: String, activate: Bool) async throws -> String
     func recognizeText() async throws -> [ScreenTextLine]
     func refineText(_ lines: [ScreenTextLine]) async -> [ScreenTextLine]
     func scroll(at point: CGPoint, direction: ScrollDirection, distance: Double) async throws
@@ -129,6 +135,7 @@ public protocol ComputerDriver: Sendable {
 extension ComputerDriver {
     public func pasteKey() async -> UInt16? { nil }
     public func pasteClipboard(to pid: Int32, key: UInt16) async throws { throw DarvisError.invalidRequest }
+    public func openApp(_ name: String, activate: Bool) async throws -> String { try await openApp(name) }
     public func refineText(_ lines: [ScreenTextLine]) async -> [ScreenTextLine] { lines }
     public func clickReceiver(at point: CGPoint) async -> ClickReceiver { .clear }
     public func guardedClick(_ point: CGPoint) async throws -> ClickReceiver {
@@ -179,9 +186,15 @@ public final class ComputerControl: @unchecked Sendable {
     let deadlines: ComputerDeadlines
     private let typingPause: Duration
     private let lookSettle: Duration
-    private let lock = NSLock()
+    let lock = NSLock()
     private var mapping: ScreenMapping?
     private var lines: [ScreenTextLine] = []
+    struct AXSnapshotRecord: Sendable {
+        let walk: AppWindowElements
+        let listed: [UIElementInfo]
+    }
+    var axSnapshots: [String: AXSnapshotRecord] = [:]
+    let waitPollInterval: Duration
     private var mappingEpoch = 0
     private var linesEpoch = 0
     public let screenLease: ScreenInputLease
@@ -193,13 +206,15 @@ public final class ComputerControl: @unchecked Sendable {
     private let presence: (any MacPresenceDriver)?
 
     public init(driver: any ComputerDriver, presence: (any MacPresenceDriver)? = nil, lease: ScreenInputLease = ScreenInputLease(),
-                typingPause: Duration = .milliseconds(12), lookSettle: Duration = .milliseconds(400), deadlines: ComputerDeadlines = .standard) {
+                typingPause: Duration = .milliseconds(12), lookSettle: Duration = .milliseconds(400),
+                waitPollInterval: Duration = .milliseconds(150), deadlines: ComputerDeadlines = .standard) {
         self.driver = driver
         self.deadlines = deadlines
         self.presence = presence
         self.screenLease = lease
         self.typingPause = typingPause
         self.lookSettle = lookSettle
+        self.waitPollInterval = waitPollInterval
     }
 
     public func setPresenter(_ presenter: (any ComputerPresenter)?) { lock.withLock { self.presenter = presenter } }
@@ -334,7 +349,7 @@ public final class ComputerControl: @unchecked Sendable {
         }
         try checkStop()
         switch call {
-        case .click, .type, .key, .openApp, .scroll, .pressElement, .openFile:
+        case .click, .type, .key, .openApp, .openAppBackground, .scroll, .pressElement, .pressElementBackground, .setElementValue, .openFile:
             if let text = screenLease.inputRefusal(exempt: dictation) { return Outcome(text, success: false) }
         default: break
         }
@@ -445,9 +460,18 @@ public final class ComputerControl: @unchecked Sendable {
             defer { screenLease.release(owner.id) }
             try checkStop()
             try checkLease(lease.epoch)
-            let opened = try await drive(lease.epoch) { [driver] in try await driver.openApp(name) }
+            let opened = try await drive(lease.epoch) { [driver] in try await driver.openApp(name, activate: true) }
             screenLease.touch(owner)
             return Outcome("\(opened) 앱을 열었어요.")
+        case .openAppBackground(let name):
+            let lease = try await takeLease(owner, checkStop: checkStop)
+            if let refused = lease.refusal { return refused }
+            defer { screenLease.release(owner.id) }
+            try checkStop()
+            try checkLease(lease.epoch)
+            let opened = try await drive(lease.epoch) { [driver] in try await driver.openApp(name, activate: false) }
+            screenLease.touch(owner)
+            return Outcome("\(opened) 앱을 백그라운드에서 열었어요(포커스 유지).")
         case .scroll(let x, let y, let direction, let pages):
             if let refused = await accessibilityRefusal() { return refused }
             guard let aim = try target(x, y) else { return Outcome(Self.freshLook, success: false) }
@@ -492,7 +516,8 @@ public final class ComputerControl: @unchecked Sendable {
             await presenter?.focus(region: Self.region(of: chosen), lines: chosen)
             return Outcome("화면에 읽을 영역을 표시했어요. 아래 글을 고치거나 요약하지 말고 그대로 소리 내어 읽으세요.\n"
                            + chosen.map(\.text).joined(separator: "\n"))
-        case .pressElement, .listElements, .calendarEvents, .createEvent, .media, .findFiles, .openFile:
+        case .pressElement, .pressElementBackground, .listElements, .listElementsDiff, .setElementValue, .waitForElement,
+             .calendarEvents, .createEvent, .media, .findFiles, .openFile:
             guard let presence else { return Outcome("이 Mac에서는 이 도구를 쓸 수 없어요.", success: false) }
             let allowed: @Sendable () -> Bool = { [weak self] in
                 guard let self, !Task.isCancelled else { return false }
@@ -516,11 +541,12 @@ public final class ComputerControl: @unchecked Sendable {
                 return Outcome(app.map { "\($0) 앱의 창을 찾지 못했어요." } ?? "맨 앞 창을 찾지 못했어요.", success: false)
             }
             guard !MomentContext.isBlocked(found.app) else { return Outcome("\(found.app.name) 앱의 내용은 다루지 않아요.", success: false) }
-            let listed = found.elements.filter { MacPresence.isListed($0.role) }.prefix(MacPresence.listLimit)
+            let listed = Array(found.elements.filter { MacPresence.isListed($0.role) }.prefix(MacPresence.listLimit))
+            storeAXSnapshot(found, listed: listed)
             guard !listed.isEmpty else {
                 return Outcome("\(found.app.name) 창에서 누를 수 있는 요소를 찾지 못했어요. 캔버스나 웹 화면이면 look_at_screen과 click을 쓰세요.", success: false)
             }
-            return Outcome("\(found.app.name) 맨 앞 창의 요소 \(listed.count)개예요(역할 · 이름).\n" + MacPresence.describe(Array(listed)))
+            return Outcome("\(found.app.name) 맨 앞 창의 요소 \(listed.count)개예요(번호 · 역할 · 이름).\n" + MacPresence.describe(listed))
         case .pressElement(let app, let role, let title):
             guard await presence.accessibilityTrusted() else { return Outcome(Self.accessibilityMissing, success: false) }
             guard let found = await presence.windowElements(app: app, limit: 600) else {
@@ -535,10 +561,12 @@ public final class ComputerControl: @unchecked Sendable {
             guard element.enabled else { return Outcome("'\(element.title)'은(는) 지금 꺼져 있어 누를 수 없어요.", success: false) }
             if let refused = Self.pressRefusal(element, in: found) { return Outcome(refused, success: false) }
             let sends = Self.isSendControl([ComputerElement(role: element.role, texts: element.allTexts)])
+            let safeGateTitle = MacPresence.safeElementTitle(element)
+            let isMaskedTitle = element.title == SecretText.Strict.hiddenLine || safeGateTitle == SecretText.Strict.hiddenLine
             if MacPresence.needsApproval(element) || sends,
-               let refused = try await gate("앱 버튼 누르기: \(found.app.name) · \(CallApproval.gateText(element.title))", confirm: confirm, window: window,
+               let refused = try await gate("앱 버튼 누르기: \(found.app.name) · \(CallApproval.gateText(safeGateTitle))", confirm: confirm, window: window,
                                             owner: owner,
-                                            standing: CallApproval.binding(action: "press", bundleID: found.app.bundleID, label: element.title),
+                                            standing: isMaskedTitle ? nil : CallApproval.binding(action: "press", bundleID: found.app.bundleID, label: element.title),
                                             irreversible: ConversationToolCatalog.irreversibleMark("press_element", gated: sends)) {
                 return refused
             }
@@ -606,6 +634,9 @@ public final class ComputerControl: @unchecked Sendable {
             try await presence.open(hit.path)
             screenLease.touch(owner)
             return Outcome("열었어요: \(hit.path.replacingOccurrences(of: home, with: "~", options: .anchored))")
+        case .listElementsDiff, .pressElementBackground, .setElementValue, .waitForElement:
+            return try await performBackgroundAX(call, presence: presence, confirm: confirm, window: window, owner: owner,
+                                                 checkStop: checkStop, checkLease: checkLease, stillAllowed: stillAllowed)
         default:
             throw DarvisError.invalidRequest
         }
@@ -648,7 +679,7 @@ public final class ComputerControl: @unchecked Sendable {
         return stored && epoch != screenLease.epoch
     }
 
-    private func takeLease(_ owner: ScreenWorkOwner, exempt: Bool = false, checkStop: () throws -> Void) async throws -> (epoch: Int, refusal: Outcome?) {
+    func takeLease(_ owner: ScreenWorkOwner, exempt: Bool = false, checkStop: () throws -> Void) async throws -> (epoch: Int, refusal: Outcome?) {
         try checkStop()
         switch await screenLease.acquire(owner, exempt: exempt) {
         case .granted(let epoch): return (epoch, nil)
@@ -673,8 +704,8 @@ public final class ComputerControl: @unchecked Sendable {
         return Outcome("앱을 조작하려면 Darvis의 손쉬운 사용 권한이 필요해요. 열린 설정에서 Darvis를 켜 주세요.", success: false)
     }
 
-    private func gate(_ command: String, confirm: Confirm?, window: TimeInterval, owner: ScreenWorkOwner, standing: String? = nil,
-                      irreversible: String? = nil) async throws -> Outcome? {
+    func gate(_ command: String, confirm: Confirm?, window: TimeInterval, owner: ScreenWorkOwner, standing: String? = nil,
+              irreversible: String? = nil) async throws -> Outcome? {
         let mark = irreversible.flatMap { ConversationToolCatalog.irreversibleMark($0) }
         let readable = String(String.UnicodeScalarView(command.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0) && !(0x202A...0x202E).contains($0.value) && !(0x2066...0x2069).contains($0.value)

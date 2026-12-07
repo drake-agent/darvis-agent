@@ -8,7 +8,7 @@ extension SelfTest {
                                                  "dasks_stop_card", "dasks_reprioritize", "dasks_handoff", "dasks_triage_batch", "dispatch_coding",
                                                  "coding_followup", "coding_stop", "coding_handoff", "t3_dispatch", "grokbot_send",
                                                  "compare_agents", "compare_pick"]
-    static let irreversibleWhenGated: Set<String> = ["live_page", "click", "press_element", "press_key", "type_text"]
+    static let irreversibleWhenGated: Set<String> = ["live_page", "instant_run_finish", "click", "press_element", "set_element_value", "press_key", "type_text"]
 
     static func irreversibleGateCheck() async throws {
         setbuf(stdout, nil)

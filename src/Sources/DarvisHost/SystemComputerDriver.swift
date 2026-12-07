@@ -303,11 +303,19 @@ public struct SystemComputerDriver: ComputerDriver {
     }
 
     public func openApp(_ name: String) async throws -> String {
+        try await openApp(name, activate: true)
+    }
+
+    public func openApp(_ name: String, activate: Bool) async throws -> String {
         guard let url = Self.findApp(name) else { throw DarvisError.unsupported("\(name) 앱을 찾지 못했어요.") } // copy:prompt
+        try Task.checkCancellation()
+        try ScreenPostGate.allow()
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
+        configuration.activates = activate
         let running = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        await Self.bringForward(running.processIdentifier)
+        if activate {
+            await Self.bringForward(running.processIdentifier)
+        }
         return Self.displayName(url)
     }
 

@@ -1,0 +1,35 @@
+import Foundation
+
+extension SelfTest {
+    @MainActor static let modeSlot11: [SelfTestMode] = [
+        SelfTestMode("--migration-preparation", ci: [.pinsC]) { try await migrationPreparationCheck() },
+        SelfTestMode("--migration-drain", ci: [.pinsC]) { try await migrationDrainCheck() },
+        SelfTestMode("--secret-diff", ci: [.laneE]) { try await secretDiffCheck() },
+        SelfTestMode("--phone-secret-urls", ci: [.laneE]) { try await phoneSecretURLCheck() },
+        SelfTestMode("--phone-secret", ci: [.laneE]) { try await phoneSecretCheck() },
+        SelfTestMode("--courier-relay", ci: [.laneE]) { try await courierRelayCheck() },
+        SelfTestMode("--courier-keys", ci: [.laneE]) { try await courierKeysCheck() },
+        SelfTestMode("--courier-crypto", ci: [.laneE]) { try courierCryptoCheck() },
+        SelfTestMode("--approval-race", ci: [.laneE]) { try await approvalRaceCheck() },
+        SelfTestMode("--process-log", ci: [.laneE]) { try await processLogCheck() },
+        SelfTestMode("--process-group", ci: [.laneE]) { try await processGroupCheck() },
+        SelfTestMode("--luna-stop-overlap", ci: []) { try await lunaStopOverlapCheck() },
+        SelfTestMode("--chat-env", ci: [.laneE]) { try await chatEnvCheck() },
+        SelfTestMode("--pasteboard", ci: [.laneD]) { try pasteboardCheck() },
+        SelfTestMode("--process", ci: [.laneE]) { try await processCheck() },
+        SelfTestMode("--ds4-conversation", ci: [.laneE]) { try await ds4ConversationCheck(); try await lunaFirstCheck() },
+        SelfTestMode("--voice-route", ci: [.laneE]) { try await MainActor.run { try voiceRouteCheck() } },
+        SelfTestMode("--conversation-engine-state", ci: [.laneE]) { try await conversationEngineStateCheck() },
+        SelfTestMode("--text-grab-history-damage", ci: [.laneE]) { try textGrabHistoryDamageCheck() },
+        SelfTestMode("--store-read-failure", ci: [.pinsC]) { try await storeReadFailureCheck() },
+        SelfTestMode("--text-grab-clipboard", ci: [.laneD]) { try textGrabClipboardCheck() },
+        SelfTestMode("--keep-awake", ci: [.laneD]) { try await keepAwakeCheck() },
+        SelfTestMode("--text-grab", ci: [.laneE]) { try textGrabCheck() },
+        SelfTestMode("--addressee", ci: [.laneB, .traceIsolation]) { try await addresseeCheck() },
+        SelfTestMode("--hands-free-file", ci: [.laneE]) { try await handsFreeFileCheck() },
+        SelfTestMode("--call-echo", ci: [.laneB]) { try await callEchoCheck() },
+        SelfTestMode("--config-change-wait", ci: []) { try await configurationChangeWaitCheck() },
+        SelfTestMode("--hands-free", ci: [.laneB, .traceIsolation]) { try callEchoUnitCheck(); try await handsFreeCheck(); try await configurationChangeWaitCheck() },
+        SelfTestMode("--call-short-answer", ci: [.laneB]) { try await callShortAnswerCheck() },
+    ]
+}

@@ -159,6 +159,7 @@ struct DarvisPhoneApp: App {
                         switch destination {
                         case .thoughts: pairing.showThoughts = true
                         case .pages: pairing.showPages = true
+                        case .browser: pairing.showBrowser = true
                         case .guide: pairing.showGuide = true
                         }
                     }
@@ -170,6 +171,10 @@ struct DarvisPhoneApp: App {
                     PhoneTaskListSheet(model: pairing.model, inbox: agentInbox, onClose: { showTaskList = false },
                                        onJumpToTask: { id in
                                            jumpToTaskRequest = ConversationScrollRequest(taskID: id, serial: (jumpToTaskRequest?.serial ?? 0) + 1)
+                                       },
+                                       onOpenBrowser: {
+                                           showTaskList = false
+                                           pairing.showBrowser = true
                                        }).phoneTheme()
                 }
                 .fullScreenCover(isPresented: $pairing.showThoughts) {
@@ -177,6 +182,9 @@ struct DarvisPhoneApp: App {
                 }
                 .fullScreenCover(isPresented: $pairing.showPages) {
                     PhonePagesView(pages: pairing.pages, onClose: { pairing.showPages = false }).phoneTheme()
+                }
+                .fullScreenCover(isPresented: $pairing.showBrowser) {
+                    PhoneLiveBrowserView(browser: pairing.browser, onClose: { pairing.showBrowser = false }).phoneTheme()
                 }
                 .fullScreenCover(isPresented: $pairing.showGuide, onDismiss: { pairing.flushPendingPresentation() }) {
                     PhoneUsageGuideView(onClose: {

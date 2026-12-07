@@ -446,7 +446,7 @@ struct NotchPanelContent: View {
     private var motionReduced: Bool { reduceMotion || forceReduceMotion }
     private var looksFollowMotion: Bool { !motionReduced && controller.choreographyEnabled }
 
-    private var panelStack: some View {
+    var body: some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: NotchStage.topSpacerHeight(minimal: controller.isMinimal, topClearance: controller.headerTop,
                                                                 minimalTopClearance: controller.minimalTopClearance))
@@ -506,10 +506,6 @@ struct NotchPanelContent: View {
                    value: controller.expandedHeight)
         .animation(motionReduced ? nil : NotchChoreo.pressAnimation(pressed: controller.choreoStage == .press), value: controller.choreoStage)
         .frame(width: controller.expandedSize.width, height: controller.expandedSize.height, alignment: .top)
-    }
-
-    private var panelWithOverlays: some View {
-        panelStack
         .overlay(alignment: .top) {
             NotchListeningGlow(listening: model.isListening && model.answerSpeechTarget == nil && !controller.isExpanded,
                                width: max(280, controller.size.width * 1.7))
@@ -541,10 +537,6 @@ struct NotchPanelContent: View {
         .environment(\.darvisNotch, true)
         .environment(\.darvisNotchReducedMotion, forceReduceMotion)
         .environment(\.darvisReducedTransparency, CommandLine.arguments.contains("--reduce-transparency"))
-    }
-
-    var body: some View {
-        panelWithOverlays
         .onChange(of: minimizeIdle) { _, value in controller.setMinimizesWhenIdle(value) }
         .onChange(of: hideFromCapture) { _, _ in controller.applyCaptureVisibility() }
         .onChange(of: model.responsePhase) { _, _ in controller.responsePhaseChanged() }

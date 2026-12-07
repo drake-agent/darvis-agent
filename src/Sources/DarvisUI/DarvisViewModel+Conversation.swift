@@ -715,8 +715,8 @@ extension DarvisViewModel {
 
     public func decideApproval(task: TaskRecord, decision: CodexApprovalDecision, spoken: Bool = false, wholeDraft: Bool = false) {
         guard !isBusy, !isDemo, isTalkQuiet, isConnected, let client,
-              let current = tasks.first(where: { $0.id == task.id }), current.status == .awaitingApproval,
-              let approval = current.pendingApproval, approval.expiresAt > Date() else { return }
+              let current = tasks.first(where: { $0.id == task.id }),
+              let approval = ConversationReducer.openApproval(current, now: Date()) else { return }
         guard let stamp = approval.proposalDigest, !stamp.isEmpty else {
             errorMessage = Self.unstampedMacLine
             refresh()

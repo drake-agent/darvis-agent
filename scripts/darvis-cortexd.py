@@ -31,7 +31,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 import numpy as np
@@ -334,6 +334,174 @@ def float_to_pcm16_24k(audio: np.ndarray, src_sr: int) -> bytes:
 MLX_GPU_LOCK = threading.Lock()
 
 
+@dataclass(frozen=True)
+class RouteRequest:
+    prompt: str
+    has_images: bool = False
+    force_llm: bool = False
+    active_jobs: Any = field(default_factory=list)
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> RouteRequest:
+        return cls(
+            prompt=str(body.get("prompt", "")).strip(),
+            has_images=bool(body.get("has_images", False)),
+            force_llm=bool(body.get("force_llm", False)),
+            active_jobs=body.get("active_jobs") or [],
+        )
+
+
+@dataclass(frozen=True)
+class FrontdeskRequest:
+    system: str
+    prompt: str
+    max_tokens: int = 160
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> FrontdeskRequest:
+        return cls(
+            system=str(body.get("system", "")).strip(),
+            prompt=str(body.get("prompt", "")).strip(),
+            max_tokens=int(body.get("max_tokens", 160)),
+        )
+
+
+@dataclass(frozen=True)
+class SynthesizeRequest:
+    prompt: str
+    answers: list[Any]
+    voice: bool = False
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> SynthesizeRequest:
+        answers = body.get("answers") or []
+        return cls(
+            prompt=str(body.get("prompt", "")).strip(),
+            answers=answers if isinstance(answers, list) else [],
+            voice=bool(body.get("voice", False)),
+        )
+
+
+@dataclass(frozen=True)
+class PrefillRequest:
+    partial: str
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> PrefillRequest:
+        return cls(partial=str(body.get("partial", "")).strip())
+
+
+@dataclass(frozen=True)
+class AmbientPushRequest:
+    topic: str
+    event: str
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> AmbientPushRequest:
+        topic = re.sub(r"[^a-z0-9_-]+", "", str(body.get("topic", "urgent")).lower()) or "urgent"
+        return cls(topic=topic, event=str(body.get("event", "")).strip()[:2000])
+
+
+@dataclass(frozen=True)
+class AmbientQueryRequest:
+    prompt: str
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> AmbientQueryRequest:
+        return cls(prompt=str(body.get("prompt", "")).strip())
+
+
+TTS_MAX_TEXT_CHARS = 2000
+
+
+@dataclass(frozen=True)
+class TTSRequest:
+    """One TTS ask. `background` jobs (prefetch/offline) never take a foreground generation."""
+
+    text: str
+    emotion: Optional[str] = None
+    voice: Optional[str] = None
+    background: bool = False
+
+    @classmethod
+    def parse_http(cls, body: dict[str, Any]) -> tuple[Optional[TTSRequest], Optional[str]]:
+        """Returns (request, None) or (None, error) with the exact 400 error strings clients already handle."""
+        raw_text = body.get("text", "")
+        emotion = body.get("emotion")
+        voice = body.get("voice")
+        if not isinstance(raw_text, str):
+            return None, "invalid text"
+        text = raw_text.strip()
+        if not text or len(text) > TTS_MAX_TEXT_CHARS:
+            return None, "invalid text"
+        if emotion is not None and not isinstance(emotion, str):
+            return None, "invalid emotion"
+        if voice is not None and not isinstance(voice, str):
+            return None, "invalid voice"
+        return cls(text=text, emotion=emotion, voice=voice, background=bool(body.get("background", False))), None
+
+    @classmethod
+    def from_ws(cls, msg: dict[str, Any]) -> TTSRequest:
+        return cls(text=str(msg.get("text", "")).strip(), emotion=msg.get("emotion"))
+
+
+class TTSGenerationCounter:
+    """Monotonic foreground generation number. Starting a foreground job bumps it, which preempts every older
+    foreground job at its next chunk boundary. Background jobs never bump it and are never preempted by it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._value = 0
+
+    def bump(self) -> int:
+        with self._lock:
+            self._value += 1
+            return self._value
+
+    @property
+    def current(self) -> int:
+        with self._lock:
+            return self._value
+
+    def is_current(self, gen: Optional[int]) -> bool:
+        if gen is None:
+            return True
+        with self._lock:
+            return self._value == gen
+
+
+@dataclass
+class TTSGenerationToken:
+    """Per-job stop signal: an explicit cancel (client gone, WS `cancel`) or, for foreground jobs, a newer
+    foreground generation. `gen is None` marks a background job."""
+
+    counter: TTSGenerationCounter
+    gen: Optional[int]
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    @classmethod
+    def foreground(cls, counter: TTSGenerationCounter) -> TTSGenerationToken:
+        return cls(counter=counter, gen=counter.bump())
+
+    @classmethod
+    def background(cls, counter: TTSGenerationCounter) -> TTSGenerationToken:
+        return cls(counter=counter, gen=None)
+
+    @property
+    def is_background(self) -> bool:
+        return self.gen is None
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+
+    @property
+    def stopped(self) -> bool:
+        return self.cancel_event.is_set() or not self.counter.is_current(self.gen)
+
+
+PCMQueueItem = tuple[Optional[bytes], bool]
+
+
 class DramaTTSEngine:
     def __init__(self, model_id: str) -> None:
         self.model_id = model_id
@@ -342,8 +510,7 @@ class DramaTTSEngine:
         self.loaded = False
         self.load_seconds = 0.0
         self.error: Optional[str] = None
-        self._gen_lock = threading.Lock()
-        self._generation = 0
+        self.generations = TTSGenerationCounter()
 
     def load_and_warmup(self) -> None:
         t0 = time.perf_counter()
@@ -376,14 +543,20 @@ class DramaTTSEngine:
             print(f"[cortexd] TTS load failed: {self.error}", flush=True)
             traceback.print_exc()
 
+    def foreground_token(self) -> TTSGenerationToken:
+        return TTSGenerationToken.foreground(self.generations)
+
+    def background_token(self) -> TTSGenerationToken:
+        return TTSGenerationToken.background(self.generations)
+
+    def token_for(self, request: TTSRequest) -> TTSGenerationToken:
+        return self.background_token() if request.background else self.foreground_token()
+
     def next_generation(self) -> int:
-        with self._gen_lock:
-            self._generation += 1
-            return self._generation
+        return self.generations.bump()
 
     def is_current(self, gen: int) -> bool:
-        with self._gen_lock:
-            return self._generation == gen
+        return self.generations.is_current(gen)
 
     def resolve_voice_ref(self, voice: Optional[str]) -> tuple[Optional[str], Optional[str]]:
         name = (voice or "").strip()
@@ -396,7 +569,8 @@ class DramaTTSEngine:
                     ref_txt: Optional[str] = None
                     if txt_path.startswith(root + os.sep) and os.path.isfile(txt_path):
                         try:
-                            ref_txt = open(txt_path, encoding="utf-8", errors="replace").read().strip() or None
+                            with open(txt_path, encoding="utf-8", errors="replace") as fh:
+                                ref_txt = fh.read().strip() or None
                         except OSError:
                             ref_txt = None
                     return candidate, ref_txt
@@ -404,54 +578,78 @@ class DramaTTSEngine:
             return TTS_REF_AUDIO, TTS_REF_TEXT
         return None, None
 
+    def generate_kwargs(self, voice: Optional[str]) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "stream": True,
+            "streaming_interval": TTS_STREAMING_INTERVAL,
+            "first_chunk_frames": TTS_FIRST_CHUNK_FRAMES,
+        }
+        ref_audio, ref_text = self.resolve_voice_ref(voice)
+        if ref_audio:
+            kwargs["ref_audio"] = ref_audio
+            if ref_text:
+                kwargs["ref_text"] = ref_text
+        return kwargs
+
+    def chunk_to_pcm(self, chunk: Any) -> bytes:
+        """One model chunk -> 24 kHz mono Int16 PCM (b"" when the chunk carries no audio)."""
+        arr = getattr(chunk, "audio", None)
+        if arr is None:
+            return b""
+        np_audio = np.array(arr, dtype=np.float32).reshape(-1)
+        if len(np_audio) == 0:
+            return b""
+        sr = int(getattr(chunk, "sample_rate", self.sample_rate) or self.sample_rate)
+        return float_to_pcm16_24k(np_audio, sr)
+
     def stream_into_queue(
         self,
         text: str,
         emotion: Optional[str],
-        gen: Optional[int],
-        cancel_event: threading.Event,
+        token: TTSGenerationToken,
         loop: asyncio.AbstractEventLoop,
-        queue: asyncio.Queue[tuple[Optional[bytes], bool]],
+        queue: asyncio.Queue[PCMQueueItem],
         voice: Optional[str] = None,
     ) -> None:
+        """Producer thread body. Always ends with exactly one (None, completed) marker; `completed` is True only
+        when the model ran to its end without a cancel or a newer foreground generation."""
         completed = False
         try:
             if not self.loaded or self.model is None:
                 return
             prefix = EMOTION_TAGS.get((emotion or "").strip().lower(), "")
             spoken = f"{prefix}{text.strip()}"
-            kwargs: dict[str, Any] = {
-                "stream": True,
-                "streaming_interval": TTS_STREAMING_INTERVAL,
-                "first_chunk_frames": TTS_FIRST_CHUNK_FRAMES,
-            }
-            ref_audio, ref_text = self.resolve_voice_ref(voice)
-            if ref_audio:
-                kwargs["ref_audio"] = ref_audio
-                if ref_text:
-                    kwargs["ref_text"] = ref_text
+            kwargs = self.generate_kwargs(voice)
 
             with MLX_GPU_LOCK:
-                if cancel_event.is_set() or (gen is not None and not self.is_current(gen)):
+                if token.stopped:
                     return
                 for chunk in self.model.generate(text=spoken, **kwargs):
-                    if cancel_event.is_set() or (gen is not None and not self.is_current(gen)):
+                    if token.stopped:
                         return
-                    arr = getattr(chunk, "audio", None)
-                    if arr is None:
-                        continue
-                    np_audio = np.array(arr, dtype=np.float32).reshape(-1)
-                    if len(np_audio) == 0:
-                        continue
-                    sr = int(getattr(chunk, "sample_rate", self.sample_rate) or self.sample_rate)
-                    pcm = float_to_pcm16_24k(np_audio, sr)
+                    pcm = self.chunk_to_pcm(chunk)
                     if pcm:
                         loop.call_soon_threadsafe(queue.put_nowait, (pcm, False))
-                completed = True
+                completed = not token.stopped
         except Exception as exc:
             print(f"[cortexd] TTS error: {exc!r}", flush=True)
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, (None, completed))
+
+    def start_stream(
+        self,
+        request: TTSRequest,
+        token: TTSGenerationToken,
+        loop: asyncio.AbstractEventLoop,
+    ) -> asyncio.Queue[PCMQueueItem]:
+        """Starts the producer thread and returns the queue it fills."""
+        queue: asyncio.Queue[PCMQueueItem] = asyncio.Queue()
+        threading.Thread(
+            target=self.stream_into_queue,
+            args=(request.text, request.emotion, token, loop, queue, request.voice),
+            daemon=True,
+        ).start()
+        return queue
 
 
 class QwenSTTEngine:
@@ -553,20 +751,17 @@ async def llm_complete(
 
 async def handle_route(state: CortexState, body: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
-    prompt = str(body.get("prompt", "")).strip()
-    has_images = bool(body.get("has_images", False))
-    force_llm = bool(body.get("force_llm", False))
+    req = RouteRequest.from_body(body)
 
-    if not force_llm:
-        fast = fast_route(prompt, has_images=has_images)
+    if not req.force_llm:
+        fast = fast_route(req.prompt, has_images=req.has_images)
         if fast is not None:
             fast["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             return fast
 
-    active_jobs = body.get("active_jobs") or []
-    user_msg = prompt
-    if active_jobs:
-        user_msg = f"[진행 중 작업: {json.dumps(active_jobs, ensure_ascii=False)}]\n요청: {prompt}"
+    user_msg = req.prompt
+    if req.active_jobs:
+        user_msg = f"[진행 중 작업: {json.dumps(req.active_jobs, ensure_ascii=False)}]\n요청: {req.prompt}"
     try:
         raw = await llm_complete(
             state.http,
@@ -589,18 +784,16 @@ async def handle_route(state: CortexState, body: dict[str, Any]) -> dict[str, An
 
 async def handle_frontdesk(state: CortexState, body: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
-    system = str(body.get("system", "")).strip()
-    prompt = str(body.get("prompt", "")).strip()
-    max_tokens = int(body.get("max_tokens", 160))
-    if not system or not prompt:
+    req = FrontdeskRequest.from_body(body)
+    if not req.system or not req.prompt:
         return {"error": "missing system or prompt", "latency_ms": 0.0}
     raw = await llm_complete(
         state.http,
         LLM_BASE,
         LLM_MODEL,
-        system,
-        prompt,
-        max_tokens=max_tokens,
+        req.system,
+        req.prompt,
+        max_tokens=req.max_tokens,
         timeout=2.5,
         json_object=True,
     )
@@ -617,13 +810,13 @@ async def handle_frontdesk(state: CortexState, body: dict[str, Any]) -> dict[str
 
 async def handle_synthesize(state: CortexState, body: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
-    prompt = str(body.get("prompt", "")).strip()
-    answers = body.get("answers") or []
-    voice = bool(body.get("voice", False))
-    if not prompt or not isinstance(answers, list) or not answers:
+    req = SynthesizeRequest.from_body(body)
+    if not req.prompt or not req.answers:
         return {"error": "missing prompt or answers", "latency_ms": 0.0}
+    voice = req.voice
+    prompt = req.prompt
     blocks = []
-    for i, item in enumerate(answers[:3], 1):
+    for i, item in enumerate(req.answers[:3], 1):
         txt = str(item.get("text", "")).strip()[:3000] if isinstance(item, dict) else str(item)[:3000]
         if txt:
             blocks.append(f"[분석 {i}]\n{txt}")
@@ -643,7 +836,7 @@ async def handle_synthesize(state: CortexState, body: dict[str, Any]) -> dict[st
 
 async def handle_prefill(state: CortexState, body: dict[str, Any]) -> dict[str, Any]:
     """Speculatively warms Qwen4's KV prefix cache while the user is still talking (Phase 2)."""
-    partial = str(body.get("partial", "")).strip()
+    partial = PrefillRequest.from_body(body).partial
     now = time.monotonic()
     if len(partial) < 4 or state.prefill_inflight or (partial == state.last_prefill_text and now - state.last_prefill_at < 2.0):
         return {"ok": True, "skipped": True}
@@ -674,8 +867,8 @@ async def handle_prefill(state: CortexState, body: dict[str, Any]) -> dict[str, 
 async def handle_ambient_push(state: CortexState, body: dict[str, Any]) -> dict[str, Any]:
     """Ingests a live Mac/CI/Dasks event and pre-synthesizes a 1-sentence brief in hot RAM (Phase 4)."""
     t0 = time.perf_counter()
-    topic = re.sub(r"[^a-z0-9_-]+", "", str(body.get("topic", "urgent")).lower()) or "urgent"
-    event = str(body.get("event", "")).strip()[:2000]
+    req = AmbientPushRequest.from_body(body)
+    topic, event = req.topic, req.event
     if not event:
         return {"error": "empty event"}
     summary = event if len(event) <= 100 else event[:100] + "…"
@@ -705,7 +898,7 @@ async def handle_ambient_push(state: CortexState, body: dict[str, Any]) -> dict[
 def handle_ambient_query(state: CortexState, body: dict[str, Any]) -> dict[str, Any]:
     """0 ms RAM lookup for urgency/status questions against fresh pre-computed ambient briefs (Phase 4)."""
     t0 = time.perf_counter()
-    prompt = str(body.get("prompt", "")).strip()
+    prompt = AmbientQueryRequest.from_body(body).prompt
     if not prompt or not state.ambient:
         return {"hit": False, "latency_ms": round((time.perf_counter() - t0) * 1000, 2)}
     now = time.monotonic()
@@ -813,24 +1006,61 @@ async def ws_read_frame(reader: asyncio.StreamReader) -> Optional[tuple[int, byt
     return opcode, data
 
 
+def ws_handshake_response(ws_key: str) -> bytes:
+    accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode()).digest()).decode()
+    return (
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    ).encode()
+
+
+def ws_json(obj: dict[str, Any]) -> bytes:
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+async def pump_ws_tts(
+    queue: asyncio.Queue[PCMQueueItem],
+    rid: str,
+    send: Callable[[int, bytes], Awaitable[None]],
+) -> None:
+    """Forwards PCM as binary frames, then one `done` text frame carrying the request id."""
+    total = 0
+    t_start = time.perf_counter()
+    first_ms: Optional[float] = None
+    while True:
+        pcm, _ = await queue.get()
+        if pcm is None:
+            break
+        if first_ms is None:
+            first_ms = round((time.perf_counter() - t_start) * 1000, 1)
+        total += len(pcm)
+        await send(0x2, pcm)
+    await send(
+        0x1,
+        json.dumps(
+            {
+                "type": "done",
+                "id": rid,
+                "bytes": total,
+                "first_ms": first_ms,
+                "total_ms": round((time.perf_counter() - t_start) * 1000, 1),
+            }
+        ).encode(),
+    )
+
+
 async def handle_websocket(
     state: CortexState,
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     ws_key: str,
 ) -> None:
-    accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode()).digest()).decode()
-    writer.write(
-        (
-            "HTTP/1.1 101 Switching Protocols\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
-        ).encode()
-    )
+    writer.write(ws_handshake_response(ws_key))
     await writer.drain()
 
-    active_cancel: Optional[threading.Event] = None
+    active_token: Optional[TTSGenerationToken] = None
     active_task: Optional[asyncio.Task[None]] = None
     send_lock = asyncio.Lock()
 
@@ -840,10 +1070,10 @@ async def handle_websocket(
             await writer.drain()
 
     async def cancel_active() -> None:
-        nonlocal active_cancel, active_task
-        if active_cancel is not None:
-            active_cancel.set()
-            active_cancel = None
+        nonlocal active_token, active_task
+        if active_token is not None:
+            active_token.cancel()
+            active_token = None
         if active_task is not None:
             active_task.cancel()
             try:
@@ -881,59 +1111,43 @@ async def handle_websocket(
                 res = await handle_route(state, msg)
                 res["type"] = "route"
                 res["id"] = req_id
-                await ws_send(0x1, json.dumps(res, ensure_ascii=False).encode())
+                await ws_send(0x1, ws_json(res))
             elif kind == "frontdesk":
                 res = await handle_frontdesk(state, msg)
                 res["type"] = "frontdesk"
                 res["id"] = req_id
-                await ws_send(0x1, json.dumps(res, ensure_ascii=False).encode())
+                await ws_send(0x1, ws_json(res))
             elif kind == "tts":
                 await cancel_active()
-                text = str(msg.get("text", "")).strip()
-                emotion = msg.get("emotion")
-                if not text:
+                request = TTSRequest.from_ws(msg)
+                if not request.text:
                     await ws_send(0x1, json.dumps({"type": "done", "id": req_id, "bytes": 0}).encode())
                     continue
-                cancel_ev = threading.Event()
-                active_cancel = cancel_ev
-                gen = state.tts.next_generation()
-                loop = asyncio.get_running_loop()
-                q: asyncio.Queue[tuple[Optional[bytes], bool]] = asyncio.Queue()
-
-                threading.Thread(
-                    target=state.tts.stream_into_queue,
-                    args=(text, emotion, gen, cancel_ev, loop, q),
-                    daemon=True,
-                ).start()
-
-                async def pump(q_ref: asyncio.Queue[tuple[Optional[bytes], bool]], rid: str) -> None:
-                    total = 0
-                    t_start = time.perf_counter()
-                    first_ms: Optional[float] = None
-                    while True:
-                        pcm, _ = await q_ref.get()
-                        if pcm is None:
-                            break
-                        if first_ms is None:
-                            first_ms = round((time.perf_counter() - t_start) * 1000, 1)
-                        total += len(pcm)
-                        await ws_send(0x2, pcm)
-                    await ws_send(
-                        0x1,
-                        json.dumps(
-                            {
-                                "type": "done",
-                                "id": rid,
-                                "bytes": total,
-                                "first_ms": first_ms,
-                                "total_ms": round((time.perf_counter() - t_start) * 1000, 1),
-                            }
-                        ).encode(),
-                    )
-
-                active_task = asyncio.create_task(pump(q, req_id))
+                active_token = state.tts.foreground_token()
+                queue = state.tts.start_stream(request, active_token, asyncio.get_running_loop())
+                active_task = asyncio.create_task(pump_ws_tts(queue, req_id, ws_send))
     finally:
         await cancel_active()
+
+
+CHUNKED_TERMINATOR = b"0\r\n\r\n"
+
+
+def encode_chunk(data: bytes) -> bytes:
+    return f"{len(data):x}\r\n".encode() + data + b"\r\n"
+
+
+def pcm_stream_headers(keep_alive: bool) -> bytes:
+    conn = "keep-alive" if keep_alive else "close"
+    return (
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/octet-stream\r\n"
+        f"X-Sample-Rate: {OUT_SR}\r\n"
+        "X-Channels: 1\r\n"
+        "X-Format: pcm_s16le\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        f"Connection: {conn}\r\n\r\n"
+    ).encode()
 
 
 async def write_json(
@@ -951,85 +1165,96 @@ async def write_json(
     await writer.drain()
 
 
+async def pump_chunked_pcm(writer: asyncio.StreamWriter, queue: asyncio.Queue[PCMQueueItem]) -> bool:
+    """Writes each PCM item as one HTTP chunk until the end marker; returns the producer's `completed` flag."""
+    while True:
+        pcm, done_ok = await queue.get()
+        if pcm is None:
+            return done_ok
+        writer.write(encode_chunk(pcm))
+        await writer.drain()
+
+
+async def finish_chunked(writer: asyncio.StreamWriter, completed: bool) -> None:
+    if completed:
+        writer.write(CHUNKED_TERMINATOR)
+        await writer.drain()
+    else:
+        writer.close()
+
+
 async def handle_tts_http_stream(
     state: CortexState, writer: asyncio.StreamWriter, body: dict[str, Any], keep_alive: bool
 ) -> None:
-    raw_text = body.get("text", "")
-    emotion = body.get("emotion")
-    voice = body.get("voice")
-    background = bool(body.get("background", False))
-    if not isinstance(raw_text, str):
-        await write_json(writer, 400, "Bad Request", {"error": "invalid text"}, keep_alive)
-        return
-    text = raw_text.strip()
-    if not text or len(text) > 2000:
-        await write_json(writer, 400, "Bad Request", {"error": "invalid text"}, keep_alive)
-        return
-    if emotion is not None and not isinstance(emotion, str):
-        await write_json(writer, 400, "Bad Request", {"error": "invalid emotion"}, keep_alive)
-        return
-    if voice is not None and not isinstance(voice, str):
-        await write_json(writer, 400, "Bad Request", {"error": "invalid voice"}, keep_alive)
+    request, error = TTSRequest.parse_http(body)
+    if request is None:
+        await write_json(writer, 400, "Bad Request", {"error": error or "invalid text"}, keep_alive)
         return
     if not state.tts.loaded:
         await write_json(writer, 503, "Service Unavailable", {"error": "tts not loaded"}, keep_alive)
         return
 
-    conn = "keep-alive" if keep_alive else "close"
-    writer.write(
-        (
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: application/octet-stream\r\n"
-            f"X-Sample-Rate: {OUT_SR}\r\n"
-            "X-Channels: 1\r\n"
-            "X-Format: pcm_s16le\r\n"
-            "Transfer-Encoding: chunked\r\n"
-            f"Connection: {conn}\r\n\r\n"
-        ).encode()
-    )
+    writer.write(pcm_stream_headers(keep_alive))
     await writer.drain()
 
-    cancel_ev = threading.Event()
-    gen: Optional[int] = None if background else state.tts.next_generation()
-    loop = asyncio.get_running_loop()
-    q: asyncio.Queue[tuple[Optional[bytes], bool]] = asyncio.Queue()
-
-    threading.Thread(
-        target=state.tts.stream_into_queue,
-        args=(text, emotion, gen, cancel_ev, loop, q, voice),
-        daemon=True,
-    ).start()
+    token = state.tts.token_for(request)
+    queue = state.tts.start_stream(request, token, asyncio.get_running_loop())
 
     try:
-        completed = False
-        while True:
-            pcm, done_ok = await q.get()
-            if pcm is None:
-                completed = done_ok
-                break
-            writer.write(f"{len(pcm):x}\r\n".encode() + pcm + b"\r\n")
-            await writer.drain()
-        if completed:
-            writer.write(b"0\r\n\r\n")
-            await writer.drain()
-        else:
-            writer.close()
+        completed = await pump_chunked_pcm(writer, queue)
+        await finish_chunked(writer, completed and not token.stopped)
     except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
-        cancel_ev.set()
+        token.cancel()
         raise
     finally:
-        cancel_ev.set()
+        token.cancel()
 
 
-JSON_ROUTES = {
-    "/v1/route",
-    "/v1/frontdesk",
-    "/v1/tts/stream",
-    "/v1/synthesize",
-    "/v1/prefill",
-    "/v1/ambient/push",
-    "/v1/ambient/query",
+JsonHandler = Callable[[CortexState, dict[str, Any]], Any]
+
+
+@dataclass(frozen=True)
+class JsonRoute:
+    handler: JsonHandler
+    bad_gateway_on_error: bool = False
+
+
+JSON_HANDLERS: dict[str, JsonRoute] = {
+    "/v1/route": JsonRoute(handle_route),
+    "/v1/frontdesk": JsonRoute(handle_frontdesk, bad_gateway_on_error=True),
+    "/v1/synthesize": JsonRoute(handle_synthesize, bad_gateway_on_error=True),
+    "/v1/prefill": JsonRoute(handle_prefill),
+    "/v1/ambient/push": JsonRoute(handle_ambient_push),
+    "/v1/ambient/query": JsonRoute(handle_ambient_query),
 }
+
+JSON_ROUTES = set(JSON_HANDLERS) | {"/v1/tts/stream"}
+
+
+def parse_json_body(raw_body: bytes) -> Optional[dict[str, Any]]:
+    try:
+        body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except Exception:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def dispatch_json(
+    state: CortexState, writer: asyncio.StreamWriter, path: str, body: dict[str, Any], keep_alive: bool
+) -> None:
+    if path == "/v1/tts/stream":
+        await handle_tts_http_stream(state, writer, body, keep_alive)
+        return
+    route = JSON_HANDLERS[path]
+    try:
+        res = route.handler(state, body)
+        if asyncio.iscoroutine(res):
+            res = await res
+        await write_json(writer, 200, "OK", res, keep_alive)
+    except Exception as exc:
+        if not route.bad_gateway_on_error:
+            raise
+        await write_json(writer, 502, "Bad Gateway", {"error": repr(exc)[:160]}, keep_alive)
 
 
 async def handle_client(
@@ -1077,36 +1302,13 @@ async def handle_client(
                 code = 200 if "error" not in res else 503
                 await write_json(writer, code, "OK" if code == 200 else "Service Unavailable", res, keep_alive)
             elif method == "POST" and path in JSON_ROUTES:
-                try:
-                    body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-                    if not isinstance(body, dict):
-                        raise ValueError("body must be JSON object")
-                except Exception:
+                body = parse_json_body(raw_body)
+                if body is None:
                     await write_json(writer, 400, "Bad Request", {"error": "invalid json"}, keep_alive)
                     if not keep_alive:
                         return
                     continue
-
-                if path == "/v1/route":
-                    await write_json(writer, 200, "OK", await handle_route(state, body), keep_alive)
-                elif path == "/v1/frontdesk":
-                    try:
-                        await write_json(writer, 200, "OK", await handle_frontdesk(state, body), keep_alive)
-                    except Exception as exc:
-                        await write_json(writer, 502, "Bad Gateway", {"error": repr(exc)[:160]}, keep_alive)
-                elif path == "/v1/synthesize":
-                    try:
-                        await write_json(writer, 200, "OK", await handle_synthesize(state, body), keep_alive)
-                    except Exception as exc:
-                        await write_json(writer, 502, "Bad Gateway", {"error": repr(exc)[:160]}, keep_alive)
-                elif path == "/v1/prefill":
-                    await write_json(writer, 200, "OK", await handle_prefill(state, body), keep_alive)
-                elif path == "/v1/ambient/push":
-                    await write_json(writer, 200, "OK", await handle_ambient_push(state, body), keep_alive)
-                elif path == "/v1/ambient/query":
-                    await write_json(writer, 200, "OK", handle_ambient_query(state, body), keep_alive)
-                elif path == "/v1/tts/stream":
-                    await handle_tts_http_stream(state, writer, body, keep_alive)
+                await dispatch_json(state, writer, path, body, keep_alive)
             else:
                 await write_json(writer, 404, "Not Found", {"error": "not found"}, keep_alive)
 

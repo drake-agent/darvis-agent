@@ -43,8 +43,8 @@ assets, chrome-extension   the sphere character, the app icon, the call backgrou
 
 ## Where a change goes
 
-- A new check: a function in its own file in src/Sources/DarvisSelfTest, plus one row in `SelfTestModes.swift`
-  (plain modes) or an inline branch in `SelfTest.swift` (modes that take values or start child processes). To run it in
+- A new check: a function in its own file in src/Sources/DarvisSelfTest, plus one row in a
+  `SelfTestModes+Slot<NN>.swift` (plain modes) or an inline branch in `SelfTest.swift` (modes that take values or start child processes). To run it in
   CI, add the flag to one lane list in ci.yml (B, D or E; a listener takes a free port, `startOnFreePort`) and give
   its table row that lane's `ci` tag, so `--list-modes` shows where it runs. A check for the default suite is a call in the default suite at the
   end of `SelfTest.main`.
@@ -102,7 +102,7 @@ Shoot a screen headless: `build/Darvis.app/Contents/MacOS/darvis --render-<name>
 | On screen | Code | Shoot |
 |---|---|---|
 | Notch, folded / open panel | `DarvisMac/NotchPanelController.swift`, `DarvisUI/DarvisNotchWorkspace.swift`, `DarvisUI/DarvisPanelHeader.swift` | `--render-panel`, `--render-panel-motion` |
-| Conversation (empty, turns, composer) | `DarvisUI/DarvisConversationView.swift`, `DarvisUI/DarvisConversationParts.swift` | `--render`, `--render-main-convo` |
+| Conversation (empty, turns, composer) | `DarvisUI/DarvisConversationView.swift`, `DarvisUI/ConversationTaskCard.swift`, `DarvisUI/ConversationComposer.swift` | `--render`, `--render-main-convo` |
 | Torn-off conversation window (header dragged down, 떼어내기) | `DarvisUI/DetachedConversation.swift`, `DarvisMac/DetachedConversationController.swift`, `DarvisMac/NotchPanelController+Detach.swift` | `--render-detached` |
 | Approval card | `DarvisUI/CodexApprovalForm.swift` | `--render-approval` |
 | Run outputs (strip under the answer, result card thumbnails) | `DarvisUI/TaskOutputStrip.swift`, `DarvisUI/ResultCard.swift`, `DarvisMac/ResultCardController.swift` | `--render-result-strip` |

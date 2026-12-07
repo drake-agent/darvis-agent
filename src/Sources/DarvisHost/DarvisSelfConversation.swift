@@ -197,6 +197,11 @@ public actor DarvisSelfCore: DarvisSelfControlling {
         }
     }
 
+    public func noteOutsideContextNote(noteID: UUID) async {
+        guard let key = await store.current().generation?.key else { return }
+        ledger.answeredOutsideSessions(chain: key, turnID: noteID)
+    }
+
     public func statusText() async -> String {
         let state = await store.current()
         let snapshot = usage(), at = now()

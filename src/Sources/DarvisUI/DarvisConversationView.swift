@@ -318,11 +318,22 @@ public struct DarvisConversationView: View {
                             ForEach(timeline) { item in
                                 switch item {
                                 case .message(let message):
-                                    MessageBubble(message: message, attachments: attachments(for: message))
-                                        #if os(iOS)
-                                        .phoneEntrance("message-\(message.id)", createdAt: message.createdAt, offset: 22,
-                                                       scale: message.role == .user ? 0.96 : 1, anchor: .bottomTrailing)
-                                        #endif
+                                    VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+                                        MessageBubble(message: message, attachments: attachments(for: message))
+                                            #if os(iOS)
+                                            .phoneEntrance("message-\(message.id)", createdAt: message.createdAt, offset: 22,
+                                                           scale: message.role == .user ? 0.96 : 1, anchor: .bottomTrailing)
+                                            #endif
+                                        if message.role != .user,
+                                           let directive = DarvisBrowserHandoffDirective.extract(from: message.text).directive {
+                                            InlineDarvisBrowserHandoffCard(directive: directive) { resumeText in
+                                                let preservedDraft = model.draft
+                                                model.draft = resumeText
+                                                model.send()
+                                                model.draft = preservedDraft
+                                            }
+                                        }
+                                    }
                                 case .work(let task) where task.kind == .workPlan:
                                     WorkPlanCard(task: task, model: model).id(task.id)
                                 case .work(let task) where task.kind == .mission:
@@ -361,6 +372,14 @@ public struct DarvisConversationView: View {
                 #if os(iOS)
                 PhoneCallEndLine(model: model)
                 #endif
+                LiveDarvisBrowserWaitingBanner { resumeText in
+                    let preservedDraft = model.draft
+                    model.draft = resumeText
+                    model.send()
+                    model.draft = preservedDraft
+                }
+                .padding(.horizontal, notch ? DarvisTheme.notchInset : DarvisTheme.horizontalPadding)
+                .darvisPadding(.bottom, .compact)
                 Color.clear
                     .frame(height: 1)
                     .id(Self.endAnchor)

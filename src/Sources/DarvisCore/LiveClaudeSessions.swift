@@ -16,13 +16,14 @@ public enum LiveClaudeSessions {
         public var since: Date
         public var entrypoint: String?
         public var model: String?
+        public var procStart: String?
         public var id: String { sessionID }
         public var folderName: String { (cwd as NSString).lastPathComponent }
 
         public init(pid: Int32, sessionID: String, cwd: String, name: String, busy: Bool, since: Date, entrypoint: String? = nil,
-                    model: String? = nil) {
+                    model: String? = nil, procStart: String? = nil) {
             self.pid = pid; self.sessionID = sessionID; self.cwd = cwd; self.name = name; self.busy = busy; self.since = since
-            self.entrypoint = entrypoint; self.model = model
+            self.entrypoint = entrypoint; self.model = model; self.procStart = procStart
         }
     }
 
@@ -38,7 +39,7 @@ public enum LiveClaudeSessions {
         if name.isEmpty { name = (cwd as NSString).lastPathComponent }
         name = String(name.split(whereSeparator: \.isNewline).first ?? "").prefix(80).description
         return (Session(pid: pid, sessionID: id, cwd: cwd, name: name, busy: status == "busy", since: since,
-                        entrypoint: row["entrypoint"] as? String), row["procStart"] as? String)
+                        entrypoint: row["entrypoint"] as? String, procStart: row["procStart"] as? String), row["procStart"] as? String)
     }
 
     public static func isCurrent(_ session: Session, now: Date) -> Bool {
@@ -77,6 +78,12 @@ public enum LiveClaudeSessions {
         guard pid > 1, kill(pid, 0) == 0 || errno == EPERM else { return false }
         guard let procStart, let written = parseProcStart(procStart) else { return true }
         guard let started = startTime(of: pid) else { return false }
+        return abs(started.timeIntervalSince(written)) <= 2
+    }
+
+    public static func processAliveStrict(_ pid: Int32, procStart: String?) -> Bool {
+        guard pid > 1, let procStart, let written = parseProcStart(procStart),
+              kill(pid, 0) == 0 || errno == EPERM, let started = startTime(of: pid) else { return false }
         return abs(started.timeIntervalSince(written)) <= 2
     }
 

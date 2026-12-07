@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import DarvisCore
 import DarvisUI
 
@@ -364,6 +365,71 @@ func voiceStateCheck() async throws {
         }
     }
 
+    await run("V18", "model publishes idle → listening → finishing → idle in order") {
+        let f = VoiceFixture()
+        var seen: [VoiceState] = [f.model.voiceState]
+        f.model.beginPushToTalk()
+        try await f.until("ordinary capture") { f.model.isListening }
+        seen.append(f.model.voiceState)
+        f.model.endPushToTalk()
+        seen.append(f.model.voiceState)
+        f.speech.onFinish?("보내 줘", nil)
+        try await f.until("hold released") { f.model.voiceState == .idle }
+        seen.append(f.model.voiceState)
+        try require(seen == [.idle, .listening, .finishing, .idle], "published order \(seen)")
+    }
+
+    await run("V19", "late final after an ordinary cancel is dropped") {
+        let f = VoiceFixture()
+        f.model.beginPushToTalk()
+        try await f.until("ordinary capture") { f.model.isListening }
+        guard let late = f.speech.onFinish else { throw CheckError.failed("onFinish callback was not registered before cancel") }
+        f.model.stopListening()
+        try require(f.model.voiceState == .idle, "cancel goes idle (\(f.model.voiceState))")
+        late("취소 뒤에 온 말", nil)
+        try await f.settle()
+        try require(f.model.voiceState == .idle && f.model.draft == "초안", "state and draft unchanged")
+        try require(await f.client.sentCount == 0, "a cancelled hold sends nothing")
+    }
+
+    await run("V20", "thought recording takes the voice from playback, in order") {
+        let f = VoiceFixture()
+        f.output.onSpeakingChange?(true)
+        var seen: [VoiceState] = [f.model.voiceState]
+        var stateDuringStop: VoiceState?
+        f.output.onStop = { stateDuringStop = f.model.voiceState }
+        f.model.isRecordingThought = true
+        seen.append(f.model.voiceState)
+        try require(f.output.stops >= 1 && stateDuringStop == .recordingThought,
+                    "voiceState must already be .recordingThought when stopSpeaking runs (got \(String(describing: stateDuringStop)))")
+        f.output.onSpeakingChange?(false)
+        seen.append(f.model.voiceState)
+        f.model.isRecordingThought = false
+        seen.append(f.model.voiceState)
+        try require(seen == [.speaking, .recordingThought, .recordingThought, .idle], "published order \(seen)")
+    }
+
+    await run("V21", "voiceState does not subscribe to voiceOutput while listening") {
+        let f = VoiceFixture()
+        f.model.beginPushToTalk()
+        try await f.until("ordinary capture") { f.model.isListening }
+        var invalidated = false
+        let state = withObservationTracking {
+            f.model.voiceState
+        } onChange: {
+            invalidated = true
+        }
+        try require(state == .listening, "expected listening (\(state))")
+        f.output.onSpeakingChange?(true)
+        f.output.onSpeakingChange?(false)
+        try require(!invalidated, "changing voiceOutput during a listening hold must not invalidate voiceState")
+        f.model.stopListening()
+    }
+
+    for (id, label, body) in viewModelReducerCases() {
+        await run(id, label) { try body() }
+    }
+
     if !failed.isEmpty { fflush(stdout); throw CheckError.failed("voice state: \(failed.joined(separator: " "))") }
     print("VOICE_STATE_OK")
 }
@@ -449,11 +515,12 @@ func voiceStateCheck() async throws {
 
 @MainActor private final class VoiceStateOutput: SpeechOutput {
     var onSpeakingChange: ((Bool) -> Void)?
+    var onStop: (() -> Void)?
     var spoken: [String] = []
     var stops = 0
     func speak(_ text: String) -> Bool { spoken.append(text); return true }
     func enqueue(_ text: String) -> Bool { spoken.append(text); return true }
-    func stop() { stops += 1; onSpeakingChange?(false) }
+    func stop() { stops += 1; onStop?(); onSpeakingChange?(false) }
 }
 
 private actor VoiceStateClient: DarvisClient {

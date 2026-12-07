@@ -23,7 +23,7 @@ flowchart TD
 The Swift package in [`src/Package.swift`](../../src/Package.swift) enforces clean boundaries across platforms:
 
 - **`DarvisCore`**: Platform-agnostic task state (`TaskStore`, `SwarmStore`), canvas routing (`CanvasLineRoute`, `CanvasTextMark`), pairing (`PairingEndpoint`), and strict secret filtering (`SecretText`). Shared by Mac and iPhone.
-- **`DarvisHost`**: Mac-only orchestrator. Runs Codex RPC sessions, Claude Code sessions, ACP workers (`ACPSession`), conversation tools, agent hooks (`AgentInboxServer`), and phone filtering (`PhoneTaskFilter`).
+- **`DarvisHost`**: Mac-only orchestrator. Runs Codex RPC sessions, Claude Code sessions, direct Antigravity (`agy`) conversations, ACP workers (`ACPSession`), Instant Orchestrator DAG runs (`InstantRunEngine`), conversation tools, background-first macOS AX control (`BackgroundAX`), agent hooks (`AgentInboxServer`), optional external connectors (Webhook HMAC, Slack Socket Mode, Google OAuth), and phone filtering (`PhoneTaskFilter`).
 - **`DarvisUI`**: Shared SwiftUI screens, Call Canvas views, design tokens (`DarvisTheme`, `DarvisScale`), and audio/call engines with `SpeexDSP` acoustic echo cancellation.
 - **`DarvisMac`**: macOS entry point (`darvis`), notch windowing, global Carbon hotkeys (`HotKeyRegistry`), Accessibility automation, OCR text grab, Redline overlay, and headless `--render-*` modes.
 - **`DarvisChrome` & `DarvisChromeBridge`**: Native messaging protocol connecting the MV3 Chrome extension (`app.darvis.chrome`) to `DarvisHost`.

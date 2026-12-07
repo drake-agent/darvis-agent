@@ -48,7 +48,7 @@ public enum MacCalendar {
 }
 
 public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "app.darvis.presence.ax")
+    package let queue = DispatchQueue(label: "app.darvis.presence.ax")
     private let fast: SystemFastIntentDriver
     static let messagingTimeout: Float = 0.25
     static let walkBudget: TimeInterval = 1.5
@@ -73,18 +73,29 @@ public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendab
     }
 
     public func windowElements(app: String?, limit: Int) async -> AppWindowElements? {
+        await windowElements(app: app, limit: limit, deadline: nil)
+    }
+
+    public func windowElements(app: String?, limit: Int, deadline: Deadline?) async -> AppWindowElements? {
+        if let deadline, deadline.expired { return nil }
         guard let running = Self.runningApp(app) else { return nil }
         let pid = running.processIdentifier
         let info = MomentApp(name: running.localizedName ?? running.bundleIdentifier ?? "앱", bundleID: running.bundleIdentifier ?? "", pid: pid)
         let fromFront = app?.isEmpty ?? true
         guard !MomentContext.isBlocked(info) else { return AppWindowElements(app: info, elements: [], fromFront: fromFront) }
-        let walked = await onQueue { () -> (Walk, [String]?)? in
-            guard let (window, found, windowTexts) = Self.walk(pid: pid, limit: limit) else { return nil }
+        switch await onQueue(deadline: deadline, { () -> (Walk, [String]?)? in
+            if let deadline, deadline.expired { return nil }
+            let effective = deadline.map { $0.capped(at: .seconds(Self.walkBudget)) } ?? Deadline(seconds: Self.walkBudget)
+            guard let (window, found, windowTexts) = Self.walk(pid: pid, limit: limit, deadline: effective) else { return nil }
             return (Walk(pid: pid, bundleID: info.bundleID, window: window, elements: found), windowTexts)
+        }) {
+        case .timedOut, .cancelled:
+            return nil
+        case .value(let walked):
+            let walk = walked?.0
+            return AppWindowElements(app: info, elements: walk?.found.map(\.info) ?? [], fromFront: fromFront, handle: walk,
+                                     windowTexts: walked.flatMap { $0.1 })
         }
-        let walk = walked?.0
-        return AppWindowElements(app: info, elements: walk?.found.map(\.info) ?? [], fromFront: fromFront, handle: walk,
-                                 windowTexts: walked.flatMap { $0.1 })
     }
 
     final class Walk: WalkHandle, @unchecked Sendable {
@@ -94,6 +105,10 @@ public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendab
         let found: [(info: UIElementInfo, element: AXUIElement)]
         init(pid: pid_t, bundleID: String, window: AXUIElement, elements: [(info: UIElementInfo, element: AXUIElement)]) {
             self.pid = pid; self.bundleID = bundleID; self.window = window; self.found = elements
+        }
+        override func sameWindow(as other: WalkHandle) -> Bool {
+            guard let otherWalk = other as? Walk else { return false }
+            return pid == otherWalk.pid && bundleID == otherWalk.bundleID && CFEqual(window, otherWalk.window)
         }
     }
 
@@ -129,12 +144,13 @@ public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendab
         let element = entry.element
         var reader = AXReader(budget: 1)
         let root = AXUIElementCreateApplication(pid)
-        guard let window: AXUIElement = reader.get(root, kAXFocusedWindowAttribute) ?? reader.get(root, kAXMainWindowAttribute),
+        let liveTexts = Self.texts(of: element, reader: &reader)
+        guard let window = Self.primaryWindow(of: root, reader: &reader),
               CFEqual(window, walk.window),
               let own: AXUIElement = reader.get(element, kAXWindowAttribute), CFEqual(own, walk.window),
               reader.get(element, kAXRoleAttribute) as String? == target.element.role,
-              title(of: element, reader: &reader) == target.element.title,
-              texts(of: element, reader: &reader).dropFirst().elementsEqual(target.element.texts),
+              Self.safeWalkTitle(from: liveTexts) == target.element.title,
+              liveTexts == target.element.texts,
               reader.get(element, kAXEnabledAttribute) as Bool? == true else { return nil }
         let (hiddenError, hiddenValue) = reader.copy(element, "AXHidden")
         switch hiddenError {
@@ -149,6 +165,7 @@ public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendab
     struct AXReader {
         let deadline: Deadline
         init(budget: TimeInterval) { deadline = Deadline(seconds: budget) }
+        init(deadline: Deadline) { self.deadline = deadline }
         var expired: Bool { deadline.remainingSeconds <= 0.01 }
         func arm(_ element: AXUIElement) -> Bool {
             let left = deadline.remainingSeconds
@@ -174,14 +191,17 @@ public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendab
         }
     }
 
-    static func title(of element: AXUIElement, reader: inout AXReader) -> String {
-        for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute] {
-            if let text: String = reader.get(element, name) {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return String(trimmed.prefix(120)) }
-            }
+    package static func safeWalkTitle(from rawTexts: [String]) -> String {
+        guard let first = rawTexts.first, !first.isEmpty else { return "" }
+        if rawTexts.contains(where: SecretText.Strict.trips) || SecretText.Strict.trips(rawTexts.joined(separator: "\n")) {
+            return SecretText.Strict.hiddenLine
         }
-        return ""
+        let scrubbed = SecretText.scrub(first)
+        return String(scrubbed.prefix(120))
+    }
+
+    static func title(of element: AXUIElement, reader: inout AXReader) -> String {
+        safeWalkTitle(from: texts(of: element, reader: &reader))
     }
 
     static func texts(of element: AXUIElement, reader: inout AXReader) -> [String] {
@@ -191,23 +211,26 @@ public final class SystemMacPresenceDriver: MacPresenceDriver, @unchecked Sendab
         }
     }
 
-    static func walk(pid: pid_t, limit: Int) -> (AXUIElement, [(info: UIElementInfo, element: AXUIElement)], [String]?)? {
-        var reader = AXReader(budget: walkBudget)
+    static func walk(pid: pid_t, limit: Int, deadline: Deadline = Deadline(seconds: walkBudget)) -> (AXUIElement, [(info: UIElementInfo, element: AXUIElement)], [String]?)? {
+        var reader = AXReader(deadline: deadline)
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, messagingTimeout)
         AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        guard let window: AXUIElement = reader.get(root, kAXFocusedWindowAttribute) ?? reader.get(root, kAXMainWindowAttribute) else { return nil }
+        guard let window = Self.primaryWindow(of: root, reader: &reader) else { return nil }
         var queue = [window], index = 0, found: [(UIElementInfo, AXUIElement)] = [], words: [String] = []
         while index < queue.count, index < 4_000, found.count < limit, !reader.expired {
             let element = queue[index]; index += 1
             if (reader.get(element, "AXHidden") as Bool?) == true { continue }
             let role: String = reader.get(element, kAXRoleAttribute) ?? ""
             if MacPresence.isListed(role) {
-                let texts = Self.texts(of: element, reader: &reader)
-                let title = texts.first.map { String($0.prefix(120)) } ?? ""
+                let rawTexts = Self.texts(of: element, reader: &reader)
+                let title = Self.safeWalkTitle(from: rawTexts)
                 let enabled = (reader.get(element, kAXEnabledAttribute) as Bool?) ?? true
+                let axID = (reader.get(element, kAXIdentifierAttribute) as String?)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !title.isEmpty || MacPresence.fieldRoles.contains(role) {
-                    found.append((UIElementInfo(role: role, title: title, enabled: enabled, id: found.count, texts: Array(texts.dropFirst())), element))
+                    found.append((UIElementInfo(role: role, title: title, enabled: enabled, id: found.count,
+                                                texts: rawTexts,
+                                                axIdentifier: (axID?.isEmpty == false) ? axID : nil), element))
                 }
             } else {
                 words += Self.texts(of: element, reader: &reader)

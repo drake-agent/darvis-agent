@@ -43,6 +43,46 @@ extension TaskStore {
         return true
     }
 
+    public func appendReportNote(_ id: UUID, text: String, contextLine: String, messageID: UUID = UUID(),
+                                 now: Date = Date()) throws -> FanInWrite? {
+        guard !text.isEmpty, text.utf8.count <= 4_000, !contextLine.isEmpty, contextLine.utf8.count <= 1_000 else {
+            throw DarvisError.invalidRequest
+        }
+        let targetIndex: Int
+        let targetChain: UUID?
+        if let existingIndex = records.firstIndex(where: { record in
+            record.kind == .conversation && (
+                record.messages.contains(where: { $0.id == messageID }) ||
+                (record.contextNotes ?? []).contains(where: { $0.id == messageID })
+            )
+        }) {
+            targetIndex = existingIndex
+            targetChain = lineTarget(turn: records[existingIndex].id)?.chain
+        } else if let target = lineTarget(turn: id), let index = records.firstIndex(where: { $0.id == target.record }) {
+            targetIndex = index
+            targetChain = target.chain
+        } else {
+            return nil
+        }
+        let recordID = records[targetIndex].id
+        let hasDisplay = records[targetIndex].messages.contains(where: { $0.id == messageID })
+        let hasContext = (records[targetIndex].contextNotes ?? []).contains(where: { $0.id == messageID })
+        if hasDisplay && hasContext {
+            return FanInWrite(lineRecord: recordID, chain: targetChain)
+        }
+        var next = records
+        if !hasDisplay {
+            next[targetIndex].messages.append(ConversationMessage(id: messageID, role: .system, text: text, createdAt: now))
+        }
+        if !hasContext {
+            let note = ConversationMessage(id: messageID, role: .system, text: contextLine, createdAt: now)
+            next[targetIndex].contextNotes = (next[targetIndex].contextNotes ?? []) + [note]
+        }
+        try persist(next)
+        records = next
+        return FanInWrite(lineRecord: recordID, chain: targetChain)
+    }
+
     func lineTarget(turn: UUID) -> (record: UUID, chain: UUID)? {
         guard let dispatching = records.first(where: { $0.id == turn }), dispatching.kind == .conversation else { return nil }
         var target: UUID?, current = dispatching

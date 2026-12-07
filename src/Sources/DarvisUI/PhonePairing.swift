@@ -12,6 +12,8 @@ import DarvisCore
     public var showThoughts = false
     public let thoughts = PhoneThoughts()
     public var showPages = false
+    public var showBrowser = false
+    public let browser = PhoneLiveBrowserModel()
     @ObservationIgnored public var pendingPresentation: (@MainActor () -> Void)?
     public func flushPendingPresentation() {
         guard let next = pendingPresentation else { return }

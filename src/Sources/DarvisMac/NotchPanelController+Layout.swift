@@ -453,6 +453,7 @@ extension NotchPanelController {
     func syncFanInSummary(_ tasks: [TaskRecord], after single: Bool = false) {
         let waiting = ResultCard.summaries(in: tasks).filter { !fanInHandled.contains($0.turn) }
         guard let group = waiting.first else { syncCompareSummary(tasks, after: single); return }
+        if swallowQuietFanIn(group, hasMore: waiting.count > 1, tasks: tasks, after: single) { return }
         guard ResultCard.enabled else {
             for group in waiting { fanInHandled.insert(group.turn); onFanInShown?(group.turn) }
             return

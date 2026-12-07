@@ -12,15 +12,20 @@ final class CanvasBrowserRuntime: NSObject {
     private let codexExecutable: () -> URL?
     private let logDirectory: URL
 
-    private var webViews: [UUID: WKWebView] = [:]
+    var webViews: [UUID: WKWebView] = [:]
     private var tileByWebView: [ObjectIdentifier: UUID] = [:]
     private var loadWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     private var activeTileID: UUID?
-    private var currentNoteID: UUID?
+    var currentNoteID: UUID?
     private var currentAgent: CanvasBrowserAgent?
     private var runTask: Task<Void, Never>?
     private var loginWaiter: CheckedContinuation<Void, Error>?
     private var loginTileID: UUID?
+    var remoteSessionByDriverTile: [UUID: String] = [:]
+    var canvasTileByDriverTile: [UUID: UUID] = [:]
+    var activeRemoteHandoffSessionID: String?
+    var activeRemoteHandoffTileID: UUID?
+    var activeRemoteStartedAt: Date?
 
     static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"
@@ -106,7 +111,9 @@ final class CanvasBrowserRuntime: NSObject {
             return
         }
 
-        let driver = CanvasBrowserDriverBridge(runtime: self)
+        let driver: any CanvasBrowserDriver = EstateBrowserConfig.fromEnvironment()
+            .map { makeEstateBrowserDriver(config: $0, startedAt: startedAt) }
+            ?? CanvasBrowserDriverBridge(runtime: self)
         let agent = CanvasBrowserAgent(
             executable: executable,
             goal: prompt,
@@ -159,6 +166,7 @@ final class CanvasBrowserRuntime: NSObject {
     }
 
     func resumeLogin() {
+        if resumeRemoteHandoffIfNeeded() { return }
         guard let waiter = loginWaiter else { return }
         loginWaiter = nil
         if let tileID = loginTileID {
@@ -210,7 +218,7 @@ final class CanvasBrowserRuntime: NSObject {
     }
 
     @discardableResult
-    private func spawnTile(url: URL, parentNoteID: UUID?, parentTileID: UUID?, byAgent: Bool) -> CanvasBrowserTile {
+    func spawnTile(url: URL, parentNoteID: UUID?, parentTileID: UUID?, byAgent: Bool) -> CanvasBrowserTile {
         let tile = workspace.addTile(
             url: url,
             title: CanvasBrowserURL.displayHost(of: url),

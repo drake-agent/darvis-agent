@@ -107,6 +107,11 @@ package enum TimelineItem: Identifiable {
         }
     }
 
+    package static func showsReport(_ messageID: UUID, currentTaskID: UUID?, in tasks: [TaskRecord]) -> Bool {
+        guard let currentTaskID, let current = tasks.first(where: { $0.id == currentTaskID }) else { return false }
+        return current.messages.contains { $0.role == .system && $0.id == messageID }
+    }
+
     package static func inserting(_ cards: [PhoneChatCard], into rows: [TimelineItem], since: Date?) -> [TimelineItem] {
         guard !cards.isEmpty else { return rows }
         var result = rows

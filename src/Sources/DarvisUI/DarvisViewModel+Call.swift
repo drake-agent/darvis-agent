@@ -213,7 +213,7 @@ extension DarvisViewModel {
         if let draft = send.draft {
             intake = countdown ? holdCallIntake(draft: draft, heardAt: heardAt) : launchCallIntake(draft: draft, heardAt: heardAt)
         } else {
-            intake = CallIntake(jobID: nil, state: nil, line: Self.intakeRefused)
+            intake = CallIntakeReducer.refused
         }
         say(intake.line)
         return intake
@@ -221,36 +221,35 @@ extension DarvisViewModel {
 
     package func holdCallIntake(draft: CallJobDraft, heardAt: Date?) -> CallIntake {
         dropHeldCallIntake()
-        guard heldCallIntakeID == nil, let job = addCallIntake(draft, held: true, heardAt: heardAt) else {
-            return CallIntake(jobID: nil, state: nil, line: Self.intakeRefused)
+        guard heldCallSlot.id == nil, let job = addCallIntake(draft, held: true, heardAt: heardAt) else {
+            return CallIntakeReducer.refused
         }
-        if job.held == true { heldCallIntakeID = job.id }
+        heldCallSlot.hold(jobID: job.id, held: job.held == true)
         return CallIntake(jobID: job.id, state: job.state, line: intakeLine(job, held: true))
     }
 
     package func launchCallIntake(draft: CallJobDraft, heardAt: Date?) -> CallIntake {
         guard callJobs.persistenceError == nil, let id = launchCallJob(draft: draft, heardAt: heardAt),
               !(callJobs.job(id).map(Self.lostOnSave) ?? true) else {
-            return CallIntake(jobID: nil, state: nil, line: Self.intakeRefused)
+            return CallIntakeReducer.refused
         }
         let unproven = callJobs.persistenceError != nil
         let heldOnDisk = callJobs.holdUnproven(id)
-        guard let job = callJobs.job(id) else { return CallIntake(jobID: nil, state: nil, line: Self.intakeRefused) }
-        if unproven, job.state.isActive, !heldOnDisk {
-            return CallIntake(jobID: id, state: job.state, line: "\(job.id)번 · 저장을 확인하지 못했어요 · 앱을 다시 열면 시작될 수 있어요") // copy:voice
+        guard let job = callJobs.job(id) else { return CallIntakeReducer.refused }
+        if let line = CallIntakeReducer.launchUnproven(jobID: job.id, state: job.state, unproven: unproven, heldOnDisk: heldOnDisk) {
+            return CallIntake(jobID: id, state: job.state, line: line)
         }
         return CallIntake(jobID: id, state: job.state, line: intakeLine(job, held: false))
     }
 
     package func takeHeldCallIntake() -> String? {
-        defer { heldCallIntakeID = nil }
-        return heldCallIntakeID
+        heldCallSlot.take()
     }
 
     @discardableResult
     package func startHeldCallIntake(_ id: String) -> Bool {
         guard callJobs.persistenceError == nil, callJobs.job(id)?.held == true else { return false }
-        if heldCallIntakeID == id { heldCallIntakeID = nil }
+        heldCallSlot.started(id)
         guard callJobs.releaseHold(id) else {
             if let error = callJobs.persistenceError { showCallNotice(error) }
             return false
@@ -262,20 +261,19 @@ extension DarvisViewModel {
 
     @discardableResult
     package func amendHeldCallIntake(_ text: String) -> Bool {
-        guard let id = heldCallIntakeID, callJobs.amendHeld(id, text: text) else {
+        guard let id = heldCallSlot.id, callJobs.amendHeld(id, text: text) else {
             if let error = callJobs.persistenceError { showCallNotice(error) }
             return false
         }
         return true
     }
 
-    package var heldCallIntake: String? { heldCallIntakeID }
+    package var heldCallIntake: String? { heldCallSlot.id }
 
     package func dropHeldCallIntake() {
-        guard let id = heldCallIntakeID else { return }
+        guard let id = heldCallSlot.id else { return }
         if callJobs.job(id)?.held == true { cancelCallJob(id) }
-        if let job = callJobs.job(id), job.held == true, job.state.isActive { return }
-        heldCallIntakeID = nil
+        heldCallSlot.dropped(stillHeldActive: callJobs.job(id).map { $0.held == true && $0.state.isActive } ?? false)
     }
 
     private func addCallIntake(_ draft: CallJobDraft, held: Bool, heardAt: Date?) -> CallJob? {
@@ -286,18 +284,17 @@ extension DarvisViewModel {
         return job
     }
 
-    private static func lostOnSave(_ job: CallJob) -> Bool { job.state == .failed && job.interrupted }
-
-    private func intakeLine(_ job: CallJob, held: Bool) -> String {
-        if job.state == .failed { return job.summary ?? Self.intakeRefused }
-        if callJobs.persistenceError != nil { return "\(job.id)번 · 저장을 확인하지 못해 멈췄어요" } // copy:voice
-        let head = callJobs.isDurable ? "\(job.id)번 받았어요" : "\(job.id)번" // copy:voice
-        let starts = held ? callJobs.wouldStart(job.id) : job.state == .running
-        if !starts { return head + " · 앞 일이 끝나면 시작해요" } // copy:voice
-        return head + (held ? " · 2초 뒤 시작해요" : " · 시작해요") // copy:voice
+    private static func lostOnSave(_ job: CallJob) -> Bool {
+        CallIntakeReducer.lostOnSave(state: job.state, interrupted: job.interrupted)
     }
 
-    package static let intakeRefused = "보내지 않았어요 · 다시 말해 주세요" // copy:voice
+    private func intakeLine(_ job: CallJob, held: Bool) -> String {
+        let facts = CallIntakeFacts(persistenceFailed: callJobs.persistenceError != nil, durable: callJobs.isDurable,
+                                    wouldStart: held && callJobs.wouldStart(job.id))
+        return CallIntakeReducer.line(jobID: job.id, state: job.state, summary: job.summary, held: held, facts: facts)
+    }
+
+    package static let intakeRefused = CallIntakeReducer.refusedLine
 
     package func stopShortcut() {
         stopListening(reason: "stop shortcut")

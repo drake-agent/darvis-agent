@@ -71,6 +71,28 @@ public enum CodingFanIn {
         }
     }
 
+    public static func needsLook(_ group: Group, riskForProject: (String?) -> Attention.RiskRule = Attention.riskRule(project:)) -> Bool {
+        group.tasks.contains { task in
+            if outcome(task) != .succeeded { return true }
+            if let review = task.crossReview {
+                switch review.state {
+                case .findings, .missing, .pending: return true
+                case .clean where review.partial == true: return true
+                case .clean, .notRun: break
+                }
+            }
+            if WorkReceipt.qualifies(task) || task.workReceipt != nil {
+                let risk = riskForProject(task.projectPath)
+                if Attention.lookReason(task, risk: risk) != nil { return true }
+            }
+            return false
+        }
+    }
+
+    public static func needsLook(_ group: Group, risk: Attention.RiskRule) -> Bool {
+        needsLook(group, riskForProject: { _ in risk })
+    }
+
     public static func line(_ group: Group) -> String {
         let outcomes = group.tasks.map(outcome)
         let findings = group.tasks.filter { $0.crossReview?.state == .findings }.count

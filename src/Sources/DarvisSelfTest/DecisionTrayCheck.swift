@@ -248,6 +248,10 @@ func decisionTrayCheck() async throws {
     fullViewAsk.fullView = true
     fullViewAsk.input = "{\"command\":\"echo hi\"}"
     try require(BubbleBar.bar(for: fullViewAsk, now: now) == nil, "full-view outside ask must not open truncated 1-row bar")
+    try require(AgentAskRow.allowHint(fullViewAsk, opened: nil) == AgentAskRow.fullViewHint
+                    && AgentAskRow.allowHint(fullViewAsk, opened: fullViewAsk.id) == nil
+                    && AgentAskRow.allowHint(activeAsk, opened: nil) == nil,
+                "a 허용 that waits for the full view shows its hint until that view opens; a short ask shows none")
     if let askBar {
         try require(BubbleBar.synced(askBar, task: nil, asks: [activeAsk], stopping: false) != nil,
                     "synced should keep outside ask bar while ask stays open")

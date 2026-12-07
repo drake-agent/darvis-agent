@@ -57,6 +57,8 @@ public enum ConversationToolCatalog {
         .init("scroll", .computer, screen: .acts, chip: scrolling),
         .init("list_elements", .computer),
         .init("press_element", .computer, screen: .acts, undo: .whenGated),
+        .init("set_element_value", .computer, screen: .acts, chip: typing, undo: .whenGated),
+        .init("wait_for_element", .computer, screen: .looks, chip: looking),
         .init("calendar_events", .computer),
         .init("create_event", .computer, undo: .irreversible),
         .init("media_control", .computer),
@@ -109,7 +111,13 @@ public enum ConversationToolCatalog {
         .init(canvasDiagram, .own, undo: .reversible),
         .init(compareAgents, .own, undo: .irreversible),
         .init(comparePick, .own, undo: .irreversible),
-        .init("pick_variant", .own)
+        .init("pick_variant", .own),
+        .init("list_sub_sessions", .own, chip: searching),
+        .init("read_sub_session", .own, chip: searching),
+        .init("instant_run_start", .own),
+        .init("instant_run_status", .own),
+        .init("instant_run_resume", .own),
+        .init("instant_run_finish", .own, undo: .whenGated)
     ]
 
     public static let dispatchCoding = "dispatch_coding"

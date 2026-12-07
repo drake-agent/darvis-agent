@@ -49,10 +49,12 @@ If you also run Codex or Claude Code directly in Terminal, Darvis can watch thos
    darvis-ask inbox
    ```
 
-## Run Team Runs and Link a Dasks Board
+## Run Parallel Work, Team Runs, and Link a Dasks Board
 
+- **Instant parallel runs**: Ask Darvis to split independent subtasks across parallel coding workers without queuing them on an external board. Darvis tracks dependencies in a lightweight DAG (`InstantOrchestration`) and lets you promote or review results directly in the notch hub or canvas.
 - **Team runs**: Ask Darvis to run a multi-stage coding team on a task. One agent attacks the plan before implementation, another reviews the result, and a fix-and-rereview round follows (`공격 · 만들기 · 리뷰 · 고치기 · 재리뷰`).
-- **Dasks board (optional)**: Open **Settings → 컴퓨터 → Dasks 보드** and enter your board URL and token. Darvis then reads cards, surfaces decision requests, and fixes linked cards on isolated git branches. Without a configured board, Darvis sends no board data anywhere.
+- **Direct Antigravity conversation**: If `agy` is installed and signed in, Darvis can also talk directly through Antigravity in addition to using it as an ACP worker.
+- **Dasks board (optional)**: Open **Settings → 컴퓨터 → Dasks 보드** and enter your board URL and token. Darvis then reads cards, surfaces decision requests, supports 1-tap batch triage in the main chat, and fixes linked cards on isolated git branches. Without a configured board, Darvis sends no board data anywhere.
 
 ## Offload Speech and Local Models to a Second Mac (Optional)
 

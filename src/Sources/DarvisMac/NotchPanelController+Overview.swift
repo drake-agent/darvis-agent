@@ -13,6 +13,15 @@ extension NotchPanelController {
         showsOverview.toggle()
         refreshContentSize()
     }
+
+    func swallowQuietFanIn(_ group: CodingFanIn.Group, hasMore: Bool, tasks: [TaskRecord], after single: Bool) -> Bool {
+        guard ResultCard.mode == .look, !CodingFanIn.needsLook(group) else { return false }
+        fanInHandled.insert(group.turn)
+        onFanInShown?(group.turn)
+        if hasMore { syncFanInSummary(tasks, after: single) }
+        else { syncCompareSummary(tasks, after: single) }
+        return true
+    }
 }
 
 struct NotchOverviewPage: View {

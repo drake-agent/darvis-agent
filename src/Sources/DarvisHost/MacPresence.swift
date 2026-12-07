@@ -8,14 +8,18 @@ public struct UIElementInfo: Sendable, Equatable {
     public let enabled: Bool
     public let id: Int
     public let texts: [String]
-    public init(role: String, title: String, enabled: Bool = true, id: Int = 0, texts: [String] = []) {
-        self.role = role; self.title = title; self.enabled = enabled; self.id = id; self.texts = texts
+    public let axIdentifier: String?
+    public init(role: String, title: String, enabled: Bool = true, id: Int = 0, texts: [String] = [], axIdentifier: String? = nil) {
+        self.role = role; self.title = title; self.enabled = enabled; self.id = id; self.texts = texts; self.axIdentifier = axIdentifier
     }
 
     public var allTexts: [String] { [title] + texts }
 }
 
-open class WalkHandle: @unchecked Sendable { public init() {} }
+open class WalkHandle: @unchecked Sendable {
+    public init() {}
+    open func sameWindow(as other: WalkHandle) -> Bool { self === other }
+}
 
 public struct AppWindowElements: Sendable, Equatable {
     public let app: MomentApp
@@ -23,14 +27,23 @@ public struct AppWindowElements: Sendable, Equatable {
     public let token: UUID
     public let fromFront: Bool
     public let handle: WalkHandle?
+    public let windowID: String?
     public let windowTexts: [String]?
     public init(app: MomentApp, elements: [UIElementInfo], token: UUID = UUID(), fromFront: Bool = false, handle: WalkHandle? = nil,
-                windowTexts: [String]? = []) {
-        self.app = app; self.elements = elements; self.token = token; self.fromFront = fromFront; self.handle = handle; self.windowTexts = windowTexts
+                windowID: String? = nil, windowTexts: [String]? = []) {
+        self.app = app; self.elements = elements; self.token = token; self.fromFront = fromFront; self.handle = handle
+        self.windowID = windowID; self.windowTexts = windowTexts
+    }
+    public func isSameWindow(as other: AppWindowElements) -> Bool {
+        guard app == other.app else { return false }
+        if let h1 = handle, let h2 = other.handle { return h1.sameWindow(as: h2) }
+        if handle != nil || other.handle != nil { return false }
+        if let w1 = windowID, let w2 = other.windowID { return w1 == w2 }
+        return windowID == nil && other.windowID == nil
     }
     public static func == (a: Self, b: Self) -> Bool {
         a.app == b.app && a.elements == b.elements && a.token == b.token && a.fromFront == b.fromFront && a.handle === b.handle
-            && a.windowTexts == b.windowTexts
+            && a.windowID == b.windowID && a.windowTexts == b.windowTexts
     }
 }
 
@@ -86,7 +99,9 @@ public protocol MacPresenceDriver: Sendable {
     var homeDirectory: String { get }
     func accessibilityTrusted() async -> Bool
     func windowElements(app: String?, limit: Int) async -> AppWindowElements?
+    func windowElements(app: String?, limit: Int, deadline: Deadline?) async -> AppWindowElements?
     func press(_ target: ElementTarget, allowed: @escaping @Sendable () -> Bool) async -> PressResult
+    func setValue(_ target: ElementTarget, text: String, allowed: @escaping @Sendable () -> Bool) async -> SetValueResult
     func calendarAccess() async -> Bool
     func events(from: Date, to: Date) async throws -> [CalendarEventInfo]
     func createEvent(title: String, start: Date, end: Date, notes: String?) async throws -> String
@@ -94,6 +109,14 @@ public protocol MacPresenceDriver: Sendable {
     func spotlight(_ query: String, limit: Int) async throws -> [FileHit]
     func fileInfo(_ path: String) async -> FileHit?
     func open(_ path: String) async throws
+}
+
+extension MacPresenceDriver {
+    public func setValue(_ target: ElementTarget, text: String, allowed: @escaping @Sendable () -> Bool) async -> SetValueResult { .failed }
+    public func windowElements(app: String?, limit: Int, deadline: Deadline?) async -> AppWindowElements? {
+        if let deadline, deadline.expired { return nil }
+        return await windowElements(app: app, limit: limit)
+    }
 }
 
 public enum MacPresence {
@@ -112,7 +135,10 @@ public enum MacPresence {
         if trimmed.hasPrefix("AX") { return trimmed }
         let map = ["button": "AXButton", "link": "AXLink", "menuitem": "AXMenuItem", "menu_item": "AXMenuItem", "menubutton": "AXMenuButton",
                    "popupbutton": "AXPopUpButton", "popup": "AXPopUpButton", "checkbox": "AXCheckBox", "radiobutton": "AXRadioButton",
-                   "radio": "AXRadioButton", "tab": "AXTab", "cell": "AXCell", "segment": "AXSegment"]
+                   "radio": "AXRadioButton", "tab": "AXTab", "cell": "AXCell", "segment": "AXSegment",
+                   "textfield": "AXTextField", "text_field": "AXTextField", "textarea": "AXTextArea", "text_area": "AXTextArea",
+                   "searchfield": "AXSearchField", "search_field": "AXSearchField", "combobox": "AXComboBox", "combo_box": "AXComboBox",
+                   "securetextfield": "AXSecureTextField", "secure_text_field": "AXSecureTextField"]
         return map[trimmed.lowercased().replacingOccurrences(of: " ", with: "")] ?? "AX" + trimmed.prefix(1).uppercased() + trimmed.dropFirst()
     }
 
@@ -144,19 +170,20 @@ public enum MacPresence {
     }
 
     public static func needsApproval(_ element: UIElementInfo) -> Bool {
+        if element.title == SecretText.Strict.hiddenLine { return true }
         let text = element.allTexts.joined(separator: " ").lowercased()
         return element.title.trimmingCharacters(in: .whitespaces).isEmpty || ComputerControl.sendWords.contains { text.contains($0) }
     }
 
     public static func pressableTitles(_ elements: [UIElementInfo]) -> [String] {
         var seen = Set<String>()
-        return elements.filter { isPressable($0.role) && $0.enabled && !$0.title.isEmpty }.map(\.title)
+        return elements.filter { isPressable($0.role) && $0.enabled && !$0.title.isEmpty }
+            .map(safeElementTitle)
             .filter { seen.insert($0).inserted }.prefix(missingLimit).map { $0 }
     }
 
     public static func describe(_ elements: [UIElementInfo]) -> String {
-        elements.prefix(listLimit).map { "\(String($0.role.dropFirst(2))) · \($0.title.isEmpty ? "(이름 없음)" : $0.title)\($0.enabled ? "" : " · 꺼짐")" }
-            .joined(separator: "\n")
+        elements.prefix(listLimit).map(describeOne).joined(separator: "\n")
     }
 
     public static func isAllowedPath(_ path: String, home: String) -> Bool {

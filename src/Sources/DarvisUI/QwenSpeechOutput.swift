@@ -68,21 +68,7 @@ package final class QwenSpeechOutput: SpeechOutput {
 
     #if os(macOS)
     convenience init() {
-        let cortex = CortexSpeechGenerator()
-        let rawLocal = FallbackSpeechGenerator(primary: cortex, fallback: MachineQwenGenerator(),
-                                               primaryAvailable: { cortex.isAvailable })
-        let localVoice = CachingSpeechGenerator(
-            inner: rawLocal,
-            cache: .shared,
-            voiceKey: { cortex.isAvailable ? cortex.voiceKey : "qwen" }
-        )
-        if CortexConfig.isEnabled() {
-            localVoice.prewarm(
-                texts: Acknowledgement.prewarmCues,
-                isBusy: { cortex.isGenerating },
-                fetcher: { text in await cortex.fetchBackgroundPCM(text) }
-            )
-        }
+        let localVoice = LocalVoiceChain.make(prewarm: true).voice
         let startFrames = CortexConfig.isEnabled() ? 2_400 : 15_360
         self.init(native: LocalSpeechOutput(), generator: ReplyVoiceRouter(qwen: localVoice, cloud: CloudVoiceGenerator()),
                   player: VoiceAudioPlayer(startFrames: startFrames),

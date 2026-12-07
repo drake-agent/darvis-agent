@@ -104,6 +104,12 @@ package struct AgentAskRow: View {
                         }
                     }
                     .disabled(sendingIDs.contains(ask.id))
+                    if let hint = Self.allowHint(ask, opened: opened) {
+                        Text(verbatim: hint)
+                            .font(.system(size: DarvisTextSize.callout.value))
+                            .foregroundStyle(.primary.opacity(DarvisOpacity.half.value))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
             }
             .padding(.horizontal, insetsHorizontally ? DarvisTheme.notchInset : DarvisSpace.regular.value)
@@ -186,6 +192,12 @@ package struct AgentAskRow: View {
     }
 
     package static func needsFullView(_ ask: AgentInbox.Ask) -> Bool { ask.fullView == true && ask.input != nil }
+
+    package static let fullViewHint = "전체 보기 후 허용"
+
+    package static func allowHint(_ ask: AgentInbox.Ask, opened: String?) -> String? {
+        needsFullView(ask) && opened != ask.id ? fullViewHint : nil
+    }
 
     private func fullInput(_ input: String) -> some View {
         ScrollView {
