@@ -48,7 +48,7 @@ public struct PairedComputersView: View {
                             #if os(iOS)
                             .buttonStyle(.phoneRow(cornerRadius: DarvisRadius.field.value))
                             #else
-                            .buttonStyle(.darvisPress)
+                            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.field.value))
                             #endif
                             .disabled(!pairing.canChangeComputer)
                             .accessibilityLabel("\(computer.name), \(computer.address)")
@@ -56,10 +56,9 @@ public struct PairedComputersView: View {
                             .accessibilityHint("이 Mac의 대화와 작성 중인 글을 엽니다")
                             Button { removing = computer } label: {
                                 Image(systemName: "minus.circle").foregroundStyle(.darvisSecondary)
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                                    .frame(width: DarvisTarget.minimum, height: DarvisTarget.minimum).contentShape(Rectangle())
                             }
                             .buttonStyle(.darvisPress)
-                            .frame(width: 44)
                             .disabled(!pairing.canChangeComputer)
                             .accessibilityLabel("\(computer.name), \(computer.address) 목록에서 지우기")
                         }.darvisPadding(.trailing, .tight)

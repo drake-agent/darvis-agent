@@ -533,7 +533,7 @@ public actor CodexConversationServer {
         let (shown, pin) = await tools.prepare(call)
         guard let approval = shown else {
             switch call {
-            case .dispatchCoding, .compareAgents, .comparePick: break
+            case .dispatchCoding, .compareAgents, .comparePick, .dasksTriageBatch: break
             default: throw CancellationError()
             }
             let text = try await tools.performApproved(call, pin: pin)

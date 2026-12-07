@@ -146,12 +146,10 @@ package struct PhoneCallScreen: View {
             DasksDecisionCard(model: dasks, turn: turn, compact: true).darvisPadding(.horizontal, .loose)
             let label = dasksLive.doing.isEmpty ? "정할 것 \(dasks.turns.count)개 보기" : "정할 것 \(dasks.turns.count) · 진행 \(dasksLive.doing.count)"
             Button(label) { dasks.listOpen = true }
-                .buttonStyle(.plain).font(.caption).foregroundStyle(palette.secondary)
-                .frame(minHeight: DarvisTarget.minimum)
+                .buttonStyle(.darvisLink(small: true, tall: true, tint: palette.secondary))
         } else if call.waiting == nil, !dasksLive.doing.isEmpty {
             Button("진행 중 \(dasksLive.doing.count)개") { dasks.listOpen = true }
-                .buttonStyle(.plain).font(.caption).foregroundStyle(palette.secondary)
-                .frame(minHeight: DarvisTarget.minimum)
+                .buttonStyle(.darvisLink(small: true, tall: true, tint: palette.secondary))
         }
     }
 
@@ -370,8 +368,9 @@ package struct PhoneCallEndLine: View {
                 Image(systemName: "phone.fill").font(.caption2)
                 Text(verbatim: summary.line).font(.caption)
                 if !summary.ignored.isEmpty {
-                    Button("보기") { showIgnored = true }.font(.caption.weight(.medium)).buttonStyle(.darvisPress)
-                        .frame(minHeight: 44).accessibilityHint("통화에서 안 보낸 말 보기")
+                    Button("보기") { showIgnored = true }
+                        .buttonStyle(.darvisLink(small: true, tall: true))
+                        .accessibilityHint("통화에서 안 보낸 말 보기")
                 }
             }
             .foregroundStyle(.darvisSecondary)

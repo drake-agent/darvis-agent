@@ -32,19 +32,51 @@ public final class IrreversibleGate: @unchecked Sendable {
 
     private static let saidLock = NSLock()
     nonisolated(unsafe) private static var said: [UUID: (line: String, id: String)] = [:]
+    nonisolated(unsafe) private static var lateSinks: [UUID: @Sendable (String) -> Void] = [:]
 
     static func noteSaid(_ approval: UUID, line: String, id: String) {
-        saidLock.withLock {
+        let lateSink: (@Sendable (String) -> Void)? = saidLock.withLock {
+            if let sink = lateSinks.removeValue(forKey: approval) { return sink }
             if said.count >= 64 { said.removeAll() }
             said[approval] = (line, id)
+            return nil
+        }
+        lateSink?(line)
+    }
+
+    static func drainOrAttachLateSink(approvals: [UUID], sink: @escaping @Sendable (String) -> Void) -> [String] {
+        guard !approvals.isEmpty else { return [] }
+        return saidLock.withLock {
+            var immediate: [String] = []
+            for id in approvals {
+                if let entry = said.removeValue(forKey: id) {
+                    lateSinks.removeValue(forKey: id)
+                    immediate.append(entry.line)
+                } else {
+                    if lateSinks.count >= 64 { lateSinks.removeAll() }
+                    lateSinks[id] = sink
+                }
+            }
+            return immediate
         }
     }
 
     static func answer(_ text: String, adding approvals: [UUID]) -> String {
-        let lines = saidLock.withLock { approvals.compactMap { said.removeValue(forKey: $0) } }
-        let missing = lines.filter { !text.contains($0.id) }.map(\.line)
-        guard !missing.isEmpty else { return text }
-        return (missing + [text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }).joined(separator: "\n")
+        answerWithLines(text, adding: approvals).text
+    }
+
+    static func answerWithLines(_ text: String, adding approvals: [UUID]) -> (text: String, lines: [String]) {
+        let entries = saidLock.withLock {
+            approvals.compactMap { id -> (line: String, id: String)? in
+                lateSinks.removeValue(forKey: id)
+                return said.removeValue(forKey: id)
+            }
+        }
+        let allLines = entries.map(\.line)
+        let missing = entries.filter { !text.contains($0.id) }.map(\.line)
+        guard !missing.isEmpty else { return (text, allLines) }
+        let combined = (missing + [text.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }).joined(separator: "\n")
+        return (combined, allLines)
     }
 
     public func newMessage() { lock.withLock { refused.removeAll() } }
@@ -125,7 +157,14 @@ extension ConversationTools {
         case .dasksSteer: ConversationToolCatalog.irreversibleMark(DasksSteerDraft.toolName)
         case .dasksStop: ConversationToolCatalog.irreversibleMark(DasksStopDraft.toolName)
         case .dasksReprioritize: ConversationToolCatalog.irreversibleMark(DasksPriorityDraft.toolName)
+        case .dasksHandoff: ConversationToolCatalog.irreversibleMark(DasksHandoffDraft.toolName)
+        case .dasksTriageBatch: ConversationToolCatalog.irreversibleMark(DasksBatchTriageDraft.toolName)
         case .dispatchCoding: ConversationToolCatalog.irreversibleMark(ConversationToolCatalog.dispatchCoding)
+        case .codingFollowUp: ConversationToolCatalog.irreversibleMark(CodingFollowUpDraft.toolName)
+        case .codingStop: ConversationToolCatalog.irreversibleMark(CodingStopDraft.toolName)
+        case .codingHandoff: ConversationToolCatalog.irreversibleMark(CodingHandoffDraft.toolName)
+        case .t3Dispatch: ConversationToolCatalog.irreversibleMark(T3CodeDispatchDraft.toolName)
+        case .grokBotSend: ConversationToolCatalog.irreversibleMark(GrokBotSendDraft.toolName)
         case .compareAgents: ConversationToolCatalog.irreversibleMark(ConversationToolCatalog.compareAgents)
         case .comparePick: ConversationToolCatalog.irreversibleMark(ConversationToolCatalog.comparePick)
         default: nil

@@ -10,6 +10,11 @@ extension AgentInbox {
     public static let maxToolCharacters = 64
     public static let maxDetailCharacters = 300
     public static let maxTitleCharacters = 80
+    public static let maxOptions = 6
+    public static let maxOptionCharacters = 80
+    public static let maxAnswerCharacters = 1_000
+    public static let maxAnswerUTF8Bytes = 4 * 1024
+    public static let maxReplyBytes = 32 * 1024
     public static let maxInputBytes = 8 * 1024
     public static let fullViewLine = "전체 내용은 Mac에서만 보여요"
 
@@ -85,6 +90,8 @@ extension AgentInbox {
         public var wait: TimeInterval?
         public var input: String?
         public var withdraw: Bool?
+        public var options: [String]?
+        public var allowFreeform: Bool?
 
         public func hold(permissionWait: TimeInterval, decisionWait: TimeInterval = AgentInbox.decisionWait) -> TimeInterval {
             guard isDecision else { return permissionWait }
@@ -92,12 +99,14 @@ extension AgentInbox {
             return min(wait, decisionWait)
         }
 
-        public init(agent: Agent, sessionID: String, cwd: String, tool: String, detail: String, title: String? = nil) {
+        public init(agent: Agent, sessionID: String, cwd: String, tool: String, detail: String, title: String? = nil,
+                    options: [String]? = nil, allowFreeform: Bool? = nil) {
             self.agent = agent; self.sessionID = sessionID; self.cwd = cwd; self.tool = tool; self.detail = detail
-            self.title = title
+            self.title = title; self.options = options; self.allowFreeform = allowFreeform
         }
 
         public var isDecision: Bool { title != nil }
+        public var isQuestion: Bool { title != nil && (options != nil || allowFreeform == true) }
 
         public var needsFullView: Bool {
             guard !isDecision, let input, let object = AgentInbox.inputObject(input) else { return false }
@@ -121,7 +130,24 @@ extension AgentInbox {
                 guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 copy.title = line
                 keyed = keyed || SecretText.Strict.trips(title) || SecretText.Strict.trips(line)
+            } else if options != nil || allowFreeform != nil {
+                return nil
             }
+            if let rawOptions = options {
+                var cleanOptions: [String] = []
+                var seen: Set<String> = []
+                for raw in rawOptions {
+                    guard let cleaned = AgentInbox.clean(raw, limit: AgentInbox.maxOptionCharacters) else { return nil }
+                    keyed = keyed || SecretText.Strict.trips(raw) || SecretText.Strict.trips(cleaned)
+                    if seen.insert(cleaned).inserted { cleanOptions.append(cleaned) }
+                }
+                guard cleanOptions.count <= AgentInbox.maxOptions else { return nil }
+                if allowFreeform != true {
+                    guard cleanOptions.count >= 2 else { return nil }
+                }
+                copy.options = cleanOptions.isEmpty ? nil : cleanOptions
+            }
+            if copy.allowFreeform == false { copy.allowFreeform = nil }
             copy.detailHasKey = keyed ? true : nil
             return copy
         }
@@ -146,6 +172,8 @@ extension AgentInbox {
         public var title: String?
         public var input: String?
         public var fullView: Bool?
+        public var options: [String]?
+        public var allowFreeform: Bool?
 
         public init(id: String, request: AskRequest, createdAt: Date, expiresAt: Date) {
             self.id = id; agent = request.agent; sessionID = request.sessionID; cwd = request.cwd
@@ -154,17 +182,23 @@ extension AgentInbox {
             fullView = request.needsFullView ? true : nil
             macOnly = request.detailHasKey == true || fullView == true ? true : nil
             title = request.title
+            options = request.options
+            allowFreeform = request.allowFreeform
             digest = Self.digest(id: id, request: request)
         }
 
         public var isDecision: Bool { title != nil }
+        public var isQuestion: Bool { isDecision && (options != nil || allowFreeform == true) }
 
         public var folderName: String { (cwd as NSString).lastPathComponent }
 
         public static func digest(id: String, request: AskRequest) -> String {
-            let text = ([id, request.agent.rawValue, request.sessionID, request.cwd, request.tool, request.detail]
-                + (request.title.map { [$0] } ?? []) + (request.input.map { ["input", $0] } ?? [])).joined(separator: "\u{1F}")
-            return Data(text.utf8).sha256Hex
+            var parts = [id, request.agent.rawValue, request.sessionID, request.cwd, request.tool, request.detail]
+            if let title = request.title { parts.append(title) }
+            if let input = request.input { parts.append(contentsOf: ["input", input]) }
+            if let options = request.options { parts.append(contentsOf: ["options"] + options) }
+            if request.allowFreeform == true { parts.append("freeform") }
+            return Data(parts.joined(separator: "\u{1F}").utf8).sha256Hex
         }
     }
 
@@ -197,8 +231,9 @@ extension AgentInbox {
         public var decision: Decision
         public var delivery: String?
         public var inputSHA256: String?
-        public init(decision: Decision, delivery: String? = nil, inputSHA256: String? = nil) {
-            self.decision = decision; self.delivery = delivery; self.inputSHA256 = inputSHA256
+        public var answer: String?
+        public init(decision: Decision, delivery: String? = nil, inputSHA256: String? = nil, answer: String? = nil) {
+            self.decision = decision; self.delivery = delivery; self.inputSHA256 = inputSHA256; self.answer = answer
         }
     }
 

@@ -143,8 +143,8 @@ package struct WorkPlanScreen: View {
                     model.workPlanDraft = WorkPlan(goal: model.workPlanGoal, steps: [.init(id: 1, title: "초안 작성", kind: .draft, instruction: model.workPlanGoal)])
                     expandedStep = 1
                 }
-                .buttonStyle(.plain).font(.callout).foregroundStyle(PlanInk.secondary)
-                .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle()).disabled(busy)
+                .buttonStyle(.darvisLink(tall: true, tint: PlanInk.secondary))
+                .disabled(busy)
             }
             if let error = model.workPlanError {
                 Text(verbatim: error).font(.callout).foregroundStyle(PlanInk.error).textSelection(.enabled)
@@ -166,7 +166,7 @@ package struct WorkPlanScreen: View {
             .background(PlanInk.field, in: RoundedRectangle(cornerRadius: DarvisTheme.fieldRadius))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisRow(cornerRadius: DarvisTheme.fieldRadius))
         .accessibilityLabel("\(step.id)단계 \(step.title), \(caption(step))")
         .accessibilityHint("눌러서 고치기")
     }
@@ -194,8 +194,7 @@ package struct WorkPlanScreen: View {
                 }
                 Button { withAnimation(.easeOut(duration: 0.18)) { expandedStep = nil } } label: {
                     Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(PlanInk.tertiary)
-                        .frame(minWidth: DarvisTarget.minimum, minHeight: DarvisTarget.minimum).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("접기")
+                }.buttonStyle(.darvisIcon(size: DarvisTarget.compactMac, hitWidth: DarvisTarget.minimum, hitHeight: DarvisTarget.minimum)).accessibilityLabel("접기")
             }
             ViewThatFits(in: .horizontal) {
                 kindChips(index, step)
@@ -231,7 +230,7 @@ package struct WorkPlanScreen: View {
                                     .background { PlanChipShape(fill: on ? PlanInk.edge : .clear, edge: on ? .clear : PlanInk.edge) }
                                     .contentShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.darvisPress)
                                 .accessibilityLabel("\(other.id)단계 \(other.title) 끝날 때까지 기다리기")
                                 .accessibilityValue(on ? "켜짐" : "꺼짐")
                             }
@@ -245,8 +244,7 @@ package struct WorkPlanScreen: View {
                         expandedStep = nil
                     }
                 }
-                .buttonStyle(.plain).font(.caption).foregroundStyle(PlanInk.tertiary)
-                .frame(minWidth: DarvisTarget.minimum, minHeight: 32).contentShape(Rectangle())
+                .buttonStyle(.darvisLink(small: true, tint: PlanInk.tertiary))
                 .accessibilityLabel("\(step.id)단계 빼기")
             }
         }
@@ -299,7 +297,7 @@ package struct WorkPlanScreen: View {
 
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { chipLabel(title, selected: selected) }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisPress)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -326,12 +324,11 @@ package struct WorkPlanScreen: View {
                         .background(PlanInk.accent.opacity(busy || !model.isConnected || plan.steps.isEmpty ? DarvisOpacity.disabled.value : 1), in: RoundedRectangle(cornerRadius: DarvisRadius.card.value))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).disabled(busy || !model.isConnected || plan.steps.isEmpty)
+                .buttonStyle(.darvisPress).disabled(busy || !model.isConnected || plan.steps.isEmpty)
             }
             if model.workPlanSuggested && (model.workPlanDraft != nil || model.workPlanError != nil) {
                 Button("대화로 답") { model.answerWorkPlanInConversation() }
-                    .buttonStyle(.plain).font(.callout).foregroundStyle(PlanInk.secondary)
-                    .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    .buttonStyle(.darvisLink(tall: true, tint: PlanInk.secondary))
                     .disabled(model.isSendingWorkPlan)
             }
         }

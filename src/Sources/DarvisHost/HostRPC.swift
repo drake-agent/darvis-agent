@@ -109,6 +109,12 @@ public enum HostRPC {
                     throw DarvisError.unsupported("확인 끝남")
                 }
                 reply = .acknowledged
+            case .answerAgentAsk(let id, let digest, let allow, let answer):
+                guard AgentInboxSwitch.isEnabled,
+                      AgentPermissionDesk.shared.decide(id, digest: digest, decision: allow ? .allow : .deny, answer: answer, fromPhone: true) else {
+                    throw DarvisError.unsupported("확인 끝남")
+                }
+                reply = .acknowledged
             case .agentPushRegister, .agentPushUnregister:
                 reply = try agentPush(call)
             case .missionShot(let id): reply = .missionShot(try await client.missionShot(id))

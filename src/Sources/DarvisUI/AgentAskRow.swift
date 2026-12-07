@@ -68,9 +68,7 @@ package struct AgentAskRow: View {
                         Button(opened == ask.id ? "접기" : "전체 보기") {
                             withAnimation(.easeOut(duration: 0.15)) { opened = opened == ask.id ? nil : ask.id }
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: DarvisTextSize.callout.value, weight: .medium))
-                        .foregroundStyle(DarvisTheme.attention(for: scheme))
+                        .buttonStyle(.darvisLink(small: false, tint: DarvisTheme.attention(for: scheme)))
                         .accessibilityLabel(opened == ask.id ? "전체 입력 접기" : "전체 입력 보기 · \(ask.tool)")
                     }
                 }
@@ -117,7 +115,7 @@ package struct AgentAskRow: View {
     private func decisionCard(_ ask: AgentInbox.Ask, position: (index: Int, count: Int)?) -> some View {
         VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
             HStack(spacing: DarvisSpace.compact.value) {
-                Text("결정").font(.system(size: DarvisTextSize.caption.value, weight: .semibold))
+                Text(ask.isQuestion ? "질문" : "결정").font(.system(size: DarvisTextSize.caption.value, weight: .semibold))
                     .foregroundStyle(DarvisTheme.attention(for: scheme))
                 Text(verbatim: Self.source(ask, more: 0))
                     .font(.system(size: DarvisTextSize.callout.value)).foregroundStyle(.primary.opacity(DarvisOpacity.half.value))
@@ -127,12 +125,14 @@ package struct AgentAskRow: View {
                     Text(verbatim: notice).font(.system(size: DarvisTextSize.callout.value)).foregroundStyle(.primary.opacity(DarvisOpacity.half.value))
                 }
                 if let position {
-                    HStack(spacing: DarvisSpace.tight.value) {
+                    HStack(spacing: DarvisSpace.hairline.value) {
                         Button { turn(-1, count: position.count) } label: { Image(systemName: "chevron.left") }
-                            .buttonStyle(.plain).accessibilityLabel("이전 결정")
+                            .buttonStyle(.darvisIcon(size: DarvisSpace.loose.value, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac))
+                            .accessibilityLabel("이전 결정")
                         Text(verbatim: "\(position.index + 1)/\(position.count)").monospacedDigit()
                         Button { turn(1, count: position.count) } label: { Image(systemName: "chevron.right") }
-                            .buttonStyle(.plain).accessibilityLabel("다음 결정")
+                            .buttonStyle(.darvisIcon(size: DarvisSpace.loose.value, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac))
+                            .accessibilityLabel("다음 결정")
                     }
                     .font(.system(size: DarvisTextSize.callout.value)).foregroundStyle(.primary.opacity(DarvisOpacity.secondary.value))
                 }
@@ -147,6 +147,8 @@ package struct AgentAskRow: View {
             }
             if Self.phoneCopy(ask) {
                 Text("Mac에서 확인").font(.system(size: DarvisTextSize.callout.value)).foregroundStyle(.primary.opacity(DarvisOpacity.secondary.value))
+            } else if ask.isQuestion {
+                questionControls(ask)
             } else {
                 DecisionButtons(small: true,
                                 secondary: [DecisionAction("거절", accessibilityLabel: "거절 · \(ask.title ?? ask.tool)") { send(ask, .deny) }],
@@ -208,7 +210,7 @@ package struct AgentAskRow: View {
     }
 
     package static func title(_ ask: AgentInbox.Ask) -> String {
-        if let title = ask.title { return "결정 필요 · \(title)" }
+        if let title = ask.title { return ask.isQuestion ? "질문 · \(title)" : "결정 필요 · \(title)" }
         return "\(ask.tool) \(StatusWord.awaitingApproval)"
     }
 
@@ -217,10 +219,88 @@ package struct AgentAskRow: View {
         return more > 0 ? base + " · 외 \(more)개" : base
     }
 
-    private func send(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision) {
+    private func questionControls(_ ask: AgentInbox.Ask) -> some View {
+        let draftBinding = Binding<String>(
+            get: { inbox.questionDrafts[ask.id] ?? "" },
+            set: { inbox.questionDrafts[ask.id] = $0 }
+        )
+        let trimmedDraft = draftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+            if let options = ask.options, !options.isEmpty {
+                VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            send(ask, .allow, text: option)
+                        } label: {
+                            Text(verbatim: option)
+                                .font(.system(size: DarvisTextSize.callout.value, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .darvisPadding(.horizontal, .compact)
+                                .darvisPadding(.vertical, .tight)
+                                .background(.primary.opacity(DarvisOpacity.wash.value),
+                                            in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
+                                    .stroke(.primary.opacity(DarvisOpacity.edge.value)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(option) · \(ask.title ?? ask.tool)")
+                    }
+                }
+            }
+            if ask.allowFreeform == true {
+                let answerTooLong = trimmedDraft.count > AgentInbox.maxAnswerCharacters
+                    || trimmedDraft.utf8.count > AgentInbox.maxAnswerUTF8Bytes
+                VStack(alignment: .leading, spacing: DarvisSpace.hairline.value) {
+                    HStack(spacing: DarvisSpace.compact.value) {
+                        TextField("답변 입력", text: draftBinding)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: DarvisTextSize.callout.value))
+                            .darvisPadding(.horizontal, .compact)
+                            .darvisPadding(.vertical, .tight)
+                            .background(.primary.opacity(DarvisOpacity.wash.value),
+                                        in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
+                            .onSubmit {
+                                guard !trimmedDraft.isEmpty, !answerTooLong else { return }
+                                send(ask, .allow, text: trimmedDraft)
+                            }
+                        Button("보내기") {
+                            guard !trimmedDraft.isEmpty, !answerTooLong else { return }
+                            send(ask, .allow, text: trimmedDraft)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: DarvisTextSize.callout.value, weight: .semibold))
+                        .foregroundStyle(DarvisTheme.accent(for: scheme))
+                        .disabled(trimmedDraft.isEmpty || answerTooLong)
+                    }
+                    if answerTooLong {
+                        Text(verbatim: "답변 길이 초과 (최대 \(AgentInbox.maxAnswerCharacters)자 · \(AgentInbox.maxAnswerUTF8Bytes)B)")
+                            .font(.system(size: DarvisTextSize.caption.value))
+                            .foregroundStyle(DarvisTheme.error(for: scheme))
+                    }
+                }
+            }
+            HStack(spacing: DarvisSpace.compact.value) {
+                Text(verbatim: ask.tool)
+                    .font(.system(size: DarvisTextSize.caption.value, design: .monospaced))
+                    .foregroundStyle(.primary.opacity(DarvisOpacity.secondary.value)).lineLimit(1)
+                    .darvisPadding(.horizontal, .tight).darvisPadding(.vertical, .hairline)
+                    .background(.primary.opacity(DarvisOpacity.wash.value), in: RoundedRectangle(cornerRadius: DarvisRadius.chip.value))
+                Spacer(minLength: 0)
+                Button("취소") { send(ask, .deny) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: DarvisTextSize.callout.value))
+                    .foregroundStyle(.primary.opacity(DarvisOpacity.secondary.value))
+                    .accessibilityLabel("취소 · \(ask.title ?? ask.tool)")
+            }
+        }
+        .disabled(sendingIDs.contains(ask.id))
+    }
+
+    private func send(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision, text: String? = nil) {
         guard sendingIDs.insert(ask.id).inserted else { return }
         Task { @MainActor in
-            await inbox.answer(ask, decision)
+            _ = await inbox.answer(ask, decision, text: text)
             sendingIDs.remove(ask.id)
         }
     }

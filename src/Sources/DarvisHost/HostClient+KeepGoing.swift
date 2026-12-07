@@ -75,7 +75,7 @@ extension HostClient {
         for id in await store.resumableAtLaunch where !submitted.contains(id) {
             guard let record = await store.get(id), record.status == .queued else { continue }
             if record.kind == .conversation { waiting.append(record) }
-            else if record.launchPending != nil, record.teamRun?.attack == nil { unspawned.append(record) }
+            else if record.launchPending != nil, record.teamRun?.attack == nil, record.reviewOf == nil, record.teamOf == nil { unspawned.append(record) }
         }
         for record in waiting {
             submitted.insert(record.id)

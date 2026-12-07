@@ -82,6 +82,7 @@ public enum HostCall: Codable, Sendable {
     case usage
     case agentInbox
     case decideAgentPermission(id: String, digest: String, allow: Bool)
+    case answerAgentAsk(id: String, digest: String, allow: Bool, answer: String?)
     case agentPushRegister(token: Data, environment: String)
     case agentPushUnregister(token: Data)
     case missionShot(taskID: UUID)
@@ -336,6 +337,11 @@ public struct RemoteClient: DarvisClient, MacStatusSource {
     }
     public func decideAgentPermission(id: String, digest: String, allow: Bool) async throws {
         guard case .acknowledged = try await call(.decideAgentPermission(id: id, digest: digest, allow: allow)) else {
+            throw DarvisError.invalidRequest
+        }
+    }
+    public func answerAgentAsk(_ ask: AgentInbox.Ask, allow: Bool, answer: String?) async throws {
+        guard case .acknowledged = try await call(.answerAgentAsk(id: ask.id, digest: ask.digest, allow: allow, answer: answer)) else {
             throw DarvisError.invalidRequest
         }
     }

@@ -82,10 +82,10 @@ struct LiveHealthProbes: HealthProbes {
 
     func logins() async -> HealthLogins {
         _ = await guestSetup?.value
-        let agyInstalled = ConnectionChecks.executable("agy") != nil || RemoteAgentConfig.isEnabled()
-        return HealthLogins(codex: HealthLogin(installed: ConnectionChecks.executable("codex") != nil),
-                            claude: HealthLogin(installed: ConnectionChecks.executable("claude") != nil),
-                            antigravity: HealthLogin(installed: agyInstalled))
+        let remote = !DarvisProfile.isGuest && RemoteAgentConfig.isEnabled()
+        return HealthLogins(codex: HealthLogin(installed: remote || ConnectionChecks.executable("codex") != nil),
+                            claude: HealthLogin(installed: remote || ConnectionChecks.executable("claude") != nil),
+                            antigravity: HealthLogin(installed: remote || ConnectionChecks.executable("agy") != nil))
     }
 
     func acpWorkers() async -> [HealthACPWorker] { HealthACPWorker.live() }

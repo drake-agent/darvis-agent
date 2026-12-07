@@ -10,17 +10,25 @@ public final class AgentInboxModel {
     public private(set) var snapshot = AgentInbox.Snapshot()
     public private(set) var summary = AgentInbox.Summary(total: 0, waiting: [])
     public private(set) var asks: [AgentInbox.Ask] = []
+    public var questionDrafts: [String: String] = [:]
     public private(set) var notice: String?
     public struct Receipt: Equatable, Sendable {
         public var askID: String
         public var allowed: Bool
         public var title: String
-        public init(askID: String, allowed: Bool, title: String) { self.askID = askID; self.allowed = allowed; self.title = title }
-        public var line: String { "\(allowed ? "허용됨" : "거절됨") · \(title)" }
+        public var answerText: String?
+        public init(askID: String, allowed: Bool, title: String, answerText: String? = nil) {
+            self.askID = askID; self.allowed = allowed; self.title = title; self.answerText = answerText
+        }
+        public var line: String {
+            if let answerText, !answerText.isEmpty { return "답변됨 · \(answerText) · \(title)" }
+            return "\(allowed ? "허용됨" : "거절됨") · \(title)"
+        }
     }
     public private(set) var receipt: Receipt?
     public static let receiptTime: Duration = .seconds(4)
     @ObservationIgnored public var decide: ((AgentInbox.Ask, AgentInbox.Decision) async -> Bool)?
+    @ObservationIgnored public var answerQuestion: ((AgentInbox.Ask, AgentInbox.Decision, String?) async -> Bool)?
     @ObservationIgnored public var open: ((AgentInbox.Session) -> Void)?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var ticker: Task<Void, Never>?
@@ -43,18 +51,40 @@ public final class AgentInboxModel {
         if visible.isEmpty && inFlightAskIDs.isEmpty { notice = nil }
     }
 
-    public func answer(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision) async {
-        guard let decide, !inFlightAskIDs.contains(ask.id) else { return }
+    @discardableResult
+    public func answer(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision, text: String? = nil) async -> Bool {
+        guard !inFlightAskIDs.contains(ask.id) else { return false }
+        guard answerQuestion != nil || decide != nil else { return false }
+        if ask.isQuestion && decision == .allow {
+            let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.count > AgentInbox.maxAnswerCharacters || trimmed.utf8.count > AgentInbox.maxAnswerUTF8Bytes {
+                notice = "답변 길이 초과"
+                return false
+            }
+        }
+        let priorIndex = asks.firstIndex(where: { $0.id == ask.id })
         inFlightAskIDs.insert(ask.id)
         if AgentAskRow.front(asks)?.id == ask.id { measuredAskHeight = nil }
         asks.removeAll { $0.id == ask.id }
-        let taken = await decide(ask, decision)
+        let taken: Bool
+        if let answerQuestion, ask.isQuestion {
+            taken = await answerQuestion(ask, decision, text)
+        } else if let decide {
+            taken = await decide(ask, decision)
+        } else {
+            taken = false
+        }
         inFlightAskIDs.remove(ask.id)
         notice = taken ? nil : "확인 끝남"
         if taken {
+            questionDrafts.removeValue(forKey: ask.id)
             let label = ask.title ?? ask.tool
-            showReceipt(Receipt(askID: ask.id, allowed: decision == .allow, title: label))
+            showReceipt(Receipt(askID: ask.id, allowed: decision == .allow, title: label, answerText: decision == .allow ? text : nil))
+        } else if ask.isQuestion && ask.expiresAt > now(), !asks.contains(where: { $0.id == ask.id }) {
+            let insertAt = min(priorIndex ?? asks.count, asks.count)
+            asks.insert(ask, at: insertAt)
         }
+        return taken
     }
 
     func showReceipt(_ receipt: Receipt) {
@@ -111,6 +141,11 @@ extension DarvisViewModel {
     public func decidePairedPermission(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision) async -> Bool {
         guard let remoteClient else { return false }
         return (try? await remoteClient.decideAgentPermission(ask, allow: decision == .allow)) != nil
+    }
+
+    public func answerPairedAgentAsk(_ ask: AgentInbox.Ask, _ decision: AgentInbox.Decision, _ answer: String?) async -> Bool {
+        guard let remoteClient else { return false }
+        return (try? await remoteClient.answerAgentAsk(ask, allow: decision == .allow, answer: answer)) != nil
     }
 }
 

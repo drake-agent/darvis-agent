@@ -315,9 +315,9 @@ package struct RunningSessionsView: View {
                 .foregroundStyle(.white.opacity(0.35))
             Button(action: close) {
                 Image(systemName: "xmark").darvisFont(.caption, weight: .semibold)
+                    .foregroundStyle(.white.opacity(DarvisOpacity.half.value))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.5))
+            .buttonStyle(.darvisIcon(size: DarvisSpace.loose.value, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac))
             .accessibilityLabel("닫기")
         }
     }
@@ -363,7 +363,7 @@ package struct RunningSessionsView: View {
                 .darvisPadding(.vertical, .compact)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value, selected: selected))
             .accessibilityLabel("\(row.title) · \(row.modelName) · \(row.trailing(now: now))")
             if selected { field(row) }
         }
@@ -392,9 +392,7 @@ package struct RunningSessionsView: View {
                 if row.canAdopt { actionButton("이어받기", primary: false) { adopt(row) } }
                 Spacer(minLength: 0)
                 Button(row.isOutside ? "앱에서 열기" : "열기") { open(row) }
-                    .buttonStyle(.plain)
-                    .darvisFont(.callout)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .buttonStyle(.darvisLink())
             }
             if let notice {
                 Text(verbatim: notice)
@@ -412,13 +410,7 @@ package struct RunningSessionsView: View {
 
     private func actionButton(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.plain)
-            .darvisFont(.callout, weight: .semibold)
-            .foregroundStyle(primary ? DarvisTheme.notchCanvas : .white.opacity(0.85))
-            .darvisPadding(.horizontal, .regular)
-            .darvisPadding(.vertical, .tight)
-            .background(Capsule().fill(.white.opacity(primary ? 0.9 : 0)))
-            .overlay(Capsule().strokeBorder(.white.opacity(primary ? 0 : 0.3)))
+            .buttonStyle(.darvisAction(primary ? .primary : .secondary, size: .regular, shape: .capsule))
     }
 
     private func send(_ row: RunningSessions.Row, afterDone: Bool) {

@@ -65,7 +65,7 @@ package enum BubbleBar {
     }
 
     package static func bar(for ask: AgentInbox.Ask, now: Date = Date()) -> Bar? {
-        guard ask.expiresAt > now, !AgentAskRow.needsFullView(ask) else { return nil }
+        guard ask.expiresAt > now, !ask.isQuestion, !AgentAskRow.needsFullView(ask) else { return nil }
         let label = ask.isDecision ? (ask.title ?? ask.tool) : (ask.detail.isEmpty ? ask.tool : ask.detail)
         guard !label.isEmpty, label.count <= commandLimit else { return nil }
         return Bar(taskID: UUID(), kind: ask.agent == .claude ? .claude : .codex, content: .agentAsk(ask: ask))

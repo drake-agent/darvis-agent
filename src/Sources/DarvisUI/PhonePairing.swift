@@ -70,6 +70,14 @@ import DarvisCore
         }
     }
 
+    public var speaksOpeningOnly: Bool {
+        get { model.speaksOpeningOnly }
+        set {
+            model.speaksOpeningOnly = newValue
+            for session in models.values where session !== model { session.speaksOpeningOnly = newValue }
+        }
+    }
+
     public func restore() {
         guard !restored, !isBusy else { return }
         do {

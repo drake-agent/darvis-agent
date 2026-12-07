@@ -9,10 +9,26 @@ public actor ConversationMCPServer {
         public let token: String
     }
 
+    public struct ExtraTool: Sendable {
+        public let name: String
+        public let definitionBuilder: @Sendable () -> [String: Any]
+        public let handler: @Sendable (Data?) async -> (text: String, success: Bool)
+
+        public init(name: String, definitionBuilder: @escaping @Sendable () -> [String: Any],
+                    handler: @escaping @Sendable (Data?) async -> (text: String, success: Bool)) {
+            self.name = name
+            self.definitionBuilder = definitionBuilder
+            self.handler = handler
+        }
+    }
+
+    public static let readOnlyRefusal = "이 모드에서는 읽기 전용 도구만 사용할 수 있어요." // copy:prompt
     public static let maximumBodyBytes = 256 * 1024
     static let maximumHeaderBytes = 16 * 1024
 
     private let tools: ConversationTools
+    private let allowedToolNames: Set<String>?
+    private let extraTools: [String: ExtraTool]
     private let queue = DispatchQueue(label: "app.darvis.mcp")
     private var listener: NWListener?
     private var port: UInt16?
@@ -20,14 +36,17 @@ public actor ConversationMCPServer {
     private var turns: [String: MCPTurn] = [:]
     private var closingTurns: [String: MCPTurn] = [:]
 
-    public init(tools: ConversationTools) {
+    public init(tools: ConversationTools, allowedToolNames: Set<String>? = nil, extraTools: [ExtraTool] = []) {
         self.tools = tools
+        self.allowedToolNames = allowedToolNames
+        self.extraTools = Dictionary(uniqueKeysWithValues: extraTools.map { ($0.name, $0) })
     }
 
     public func open(prompt: String, confirm: ConversationTools.Confirm?, turn: UUID? = nil, chain: UUID? = nil) async throws -> Grant {
         let port = try await ensureListening()
         let token = try Self.randomToken()
-        turns[token] = MCPTurn(prompt: prompt, confirm: confirm, tools: tools, turn: turn, chain: chain, work: ConversationTools.work)
+        turns[token] = MCPTurn(prompt: prompt, confirm: confirm, tools: tools, allowedToolNames: allowedToolNames,
+                               extraTools: extraTools, turn: turn, chain: chain, work: ConversationTools.work)
         return Grant(url: URL(string: "http://127.0.0.1:\(port)/mcp")!, token: token)
     }
 
@@ -159,7 +178,13 @@ public actor ConversationMCPServer {
         case "ping":
             return reply([:])
         case "tools/list":
-            return reply(["tools": tools.mcpDefinitions])
+            let base = tools.mcpDefinitions.filter { def in
+                guard let allowedToolNames else { return true }
+                guard let name = def["name"] as? String else { return false }
+                return allowedToolNames.contains(name)
+            }
+            let extras = extraTools.values.sorted { $0.name < $1.name }.map { $0.definitionBuilder() }
+            return reply(["tools": base + extras])
         case "tools/call":
             guard let name = params["name"] as? String else {
                 return (200, Self.json(["jsonrpc": "2.0", "id": id, "error": ["code": -32602, "message": "Invalid params"]]))
@@ -195,6 +220,8 @@ actor MCPTurn {
     private let prompt: String
     private let confirm: ConversationTools.Confirm?
     private let tools: ConversationTools
+    private let allowedToolNames: Set<String>?
+    private let extraTools: [String: ConversationMCPServer.ExtraTool]
     private let turn: UUID?
     private let chain: UUID?
     private let work: ConversationWorkReporter?
@@ -207,10 +234,12 @@ actor MCPTurn {
     private(set) var calledNames: [String] = []
     private let ownerID = "mcp-turn:\(UUID().uuidString)"
 
-    init(prompt: String, confirm: ConversationTools.Confirm?, tools: ConversationTools, turn: UUID? = nil, chain: UUID? = nil,
-         work: ConversationWorkReporter? = nil) {
-        self.prompt = prompt; self.confirm = confirm; self.tools = tools; self.turn = turn; self.chain = chain
-        self.work = work
+    init(prompt: String, confirm: ConversationTools.Confirm?, tools: ConversationTools,
+         allowedToolNames: Set<String>? = nil, extraTools: [String: ConversationMCPServer.ExtraTool] = [:],
+         turn: UUID? = nil, chain: UUID? = nil, work: ConversationWorkReporter? = nil) {
+        self.prompt = prompt; self.confirm = confirm; self.tools = tools
+        self.allowedToolNames = allowedToolNames; self.extraTools = extraTools
+        self.turn = turn; self.chain = chain; self.work = work
     }
 
     func call(_ name: String, arguments: Data?) async -> Outcome {
@@ -255,6 +284,13 @@ actor MCPTurn {
         guard count <= budget else {
             return Outcome(text: "tool budget exceeded: 이번 답변에서는 도구를 \(budget)번까지만 쓸 수 있어요. 지금까지 찾은 내용으로 답하세요.",
                            image: nil, success: false)
+        }
+        if let extra = extraTools[name] {
+            let result = await extra.handler(arguments)
+            return Outcome(text: result.text, image: nil, success: result.success)
+        }
+        if let allowedToolNames, !allowedToolNames.contains(name) {
+            return Outcome(text: ConversationMCPServer.readOnlyRefusal, image: nil, success: false)
         }
         do {
             try Task.checkCancellation()

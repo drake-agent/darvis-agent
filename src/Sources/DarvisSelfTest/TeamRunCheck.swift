@@ -34,6 +34,7 @@ extension SelfTest {
             ("TR-1", teamRunRules), ("TR-2", teamRunAttack), ("TR-3", teamRunFixCodex), ("TR-4", teamRunTwoPasses),
             ("TR-5", teamRunFixClaude), ("TR-6", teamRunAttackRestart), ("TR-7", teamRunFixRestart), ("TR-8", teamRunOff),
             ("TR-9", teamRunAgentMissing), ("TR-10", teamRunRecheckRestart), ("TR-11", teamRunRecheckSecret),
+            ("TR-12", teamRunQuotaCircuitBreaker),
         ]
         var failed = 0
         for (name, run) in cases {
@@ -282,6 +283,78 @@ extension SelfTest {
         let rechecks = await reopened.all().filter { $0.teamOf == TeamRunLink(build: build.id, step: .recheck) }
         try require(rechecks.count == 1 && settled.teamRun?.recheck == .done && settled.crossReview?.state == .clean,
                     "pass 2 ran once after the restart (\(rechecks.count))")
+    }
+
+    static func teamRunQuotaCircuitBreaker(_ c: TeamRunContext) async throws {
+        let now = Date()
+        let fullClaude = PlanUsageSnapshot(readings: [
+            UsageReading(agent: .claude, windows: [UsageWindow(id: "five_hour", minutes: 300, usedPercent: 98, resetsAt: now.addingTimeInterval(3600))], readAt: now)
+        ])
+        let host = HostClient(store: c.store, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                              approvalDirectory: c.root, keepGoing: false, teamRun: { true }, planUsage: { fullClaude })
+        let context = TeamRunContext(root: c.root, project: c.project, logs: c.logs, codex: c.codex, claude: c.claude, store: c.store, host: host)
+        let build = try await teamRunStart(context, kind: .codex, prompt: "WRITE:q-team.txt=fine")
+        let done = try await teamRunWait(c.store, build.id) { $0.crossReview.map { $0.state != .pending } == true && $0.attention != nil }
+        try require(done.status == .completed && done.teamRun?.attack == .failed
+                    && (done.teamRun?.reason?.hasPrefix("사용 한도 근접 · Claude 5시간 98%") == true),
+                    "attack skips cleanly at 98% quota while build completes (\(String(describing: done.teamRun)))")
+        try require(done.crossReview?.state == .notRun
+                    && (done.crossReview?.reason?.hasPrefix("사용 한도 근접 · Claude 5시간 98%") == true),
+                    "cross review also skips cleanly at 98% quota (\(String(describing: done.crossReview)))")
+
+        let rFolder = c.root.appendingPathComponent("store-attack-quota-restart", isDirectory: true)
+        let rStore = try TaskStore(directory: rFolder)
+        var rReq = TaskRequest(kind: .codex, prompt: "WRITE:q-resume.txt=fine", target: "Codex", projectPath: c.project.path)
+        rReq.codexPrompt = .init(original: rReq.prompt, text: rReq.prompt)
+        let rBuild = try await rStore.submit(rReq)
+        _ = try await rStore.markTeamRun(rBuild.id, step: .attack, expected: nil, to: .pending)
+        let rReopened = try TaskStore(directory: rFolder)
+        let rHost = HostClient(store: rReopened, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                               approvalDirectory: c.root, keepGoing: false, teamRun: { true }, planUsage: { fullClaude })
+        await rHost.resumeTeamRuns()
+        let rDone = try await teamRunWait(rReopened, rBuild.id) { $0.status.isTerminal && $0.crossReview != nil }
+        try require(rDone.status == .completed && rDone.teamRun?.attack == .failed
+                    && (rDone.teamRun?.reason?.hasPrefix("사용 한도 근접 · Claude 5시간 98%") == true),
+                    "pending attack on restart under quota releases build instead of stranding it in queued")
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("q-resume.txt"))
+
+        let hugeFindings = String(repeating: "finding detail line\n", count: 500)
+        let hugeSkipped = (0..<25).map { String(repeating: "dir/", count: 200) + "file\($0).swift" }
+        let hugeDiff = String(repeating: "+let line = 1\n", count: 3_000)
+        let recheck = TeamRun.recheckPrompt(findings: hugeFindings, diff: hugeDiff, skipped: hugeSkipped, builder: .codex)
+        try require(recheck.utf8.count <= CrossReview.promptLimit
+                    && recheck.contains("REVIEW: clean") && recheck.contains("REVIEW: findings"),
+                    "recheckPrompt strictly fits promptLimit (\(recheck.utf8.count)) and keeps REVIEW: footer")
+
+        let rcFolder = c.root.appendingPathComponent("store-recheck-quota-atomic", isDirectory: true)
+        let rcStore = try TaskStore(directory: rcFolder)
+        var rcBuildReq = TaskRequest(kind: .codex, prompt: "WRITE:rc.txt=BUG_MARK", target: "Codex", projectPath: c.project.path)
+        rcBuildReq.codexPrompt = .init(original: rcBuildReq.prompt, text: rcBuildReq.prompt)
+        let rcBuild = try await rcStore.submit(rcBuildReq)
+        _ = try await rcStore.update(rcBuild.id, generation: rcBuild.generation, status: .running, progress: "진행", threadID: "thread-rc")
+        _ = try await rcStore.finishExecution(rcBuild.id, generation: rcBuild.generation, status: .completed, result: "했어요.", outcome: .succeeded)
+        var rcRevReq = TaskRequest(requestID: CrossReview.requestID(for: rcBuild.id), kind: .claude, prompt: "p", target: "Claude Code", projectPath: c.project.path)
+        rcRevReq.agentMode = AgentMode.review.rawValue; rcRevReq.reviewOf = rcBuild.id
+        let rcRev = try await rcStore.submit(rcRevReq)
+        _ = try await rcStore.update(rcRev.id, generation: rcRev.generation, status: .running, progress: "리뷰", threadID: "thread-rev-rc")
+        _ = try await rcStore.finishExecution(rcRev.id, generation: rcRev.generation, status: .completed, result: "a.swift:1 bug\nREVIEW: findings", outcome: .succeeded)
+        _ = try await rcStore.markCrossReview(rcBuild.id, expected: nil, state: .init(state: .findings, reviewTaskID: rcRev.id))
+        _ = try await rcStore.markTeamRun(rcBuild.id, step: .fix, expected: nil, to: .done)
+        _ = try await rcStore.markTeamRun(rcBuild.id, step: .recheck, expected: nil, to: .pending)
+        var rcRecheckReq = TaskRequest(requestID: TeamRun.requestID(for: rcBuild.id, step: .recheck), kind: .claude, prompt: "p2",
+                                       target: "Claude Code", projectPath: c.project.path, parentTaskID: rcRev.id)
+        rcRecheckReq.agentMode = AgentMode.review.rawValue; rcRecheckReq.reviewOf = rcBuild.id
+        rcRecheckReq.teamOf = TeamRunLink(build: rcBuild.id, step: .recheck); rcRecheckReq.resumable = true
+        let rcRecheck = try await rcStore.submit(rcRecheckReq)
+        let rcReopened = try TaskStore(directory: rcFolder)
+        let rcHost = HostClient(store: rcReopened, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                                approvalDirectory: c.root, keepGoing: false, teamRun: { true }, planUsage: { fullClaude })
+        await rcHost.resumeTeamRuns()
+        let rcBuildAfter = await rcReopened.get(rcBuild.id)
+        let rcRecheckAfter = await rcReopened.get(rcRecheck.id)
+        try require(rcBuildAfter?.crossReview?.state == .findings && rcBuildAfter?.teamRun?.recheck == .failed
+                    && rcRecheckAfter?.status == .cancelled,
+                    "queued recheck under quota is atomically cancelled while pass-1 findings stay intact")
     }
 
     static func teamRunRecheckSecret(_ c: TeamRunContext) async throws {

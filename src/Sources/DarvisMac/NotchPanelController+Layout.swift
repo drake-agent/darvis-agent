@@ -719,17 +719,28 @@ extension NotchPanelController {
     func barDecide(_ decision: CodexApprovalDecision) {
         guard decision == .accept || decision == .decline, var bar, bar.phase == .asking else { return }
         if case .agentAsk(let ask) = bar.content {
-            let allow = decision == .accept
-            bar.phase = .done(allow ? "✓ 허용됨" : "거절됨")
-            self.bar = bar; position()
-            barIdle?.cancel(); barLeave?.cancel(); barLeave = nil
-            Task { @MainActor in
-                await AgentInboxModel.shared.answer(ask, allow ? .allow : .deny)
+            if ask.isQuestion {
+                barOpen()
+                return
             }
-            barDone = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: BubbleBar.doneDuration)
-                guard !Task.isCancelled else { return }
-                self?.closeBar()
+            let allow = decision == .accept
+            let barID = bar.taskID
+            barIdle?.cancel(); barLeave?.cancel(); barLeave = nil
+            Task { @MainActor [weak self] in
+                let taken = await AgentInboxModel.shared.answer(ask, allow ? .allow : .deny)
+                guard let self, var current = self.bar, current.taskID == barID else { return }
+                guard taken else {
+                    current.content = .open(title: BubbleBar.shortTitle(ask.title ?? ask.tool))
+                    self.bar = current; self.position(); self.touchBar()
+                    return
+                }
+                current.phase = .done(allow ? "✓ 허용됨" : "거절됨")
+                self.bar = current; self.position()
+                self.barDone = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: BubbleBar.doneDuration)
+                    guard !Task.isCancelled else { return }
+                    self?.closeBar()
+                }
             }
             return
         }

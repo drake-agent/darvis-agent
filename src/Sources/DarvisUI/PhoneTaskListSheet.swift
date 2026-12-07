@@ -155,10 +155,10 @@ public struct PhoneTaskListSheet: View {
         case .task(let task):
             if let onOpenTask {
                 Button { onOpenTask(task.id) } label: { PhoneTaskRowView(inbox: inbox, row: row, opens: true, waits: waits) }
-                    .buttonStyle(.plain).phoneTapTick()
+                    .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.field.value))
             } else {
                 NavigationLink(value: task.id) { PhoneTaskRowView(inbox: inbox, row: row, opens: true, waits: waits) }
-                    .buttonStyle(.plain).phoneTapTick()
+                    .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.field.value))
             }
         case .ask, .session:
             PhoneTaskRowView(inbox: inbox, row: row, opens: false)

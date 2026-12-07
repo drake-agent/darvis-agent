@@ -58,6 +58,11 @@ jobs:
           cache_root="$HOME/.ci-cache/darvis/$RUNNER_NAME"
           scratch="$cache_root/build"
           want="$(swift --version 2>&1 | head -1) | ${DEVELOPER_DIR:-default}"
+          ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+          build_jobs=$(( ncpu / 2 ))
+          [ "$build_jobs" -lt 4 ] && build_jobs=4
+          [ "$build_jobs" -gt 16 ] && build_jobs=16
+          echo "Swift build parallelism: -j $build_jobs (hw.ncpu=$ncpu)"
           wipe() { [ -e "$scratch" ] || return 0; chmod -R u+rwX "$scratch" 2>/dev/null || true; rm -rf "$scratch"; }
           decision=0
           if [ -f scripts/ci-build-cache-decision.sh ]; then
@@ -70,7 +75,7 @@ jobs:
           printf '%s\n' "$want" > "$cache_root/toolchain"
           build() {
             for product in darvis darvis-selftest; do
-              swift build -j 4 --package-path src --product "$product" --cache-path "$RUNNER_TEMP/swiftpm" \
+              swift build -j "$build_jobs" --package-path src --product "$product" --cache-path "$RUNNER_TEMP/swiftpm" \
                 --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing || return 1
             done
           }
@@ -79,77 +84,136 @@ jobs:
             wipe
             build
           fi
-          echo "DARVIS_BIN=$(swift build -j 4 --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing --show-bin-path)" >> "$GITHUB_ENV"
+          echo "DARVIS_BIN=$(swift build -j "$build_jobs" --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing --show-bin-path)" >> "$GITHUB_ENV"
 
       - name: Selftests (six lanes)
         run: |
           set +e -uo pipefail
           BIN="$DARVIS_BIN"
           real="$(cd "$BIN" && pwd -P)/darvis-selftest"
-          bin_b="$(dirname "$real")/darvis-selftest-lane-b"
-          rm -f "$bin_b"
-          ln "$real" "$bin_b" 2>/dev/null || cp -p "$real" "$bin_b" || { echo "::error::cannot make $bin_b"; exit 1; }
-          bin_c="$(dirname "$real")/darvis-selftest-lane-c"
-          rm -f "$bin_c"
-          ln "$real" "$bin_c" 2>/dev/null || cp -p "$real" "$bin_c" || { echo "::error::cannot make $bin_c"; exit 1; }
-          bin_d="$(dirname "$real")/darvis-selftest-lane-d"
-          rm -f "$bin_d"
-          ln "$real" "$bin_d" 2>/dev/null || cp -p "$real" "$bin_d" || { echo "::error::cannot make $bin_d"; exit 1; }
-          bin_e="$(dirname "$real")/darvis-selftest-lane-e"
-          rm -f "$bin_e"
-          ln "$real" "$bin_e" 2>/dev/null || cp -p "$real" "$bin_e" || { echo "::error::cannot make $bin_e"; exit 1; }
+          real_dir="$(dirname "$real")"
           lanes="$RUNNER_TEMP/selftest-lanes"
           rm -rf "$lanes"; mkdir -p "$lanes"
 
-          ( "$real" > "$lanes/a.log" 2>&1; echo "$?" > "$lanes/a.rc" ) &
-          lane_a=$!
+          make_bin() {
+            local dst="$real_dir/darvis-selftest-lane-$1"
+            rm -f "$dst"
+            ln "$real" "$dst" 2>/dev/null || cp -p "$real" "$dst" || { echo "::error::cannot make $dst" >&2; return 1; }
+            printf '%s\n' "$dst"
+          }
 
           (
-            pins=(--task-migration --task-store-archive --task-store-archive-regress
-                  --store-read-failure --migration-preparation --migration-drain --store-protection)
-            passed=0
-            mkdir -p "$lanes/out-c" || exit 1
-            for check in "${pins[@]}"; do
-              echo "::group::darvis-selftest $check"
-              log="$lanes/out-c/${check#--}.log"
-              "$bin_c" "$check" > "$log" 2>&1 < /dev/null
-              rc=$?
-              cat "$log"
-              grep -qx DARVIS_SELFTEST_OK "$log"; seen=$?
-              if [ "$rc" != 0 ]; then echo "::error::pin failed: $check (rc=$rc)"
-              elif [ "$seen" != 1 ]; then echo "::error::ran the default suite (not a mode in this binary) or its log is unreadable: $check"
-              else passed=$((passed + 1)); fi
-              echo "::endgroup::"
-            done > "$lanes/c.log" 2>&1
-            [ "$passed" -eq "${#pins[@]}" ]
+            shards=6
+            pids=()
+            for s in $(seq 1 "$shards"); do
+              bin_a="$(make_bin "a$s")" || { echo 1 > "$lanes/a.rc"; exit 1; }
+              home_a="$lanes/home-a$s"
+              mkdir -p "$home_a" || { echo 1 > "$lanes/a.rc"; exit 1; }
+              (
+                env -u DARVIS_TRACE -u DARVIS_MEMORY_DIRECTORY -u DARVIS_PHONE_SETTINGS -u DARVIS_ECHO_TRACE \
+                  -u DARVIS_INTENT_DUMP HOME="$home_a" CFFIXED_USER_HOME="$home_a" \
+                  DARVIS_SELFTEST_SHARD="$s/$shards" "$bin_a" > "$lanes/a-$s.log" 2>&1 < /dev/null
+                rc=$?
+                if [ "$rc" -eq 0 ] && ! grep -qx DARVIS_SELFTEST_OK "$lanes/a-$s.log"; then
+                  echo "::error::default suite shard $s/$shards exited 0 without DARVIS_SELFTEST_OK" >> "$lanes/a-$s.log"
+                  rc=1
+                fi
+                echo "$rc" > "$lanes/a-$s.rc"
+              ) &
+              pids+=($!)
+            done
+            for pid in "${pids[@]}"; do wait "$pid" || true; done
+            rc_final=0
+            : > "$lanes/a.log"
+            for s in $(seq 1 "$shards"); do
+              r="$(cat "$lanes/a-$s.rc" 2>/dev/null || echo 1)"
+              if [ "$r" != 0 ]; then
+                [ "$rc_final" = 0 ] && rc_final="$r"
+                echo "=== default suite shard $s/$shards (rc=$r) ===" >> "$lanes/a.log"
+                cat "$lanes/a-$s.log" 2>/dev/null >> "$lanes/a.log" || true
+              fi
+            done
+            for s in $(seq 1 "$shards"); do
+              r="$(cat "$lanes/a-$s.rc" 2>/dev/null || echo 1)"
+              if [ "$r" = 0 ]; then
+                echo "=== default suite shard $s/$shards (rc=0) ===" >> "$lanes/a.log"
+                cat "$lanes/a-$s.log" 2>/dev/null >> "$lanes/a.log" || true
+              fi
+            done
+            echo "$rc_final" > "$lanes/a.rc"
           ) &
+          lane_a=$!
+
+          run_lane_parallel() {
+            local tag="$1" workers="$2" home_base="$3" outs="$4" use_home="$5"
+            shift 5
+            local total="$#"
+            [ "$total" -gt 0 ] && mkdir -p "$outs" || return 1
+            [ "$workers" -gt "$total" ] && workers="$total"
+            local w i idx check log rc seen passed=0
+            local -a all_modes=("$@") pids=()
+            for w in $(seq 1 "$workers"); do
+              local lane_bin; lane_bin="$(make_bin "${tag}${w}")" || return 1
+              local wh="${home_base}-${w}"
+              mkdir -p "$wh" || return 1
+              (
+                sub_passed=0
+                sub_total=0
+                idx=0
+                for check in "${all_modes[@]}"; do
+                  if [ $((idx % workers)) -eq $((w - 1)) ]; then
+                    sub_total=$((sub_total + 1))
+                    log="$outs/${check#--}.log"
+                    group_log="$outs/${check#--}.group"
+                    if [ "$use_home" = 1 ]; then
+                      env -u DARVIS_TRACE -u DARVIS_MEMORY_DIRECTORY -u DARVIS_PHONE_SETTINGS -u DARVIS_ECHO_TRACE \
+                        -u DARVIS_INTENT_DUMP -u DARVIS_SELFTEST_SHARD HOME="$wh" CFFIXED_USER_HOME="$wh" \
+                        "$lane_bin" "$check" > "$log" 2>&1 < /dev/null
+                    else
+                      env -u DARVIS_SELFTEST_SHARD "$lane_bin" "$check" > "$log" 2>&1 < /dev/null
+                    fi
+                    rc=$?
+                    {
+                      echo "::group::darvis-selftest $check"
+                      cat "$log"
+                      grep -qx DARVIS_SELFTEST_OK "$log"; seen=$?
+                      if [ "$rc" != 0 ]; then echo "::error::mode failed: $check (rc=$rc)"
+                      elif [ "$seen" != 1 ]; then echo "::error::ran the default suite (not a mode in this binary) or its log is unreadable: $check"
+                      else sub_passed=$((sub_passed + 1)); fi
+                      echo "::endgroup::"
+                    } > "$group_log"
+                  fi
+                  idx=$((idx + 1))
+                done
+                echo "$sub_passed" > "$outs/.passed-$w"
+                [ "$sub_passed" -eq "$sub_total" ]
+              ) &
+              pids+=($!)
+            done
+            local all_ok=1
+            for pid in "${pids[@]}"; do wait "$pid" || all_ok=0; done
+            for check in "${all_modes[@]}"; do
+              cat "$outs/${check#--}.group" 2>/dev/null || echo "::error::missing output for $check"
+            done
+            for w in $(seq 1 "$workers"); do
+              local p; p="$(cat "$outs/.passed-$w" 2>/dev/null || echo 0)"
+              passed=$((passed + p))
+            done
+            [ "$all_ok" -eq 1 ] && [ "$passed" -eq "$total" ]
+          }
+
+          pins=(--task-migration --task-store-archive --task-store-archive-regress
+                --store-read-failure --migration-preparation --migration-drain --store-protection)
+          ( run_lane_parallel c 2 "$lanes/home-c" "$lanes/out-c" 0 "${pins[@]}" > "$lanes/c.log" 2>&1 ) &
           lane_c=$!
 
-          run_lane() {
-            local lane_bin="$1" home="$2" outs="$3" check log rc seen passed=0
-            shift 3
-            [ "$#" -gt 0 ] && mkdir -p "$home" "$outs" || return 1
-            for check in "$@"; do
-              echo "::group::darvis-selftest $check"
-              log="$outs/${check#--}.log"
-              env -u DARVIS_TRACE -u DARVIS_MEMORY_DIRECTORY -u DARVIS_PHONE_SETTINGS -u DARVIS_ECHO_TRACE \
-                -u DARVIS_INTENT_DUMP HOME="$home" CFFIXED_USER_HOME="$home" "$lane_bin" "$check" > "$log" 2>&1 < /dev/null
-              rc=$?
-              cat "$log"
-              grep -qx DARVIS_SELFTEST_OK "$log"; seen=$?
-              if [ "$rc" != 0 ]; then echo "::error::mode failed: $check (rc=$rc)"
-              elif [ "$seen" != 1 ]; then echo "::error::ran the default suite (not a mode in this binary) or its log is unreadable: $check"
-              else passed=$((passed + 1)); fi
-              echo "::endgroup::"
-            done
-            [ "$passed" -eq "$#" ]
-          }
           lane_b_modes=(
             --call-stop --call-visible --call-intake --call-turn-taking --call-jobs --call-results --call-speech --call-wrapup
             --call-steer --call-pool --call-work --addressee --front-desk --hands-free --call-echo --mac-presence
             --voice-state --live-dictation --call-short-answer
             --agent-modes --codex-flow --claude --claude-failure-reasons --claude-approval --approval --codex-input --dasks-turns --dasks-questions
             --approval-rules-protection --instruction-changes --coding-stop-cascade --worker-ledger --bot-conversation
+            --agent-control-plane --machine-handoff
             --mission --mission-window --outbound-refusal --reading-focus
           )
           lane_d_modes=(
@@ -165,7 +229,7 @@ jobs:
             --approval-race  --bluey --character-cpu-frame --bot-profiles --bot-reference --browser --call-canvas --call-lite --canvas-node-shape --canvas-element-edit --canvas-ask --canvas-viewport --canvas-skeleton
             --call-recap --call-stt  --chat-env --chrome-connect --chrome-interaction --call-submit-retry
             --coding-intent --coding-secret --coding-variants --composer-light --notch-follow-target --conversation --conversation-streaming
-            --conversation-tools --courier-crypto --courier-keys --courier-relay --credential-filter --dasks-report-back --dasks-window --dispatch-coding
+            --conversation-tools --courier-crypto --courier-keys --courier-relay --credential-filter --dasks-report-back --dasks-triage --dasks-window --dispatch-coding
             --ds4-conversation --gate-p1 --guest-learn --guest-profile --hands-free-file --home-deck --intent --irreversible-gate --main-convo-model --model-pick
             --memory --memory-provider --memory-tool-gate --mission-redirect --mission-url-policy --model-choice --network-server-headless --phone-secret
             --phone-secret-urls --process --process-group --process-log --prompt-parts --reader --research --routines
@@ -173,35 +237,53 @@ jobs:
             --standing-approval --approval-scope --steer --steer-after --stop-cascade --storage-startup
             --swarm-commit --swarm-persistence --swarm-restart --task-outputs
             --text-grab --text-grab-history-damage --thought-memo --trace-branch --trace-timeline --user-profile --vm-faults
-            --voice-settings --work-draft --work-plan --work-plan-text --decision-tray --canvas-deliverable --canvas-browser
+            --voice-settings --work-draft --work-plan --work-plan-text --decision-tray --canvas-deliverable --canvas-browser --meeting-copilot
           )
-          ( run_lane "$bin_b" "$lanes/home-b" "$lanes/out-b" "${lane_b_modes[@]}" > "$lanes/b.log" 2>&1 ) &
+          ( run_lane_parallel b 4 "$lanes/home-b" "$lanes/out-b" 1 "${lane_b_modes[@]}" > "$lanes/b.log" 2>&1 ) &
           lane_b=$!
-          ( run_lane "$bin_d" "$lanes/home-d" "$lanes/out-d" "${lane_d_modes[@]}" > "$lanes/d.log" 2>&1 ) &
+          ( run_lane_parallel d 3 "$lanes/home-d" "$lanes/out-d" 1 "${lane_d_modes[@]}" > "$lanes/d.log" 2>&1 ) &
           lane_d=$!
-          ( run_lane "$bin_e" "$lanes/home-e" "$lanes/out-e" "${lane_e_modes[@]}" > "$lanes/e.log" 2>&1 ) &
+          ( run_lane_parallel e 4 "$lanes/home-e" "$lanes/out-e" 1 "${lane_e_modes[@]}" > "$lanes/e.log" 2>&1 ) &
           lane_e=$!
 
           run_python() {
-            local root="$1" suite log rc ran last passed=0
-            shift
-            [ "$#" -gt 0 ] && mkdir -p "$root/home" "$root/tmp" || return 1
-            for suite in "$@"; do
-              echo "::group::python unittest $suite"
-              log="$root/$(printf '%s' "$suite" | tr -c 'A-Za-z0-9' _).log"
-              env HOME="$root/home" TMPDIR="$root/tmp" perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or exit 127' \
-                /usr/bin/python3 -B -m unittest discover -s $suite > "$log" 2>&1 < /dev/null
-              rc=$?
-              cat "$log"
-              ran="$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$log" | tail -n 1)"
-              last="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)"
-              if [ "$rc" != 0 ]; then echo "::error::python suite failed: $suite (rc=$rc)"
-              elif [ "${ran:-0}" -lt 1 ]; then echo "::error::python suite ran no tests: $suite"
-              elif ! grep -qE '^OK( \(.*\))?$' <<<"$last"; then echo "::error::python suite did not end with OK: $suite"
-              else passed=$((passed + 1)); fi
-              echo "::endgroup::"
+            local root="$1"; shift
+            local total="$#" i=0 suite passed=0 all_ok=1
+            local -a suites=("$@") pids=()
+            [ "$total" -gt 0 ] && mkdir -p "$root" || return 1
+            for suite in "${suites[@]}"; do
+              i=$((i + 1))
+              mkdir -p "$root/s$i/home" "$root/s$i/tmp" || return 1
+              (
+                log="$root/s$i/raw.log"
+                group="$root/s$i/group.log"
+                env HOME="$root/s$i/home" TMPDIR="$root/s$i/tmp" perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or exit 127' \
+                  /usr/bin/python3 -B -m unittest discover -s $suite > "$log" 2>&1 < /dev/null
+                rc=$?
+                ran="$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$log" | tail -n 1)"
+                last="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)"
+                ok=0
+                {
+                  echo "::group::python unittest $suite"
+                  cat "$log"
+                  if [ "$rc" != 0 ]; then echo "::error::python suite failed: $suite (rc=$rc)"
+                  elif [ "${ran:-0}" -lt 1 ]; then echo "::error::python suite ran no tests: $suite"
+                  elif ! grep -qE '^OK( \(.*\))?$' <<<"$last"; then echo "::error::python suite did not end with OK: $suite"
+                  else ok=1; fi
+                  echo "::endgroup::"
+                } > "$group"
+                echo "$ok" > "$root/s$i/ok"
+                [ "$ok" -eq 1 ]
+              ) &
+              pids+=($!)
             done
-            [ "$passed" -eq "$#" ]
+            for pid in "${pids[@]}"; do wait "$pid" || all_ok=0; done
+            for i in $(seq 1 "$total"); do
+              cat "$root/s$i/group.log" 2>/dev/null || echo "::error::missing output for python suite #$i"
+              ok="$(cat "$root/s$i/ok" 2>/dev/null || echo 0)"
+              passed=$((passed + ok))
+            done
+            [ "$all_ok" -eq 1 ] && [ "$passed" -eq "$total" ]
           }
           python_suites=("scripts/tests -t ." scripts/eve/tests)
           ( run_python "$lanes/python" "${python_suites[@]}" > "$lanes/f.log" 2>&1 ) &
@@ -278,6 +360,11 @@ jobs:
           cache_root="$HOME/.ci-cache/darvis/$RUNNER_NAME"
           scratch="$cache_root/build"
           want="$(swift --version 2>&1 | head -1) | ${DEVELOPER_DIR:-default}"
+          ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+          build_jobs=$(( ncpu / 2 ))
+          [ "$build_jobs" -lt 4 ] && build_jobs=4
+          [ "$build_jobs" -gt 16 ] && build_jobs=16
+          echo "Swift build parallelism: -j $build_jobs (hw.ncpu=$ncpu)"
           wipe() { [ -e "$scratch" ] || return 0; chmod -R u+rwX "$scratch" 2>/dev/null || true; rm -rf "$scratch"; }
           decision=0
           bash scripts/ci-build-cache-decision.sh "$CLEAN_BUILD" "$cache_root" "$want" || decision=$?
@@ -285,7 +372,7 @@ jobs:
           mkdir -p "$cache_root"
           printf '%s\n' "$want" > "$cache_root/toolchain"
           build() {
-            swift build -j 4 --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" \
+            swift build -j "$build_jobs" --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" \
               --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing
           }
           if ! build; then
@@ -293,7 +380,7 @@ jobs:
             wipe
             build
           fi
-          echo "DARVIS_BIN=$(swift build -j 4 --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing --show-bin-path)" >> "$GITHUB_ENV"
+          echo "DARVIS_BIN=$(swift build -j "$build_jobs" --package-path src --product darvis-selftest --cache-path "$RUNNER_TEMP/swiftpm" --scratch-path "$scratch" -Xswiftc -enable-incremental-file-hashing --show-bin-path)" >> "$GITHUB_ENV"
 
       - name: Selftest trace isolation
         run: |

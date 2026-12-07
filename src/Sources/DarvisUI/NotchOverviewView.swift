@@ -21,6 +21,9 @@ public struct NotchOverviewView: View {
     @State private var clockTick = Date()
     @State private var tab: Tab = .history
     @State private var pickedInitialTab = false
+    @Namespace private var tabThumb
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.darvisNotchReducedMotion) private var forcedReduceMotion
 
     public init(
         model: DarvisViewModel,
@@ -148,8 +151,10 @@ public struct NotchOverviewView: View {
 
     private func tabChip(_ target: Tab, title: String, count: Int, urgent: Bool) -> some View {
         let selected = tab == target
+        let reduceMotion = systemReduceMotion || forcedReduceMotion
         return Button {
-            withAnimation(.easeOut(duration: 0.14)) { tab = target }
+            let animation: Animation = reduceMotion ? .easeOut(duration: 0.12) : DarvisButtonMotion.release
+            withAnimation(animation) { tab = target }
         } label: {
             HStack(spacing: DarvisSpace.tight.value) {
                 if count > 0 {
@@ -165,10 +170,16 @@ public struct NotchOverviewView: View {
             }
             .darvisPadding(.horizontal, .regular)
             .darvisPadding(.vertical, .tight)
-            .background(Capsule().fill(selected ? .white.opacity(DarvisOpacity.line.value) : .clear))
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(.white.opacity(DarvisOpacity.line.value))
+                        .matchedGeometryEffect(id: "overview-tab-thumb", in: tabThumb)
+                }
+            }
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -221,7 +232,7 @@ public struct NotchOverviewView: View {
                     .overlay(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).strokeBorder(.white.opacity(DarvisOpacity.edge.value), lineWidth: 1))
                     .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous))
                 }
-                .buttonStyle(.darvisPress)
+                .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.field.value))
             }
         }
     }
@@ -287,7 +298,7 @@ public struct NotchOverviewView: View {
                     .background(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).fill(.white.opacity(DarvisOpacity.wash.value)))
                     .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous))
                 }
-                .buttonStyle(.darvisPress)
+                .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.field.value))
             }
         }
     }
@@ -314,20 +325,10 @@ public struct NotchOverviewView: View {
                 Button("기록") {
                     withAnimation(.easeOut(duration: 0.14)) { tab = .history }
                 }
-                .buttonStyle(.darvisPress)
-                .darvisFont(.callout, weight: .semibold)
-                .foregroundStyle(.white)
-                .darvisPadding(.horizontal, .roomy)
-                .darvisPadding(.vertical, .compact)
-                .background(Capsule().fill(.white.opacity(DarvisOpacity.line.value)))
+                .buttonStyle(.darvisAction(.secondary, size: .roomy, shape: .capsule))
 
                 Button("새 대화", action: onNewChat)
-                    .buttonStyle(.darvisPress)
-                    .darvisFont(.callout, weight: .semibold)
-                    .foregroundStyle(DarvisTheme.onAccent(for: .dark))
-                    .darvisPadding(.horizontal, .roomy)
-                    .darvisPadding(.vertical, .compact)
-                    .background(Capsule().fill(DarvisTheme.accent(for: .dark)))
+                    .buttonStyle(.darvisAction(.primary, size: .roomy, shape: .capsule))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

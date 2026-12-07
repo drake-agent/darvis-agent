@@ -4,6 +4,8 @@ import DarvisUI
 
 struct LocalModelSettings: View {
     @AppStorage private var selectedID: String
+    @AppStorage private var cortexEnabled: Bool
+    @AppStorage private var cortexLLMModel: String
     @State private var models: [LocalModel]
     @State private var adding = false
     @State private var address = ""
@@ -24,15 +26,37 @@ struct LocalModelSettings: View {
         self.defaults = defaults
         self.changed = changed
         _selectedID = AppStorage(wrappedValue: LocalModels.remoteID, LocalModels.selectedKey, store: defaults)
+        _cortexEnabled = AppStorage(CortexConfig.enabledSetting, store: defaults)
+        _cortexLLMModel = AppStorage(wrappedValue: "", CortexConfig.llmModelKey, store: defaults)
         _models = State(initialValue: LocalModels.all(defaults))
     }
 
     var body: some View {
+        let cortexOn = !DarvisProfile.isGuest && cortexEnabled && CortexConfig.isEnabled(defaults)
+        let cortexModel = cortexLLMModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cortexName = "Cortex · \(cortexModel.isEmpty ? CortexConfig.defaultLLMModel : cortexModel)"
+        let displayModels: [LocalModel] = {
+            var list = models.map { item in
+                item.isRemote && cortexOn ? LocalModel(id: item.id, name: cortexName, baseURL: item.baseURL, model: item.model) : item
+            }
+            if cortexOn, !list.contains(where: { $0.isRemote }) {
+                list.insert(LocalModel(id: LocalModels.remoteID, name: cortexName, baseURL: "", model: CortexConfig.llmModel(defaults: defaults)), at: 0)
+            }
+            return list
+        }()
+        let activeID = displayModels.first(where: { $0.id == selectedID })?.id ?? displayModels.first?.id ?? selectedID
         Section {
-            Picker(selection: Binding(get: { LocalModels.selected(defaults)?.id ?? selectedID }, set: { selectedID = $0 })) {
-                ForEach(models) { Text($0.name).tag($0.id) }
-            } label: {
-                Text(SettingsRowNames.localModel.screen)
+            if displayModels.isEmpty {
+                LabeledContent(SettingsRowNames.localModel.screen, value: "없음")
+            } else {
+                Picker(selection: Binding(get: { activeID }, set: { selectedID = $0 })) {
+                    ForEach(displayModels) { item in
+                        Text(item.name).tag(item.id)
+                    }
+                } label: {
+                    Text(SettingsRowNames.localModel.screen)
+                    if cortexOn, activeID == LocalModels.remoteID { Text("Cortex HTTP 직결") }
+                }
             }
             ForEach(models.filter { !$0.isRemote }) { model in
                 LabeledContent {

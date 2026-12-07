@@ -112,13 +112,7 @@ struct RedlinePillView: View {
             .fixedSize()
 
             Button("통화로") { controller.endCall(notice: nil) }
-                .buttonStyle(.plain)
-                .darvisFont(.caption, weight: .medium)
-                .foregroundStyle(.white)
-                .darvisPadding(.horizontal, .compact)
-                .frame(height: 28) // design-ok:
-                .background(Capsule().fill(.white.opacity(DarvisOpacity.wash.value)))
-                .overlay(Capsule().strokeBorder(.white.opacity(DarvisOpacity.edge.value), lineWidth: 1))
+                .buttonStyle(.darvisAction(.secondary, size: .compact, shape: .capsule))
                 .fixedSize()
                 .help("리드라인 끝내고 통화로 돌아가기 · ⌃⌥L")
                 .accessibilityLabel("리드라인 끝내고 통화로 돌아가기")
@@ -127,10 +121,8 @@ struct RedlinePillView: View {
                 Image(systemName: "phone.down.fill")
                     .darvisFont(.caption, weight: .semibold)
                     .foregroundStyle(.white)
-                    .frame(width: 28, height: 28) // design-ok:
-                    .background(Circle().fill(DarvisTheme.redline))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisIcon(size: DarvisTarget.compactMac, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac, fill: DarvisTheme.redline))
             .fixedSize()
             .help("통화 끝내기")
             .accessibilityLabel("통화 끝내기")

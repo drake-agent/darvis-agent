@@ -40,7 +40,8 @@ public struct CortexSwarmOrchestrator: Sendable {
     public func turn(prompt: String, hasImages: Bool, voice: Bool,
                      onRoute: (@Sendable (AutoModelRoute) -> Void)? = nil,
                      onDelta: @escaping @Sendable (String) async -> Void) async throws -> String? {
-        if !hasImages, let ambient = await router.queryAmbient(prompt: prompt), !ambient.summary.isEmpty {
+        if !hasImages, AutoModelRouter.looksLikeAmbientQuery(prompt),
+           let ambient = await router.queryAmbient(prompt: prompt), !ambient.summary.isEmpty {
             onRoute?(AutoModelRoute(tier: .local, model: .local, effort: "low",
                                     reason: "선행 브리핑(\(ambient.topic))", source: "ambient", latencyMs: 0))
             await onDelta(ambient.summary)
@@ -56,9 +57,9 @@ public struct CortexSwarmOrchestrator: Sendable {
             return try await connectors.local(onDelta)
         }
 
-        let opener = (voice && !route.reflexSay.isEmpty) ? route.reflexSay.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let opener = voice ? AutoModelRouter.terminateSentence(route.reflexSay) : ""
         if !opener.isEmpty {
-            await onDelta(opener)
+            await onDelta(opener + "\n")
         }
         let prefix = opener.isEmpty ? "" : opener + "\n\n"
 

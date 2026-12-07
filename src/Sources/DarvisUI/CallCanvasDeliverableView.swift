@@ -297,52 +297,69 @@ package struct CallCanvasDeliverableCard: View {
         if let model, let task = focusTask {
             if task.status == .awaitingInput, let request = task.pendingInput,
                let choices = NotchDecisionTray.inlineChoices(for: request) {
+                let answering = model.answeringTaskID == task.id
                 HStack(spacing: DarvisSpace.tight.value) {
                     ForEach(choices.options.prefix(3), id: \.label) { option in
-                        Button(option.label) {
+                        Button {
                             model.answer(task: task, answers: [choices.questionID: option.label])
+                        } label: {
+                            Text(verbatim: option.label)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(CallPalette.star)
+                                .darvisPadding(.horizontal, .compact)
+                                .darvisPadding(.vertical, .tight)
+                                .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.line))
+                                .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous))
                         }
-                        .buttonStyle(.plain)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(CallPalette.star)
-                        .darvisPadding(.horizontal, .compact)
-                        .darvisPadding(.vertical, .tight)
-                        .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.line))
-                        .disabled(!canAct || model.answeringTaskID == task.id)
+                        .buttonStyle(.darvisPress)
+                        .disabled(!canAct || answering)
                     }
                 }
             } else if task.status == .awaitingApproval, let approval = task.pendingApproval, DecisionTray.taskNeedsHuman(task) {
+                let deciding = model.decidingTaskID == task.id
                 HStack(spacing: DarvisSpace.tight.value) {
                     if Self.allowsInlineAccept(approval) {
-                        Button("허용") {
+                        Button {
                             model.decideApproval(task: task, decision: .accept, wholeDraft: false)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(CallPalette.onAccent)
-                        .darvisPadding(.horizontal, .compact)
-                        .darvisPadding(.vertical, .tight)
-                        .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.corona))
-                        .disabled(!canAct || model.decidingTaskID == task.id)
-                    } else if let onOpenDetail {
-                        Button("자세히") { onOpenDetail() }
-                            .buttonStyle(.plain)
+                        } label: {
+                            HStack(spacing: DarvisSpace.tight.value) {
+                                if deciding { ProgressView().controlSize(.mini).tint(CallPalette.onAccent) }
+                                Text("허용")
+                            }
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(CallPalette.onAccent)
                             .darvisPadding(.horizontal, .compact)
                             .darvisPadding(.vertical, .tight)
                             .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.corona))
+                            .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous))
+                        }
+                        .buttonStyle(.darvisPress)
+                        .disabled(!canAct || deciding)
+                    } else if let onOpenDetail {
+                        Button(action: onOpenDetail) {
+                            Text("자세히")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(CallPalette.onAccent)
+                                .darvisPadding(.horizontal, .compact)
+                                .darvisPadding(.vertical, .tight)
+                                .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.corona))
+                                .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous))
+                        }
+                        .buttonStyle(.darvisPress)
                     }
-                    Button("거절") {
+                    Button {
                         model.decideApproval(task: task, decision: .decline, wholeDraft: false)
+                    } label: {
+                        Text("거절")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(CallPalette.silver)
+                            .darvisPadding(.horizontal, .compact)
+                            .darvisPadding(.vertical, .tight)
+                            .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.line))
+                            .contentShape(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(CallPalette.silver)
-                    .darvisPadding(.horizontal, .compact)
-                    .darvisPadding(.vertical, .tight)
-                    .background(RoundedRectangle(cornerRadius: DarvisRadius.chip.value, style: .continuous).fill(CallPalette.line))
-                    .disabled(!canAct || model.decidingTaskID == task.id)
+                    .buttonStyle(.darvisPress)
+                    .disabled(!canAct || deciding)
                 }
             }
         }

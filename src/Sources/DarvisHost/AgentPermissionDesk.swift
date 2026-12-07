@@ -13,6 +13,7 @@ public final class AgentPermissionDesk: @unchecked Sendable {
         var ask: AgentInbox.Ask
         let signal = DispatchSemaphore(value: 0)
         var decision: AgentInbox.Decision?
+        var answer: String?
         var answeredAt: Date?
         var alive: @Sendable () -> Bool = { true }
         var handedOut: UUID?
@@ -62,12 +63,16 @@ public final class AgentPermissionDesk: @unchecked Sendable {
     }
 
     public func persist(to url: URL) {
-        let saved = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Kept].self, from: $0) } ?? []
+        let legacy = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Kept].self, from: $0) } ?? []
+        let extendedURL = Self.extendedDecisionFile(for: url)
+        let extended = (try? Data(contentsOf: extendedURL)).flatMap { try? JSONDecoder().decode([Kept].self, from: $0) } ?? []
+        let saved = extended + legacy
         lock.withLock {
             decisionFile = url
             for kept in saved where kept.ask.isDecision && open[kept.ask.id] == nil {
                 var entry = Open(ask: kept.ask)
                 entry.decision = kept.decision
+                entry.answer = kept.answer
                 entry.answeredAt = kept.answeredAt
                 entry.alive = { false }
                 open[kept.ask.id] = entry
@@ -79,12 +84,14 @@ public final class AgentPermissionDesk: @unchecked Sendable {
     struct Kept: Codable {
         var ask: AgentInbox.Ask
         var decision: AgentInbox.Decision?
+        var answer: String?
         var answeredAt: Date?
     }
 
     private static func same(_ ask: AgentInbox.Ask, _ request: AgentInbox.AskRequest) -> Bool {
         ask.isDecision && ask.agent == request.agent && ask.cwd == request.cwd && ask.tool == request.tool
             && ask.title == request.title && ask.detail == request.detail
+            && ask.options == request.options && ask.allowFreeform == request.allowFreeform
     }
 
     package enum DecisionOpen: Equatable {
@@ -99,7 +106,8 @@ public final class AgentPermissionDesk: @unchecked Sendable {
     @discardableResult
     package func withdrawDecision(_ request: AgentInbox.AskRequest) -> Bool {
         let removed = lock.withLock { () -> Bool in
-            let ids = open.filter { $0.value.ask.isDecision && $0.value.ask.agent == request.agent
+            let ids = open.filter { $0.value.ask.isDecision && $0.value.ask.isQuestion == request.isQuestion
+                                    && $0.value.ask.agent == request.agent
                                     && $0.value.ask.cwd == request.cwd && $0.value.ask.tool == request.tool }.map(\.key)
             for id in ids {
                 open[id]?.signal.signal()
@@ -225,14 +233,33 @@ public final class AgentPermissionDesk: @unchecked Sendable {
         signal?.signal()
     }
 
+    package func answerText(for delivery: DecisionDelivery) -> String? {
+        lock.withLock {
+            guard open[delivery.id]?.handedOut == delivery.token else { return nil }
+            return open[delivery.id]?.answer
+        }
+    }
+
     @discardableResult
-    public func decide(_ id: String, digest: String, decision: AgentInbox.Decision, now: Date = Date(),
-                       fromPhone: Bool = false) -> Bool {
+    public func decide(_ id: String, digest: String, decision: AgentInbox.Decision, answer: String? = nil,
+                       now: Date = Date(), fromPhone: Bool = false) -> Bool {
         let signal = lock.withLock { () -> DispatchSemaphore? in
             guard var entry = open[id], entry.decision == nil, entry.ask.digest == digest,
                   !(fromPhone && entry.ask.macOnly == true),
                   now < entry.ask.expiresAt, entry.ask.isDecision || entry.alive() else { return nil }
+            var storedAnswer: String? = nil
+            if entry.ask.isQuestion && decision == .allow {
+                let cleaned = (answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty,
+                      cleaned.count <= AgentInbox.maxAnswerCharacters,
+                      cleaned.utf8.count <= AgentInbox.maxAnswerUTF8Bytes else { return nil }
+                if entry.ask.allowFreeform != true {
+                    guard entry.ask.options?.contains(cleaned) == true else { return nil }
+                }
+                storedAnswer = cleaned
+            }
             entry.decision = decision
+            entry.answer = storedAnswer
             entry.answeredAt = now
             open[id] = entry
             return entry.signal
@@ -241,6 +268,7 @@ public final class AgentPermissionDesk: @unchecked Sendable {
         if changed() != nil, lock.withLock({ open[id]?.ask.isDecision == true }) {
             lock.withLock {
                 open[id]?.decision = nil
+                open[id]?.answer = nil
                 open[id]?.answeredAt = nil
             }
             changed()
@@ -256,16 +284,35 @@ public final class AgentPermissionDesk: @unchecked Sendable {
             let (asks, listeners, file, kept) = lock.withLock {
                 (shown(), Array(self.listeners.values), decisionFile,
                  open.values.filter(\.ask.isDecision).sorted { $0.ask.createdAt < $1.ask.createdAt }
-                    .map { Kept(ask: $0.ask, decision: $0.decision, answeredAt: $0.answeredAt) })
+                    .map { Kept(ask: $0.ask, decision: $0.decision, answer: $0.answer, answeredAt: $0.answeredAt) })
             }
             var failure: String?
             if let file {
-                failure = Self.save(kept, to: file)
+                let legacy = kept.filter { !$0.ask.isQuestion && $0.ask.agent != .agy }
+                let extended = kept.filter { $0.ask.isQuestion || $0.ask.agent == .agy }
+                let extendedURL = Self.extendedDecisionFile(for: file)
+                if !extended.isEmpty {
+                    failure = Self.save(extended, to: extendedURL)
+                    if failure == nil {
+                        failure = Self.save(legacy, to: file)
+                    }
+                } else {
+                    failure = Self.save(legacy, to: file)
+                    if failure == nil, FileManager.default.fileExists(atPath: extendedURL.path) {
+                        try? FileManager.default.removeItem(at: extendedURL)
+                    }
+                }
                 lock.withLock { saveFailure = failure }
             }
             for listener in listeners { listener(asks) }
             return failure
         }
+    }
+
+    public static func extendedDecisionFile(for url: URL) -> URL {
+        let base = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension.isEmpty ? "json" : url.pathExtension
+        return url.deletingLastPathComponent().appendingPathComponent("\(base)-v2.\(ext)")
     }
 
     private static func save(_ kept: [Kept], to file: URL) -> String? {

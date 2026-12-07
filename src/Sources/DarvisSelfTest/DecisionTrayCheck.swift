@@ -267,5 +267,33 @@ func decisionTrayCheck() async throws {
     try require(NotchOverviewView.defaultTab(waitingCount: 0, workingCount: 2) == .live, "running work should default hub to live tab")
     try require(NotchOverviewView.defaultTab(waitingCount: 0, workingCount: 0) == .history, "idle hub should default to history tab")
 
-    print("decision tray: 6 sources unified, quick-approve, optimistic inbox, bubble ask, hub tabs & activity waitingCount verified")
+    let desktop = CGRect(x: 0, y: 48, width: 1512, height: 896)
+    let centered = AgentChatWindowController.centeredFrame(size: AgentChatScreen.openSize, in: desktop)
+    try require(centered.width == AgentChatScreen.openSize.width && centered.height == AgentChatScreen.openSize.height
+                && centered.minY >= desktop.minY && centered.maxY <= desktop.maxY
+                && abs(centered.midX - desktop.midX) <= 1 && abs(centered.midY - desktop.midY) <= 1,
+                "centeredFrame must center inside visible frame (got \(centered))")
+    let compact = CGRect(x: 0, y: 60, width: 1024, height: 640)
+    let clampedCompact = AgentChatWindowController.centeredFrame(size: AgentChatScreen.openSize, in: compact)
+    try require(clampedCompact.minX >= compact.minX && clampedCompact.maxX <= compact.maxX
+                && clampedCompact.minY >= compact.minY && clampedCompact.maxY <= compact.maxY,
+                "centeredFrame must clamp to smaller displays instead of dropping below (got \(clampedCompact))")
+    let lowOrigin = CGRect(x: 200, y: -120, width: 1120, height: 760)
+    let clampedLow = AgentChatWindowController.clampedFrame(lowOrigin, in: desktop)
+    try require(clampedLow.minY == desktop.minY && clampedLow.maxY <= desktop.maxY,
+                "clampedFrame must lift windows centered over a low parent back above the Dock (got \(clampedLow))")
+
+    let prCard = DasksCard(id: "darvis.t-links", title: "링크 테스트", status: "review",
+                           pr: "https://github.com/example-org/darvis/pull/1012")
+    let prLink = DasksDecisionLinks.prLink(for: prCard)
+    try require(prLink?.label == "PR #1012 ↗" && prLink?.url.absoluteString == "https://github.com/example-org/darvis/pull/1012",
+                "prLink must format PR number and preserve https URL (got \(String(describing: prLink)))")
+    let unsafeCard = DasksCard(id: "darvis.t-unsafe", title: "차단 테스트", status: "review", pr: "javascript:alert(1)")
+    try require(DasksDecisionLinks.prLink(for: unsafeCard) == nil, "prLink must reject non-http(s) URLs")
+    let boardBase = URL(string: "https://dasks.example.test/")!
+    let boardCard = DasksDecisionLinks.boardCardURL(board: boardBase, cardID: "darvis.t-links")
+    try require(boardCard?.absoluteString.contains("darvis.t-links") == true,
+                "boardCardURL must link straight to the card on the board (got \(String(describing: boardCard)))")
+
+    print("decision tray: 6 sources unified, quick-approve, optimistic inbox, bubble ask, hub tabs, window centering & Dasks links verified")
 }

@@ -400,13 +400,13 @@ final class CallWindowController: NSObject, NSWindowDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.isMovableByWindowBackground = true
+        window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.level = .floating
         window.appearance = NSAppearance(named: .darkAqua)
         window.collectionBehavior = Self.spaceBehavior
         window.delegate = self
-        let hosting = NSHostingView(rootView: CallRoot(model: model, call: state, controller: self))
+        let hosting = ClickThroughHostingView(rootView: CallRoot(model: model, call: state, controller: self))
         hosting.sizingOptions = []
         let container = NSView(frame: NSRect(origin: .zero, size: size))
         hosting.frame = container.bounds

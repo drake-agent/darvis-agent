@@ -27,7 +27,8 @@ extension DarvisSettingsView {
             Section {
                 Picker(selection: speech) {
                     ForEach(ModelPreferences.speechChoices) { option in
-                        Text(choiceTitle(option.title, available: availability?.available(option))).tag(option)
+                        let label = option == .remote && isCortexActive ? "Cortex (Qwen3-ASR)" : option.title(defaults: defaults)
+                        Text(choiceTitle(label, available: availability?.available(option))).tag(option)
                     }
                 } label: {
                     Text(SettingsRowTitle.speechRecognition)
@@ -55,35 +56,40 @@ extension DarvisSettingsView {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
             } else {
-                ForEach(SpeechLanguages.options, id: \.code) { option in
-                    Toggle(option.title, isOn: Binding(
-                        get: { speechLanguages.contains(option.code) },
-                        set: { on in
-                            var next = SpeechLanguages.current(defaults).filter { $0 != option.code }
-                            if on { next += [option.code] }
-                            if !next.isEmpty { SpeechLanguages.save(next, to: defaults) }
-                            speechLanguages = SpeechLanguages.current(defaults)
-                        }))
-                        .disabled(speechLanguages == [option.code])
+                let primary = SpeechLanguages.options.filter { ["ko", "en"].contains($0.code) || speechLanguages.contains($0.code) }
+                let extra = SpeechLanguages.options.filter { !["ko", "en"].contains($0.code) && !speechLanguages.contains($0.code) }
+                ForEach(primary, id: \.code) { option in
+                    languageToggle(option)
+                }
+                if !extra.isEmpty {
+                    DisclosureGroup("다른 언어") {
+                        ForEach(extra, id: \.code) { option in
+                            languageToggle(option)
+                        }
+                    }
                 }
             }
         } header: {
             Text(listensForOneLanguage ? SettingsRowTitle.listeningLanguages : SettingsRowTitle.listeningLanguages + " · 여러 개 선택")
+        } footer: {
+            if isCortexActive, shownSpeech == .remote {
+                Text("Cortex 자동 감지 · 받아쓰기·대체 인식용").foregroundStyle(.darvisSecondary)
+            }
         }
         .onReceive(languageChanges) { _ in refreshLanguages() }
         Section {
             Toggle(SettingsRowTitle.replyByVoice, isOn: $model.voiceRepliesEnabled)
             Toggle(isOn: $model.speaksOpeningOnly) {
                 Text(SettingsRowTitle.speakOpeningOnly)
-                if !model.voiceRepliesEnabled { autoLocked("음성으로 답하기가 꺼져 있어요") }
+                if !model.voiceRepliesEnabled { autoLocked("음성으로 답하기 꺼짐") }
             }
             .disabled(!model.voiceRepliesEnabled)
-            ForEach(ReplyVoices.languages, id: \.self) { language in
-                ReplyVoicePicker(language: language, model: model, defaults: defaults)
+            if isCortexActive {
+                CortexVoicePicker(defaults: defaults)
                     .disabled(!model.voiceRepliesEnabled || model.isListening || model.isPreparingSpeech || model.isFinishingSpeech || model.isDemo)
             }
-            if !DarvisProfile.isGuest, CortexConfig.isEnabled(defaults) {
-                CortexVoicePicker(defaults: defaults)
+            ForEach(ReplyVoices.languages, id: \.self) { language in
+                ReplyVoicePicker(language: language, model: model, defaults: defaults)
                     .disabled(!model.voiceRepliesEnabled || model.isListening || model.isPreparingSpeech || model.isFinishingSpeech || model.isDemo)
             }
             Button {
@@ -99,7 +105,7 @@ extension DarvisSettingsView {
         if !DarvisProfile.isGuest {
             Section {
                 Picker(selection: $callXAIRealtime) {
-                    Text("Darvis 기본").tag(false)
+                    Text(isCortexActive ? "Cortex (\(cortexTTSVoiceTitle))" : "Darvis 기본").tag(false)
                     Text("xAI 실시간 (Grok)").tag(true)
                 } label: {
                     Text(SettingsRowNames.callVoiceOnVoicePage.screen)
@@ -111,23 +117,19 @@ extension DarvisSettingsView {
                 if !callEnabled { Text("통화 창 꺼짐 · 통화 페이지에서 켜기").foregroundStyle(.darvisSecondary) }
             }
         }
-        Section {
-            Toggle(isOn: Binding(get: { callRecall }, set: { CallRecap.setEnabled($0, defaults: defaults) })) {
-                Text("지난 통화 이어 듣기")
-                Text("방금 끝난 통화 내용을 다음 통화에 참고 · 끄면 바로 삭제")
-            }
-            Picker("이어 듣는 시간", selection: Binding(get: { CallRecap.allowedMinutes.contains(callRecallMinutes) ? callRecallMinutes : CallRecap.defaultMinutes },
-                                                  set: { callRecallMinutes = $0 })) {
-                Text("10분").tag(10)
-                Text("30분").tag(30)
-                Text("1시간").tag(60)
-                Text("2시간").tag(120)
-            }
-            .disabled(!callRecall)
-        } header: {
-            Text("지난 통화")
-        }
         CloudVoiceSettings(defaults: defaults)
+    }
+
+    private func languageToggle(_ option: (code: String, title: String, locale: String)) -> some View {
+        Toggle(option.title, isOn: Binding(
+            get: { speechLanguages.contains(option.code) },
+            set: { on in
+                var next = SpeechLanguages.current(defaults).filter { $0 != option.code }
+                if on { next += [option.code] }
+                if !next.isEmpty { SpeechLanguages.save(next, to: defaults) }
+                speechLanguages = SpeechLanguages.current(defaults)
+            }))
+            .disabled(speechLanguages == [option.code])
     }
 
     func characterSwatch(_ preset: (name: String, color: DarvisRGB)) -> some View {
@@ -154,16 +156,24 @@ extension DarvisSettingsView {
 
 private struct CortexVoicePicker: View {
     @AppStorage private var voice: String
+    @AppStorage private var koVoice: String
 
     init(defaults: UserDefaults) {
         _voice = AppStorage(wrappedValue: CortexConfig.defaultTTSVoice, CortexConfig.ttsVoiceKey, store: defaults)
+        _koVoice = AppStorage(wrappedValue: "", ReplyVoices.key("ko-KR"), store: defaults)
     }
 
     var body: some View {
-        Picker("Cortex 목소리 (Drama-3)", selection: $voice) {
+        Picker(selection: $voice) {
             ForEach(CortexConfig.ttsVoiceChoices, id: \.id) { choice in
                 Text(verbatim: choice.title).tag(choice.id)
             }
+        } label: {
+            Text("Cortex 목소리 (Drama-3)")
+            if !koVoice.isEmpty && koVoice != QwenSpeechOutput.voiceID {
+                Text("자동 선택 시 사용")
+            }
         }
+        .pickerStyle(.segmented)
     }
 }

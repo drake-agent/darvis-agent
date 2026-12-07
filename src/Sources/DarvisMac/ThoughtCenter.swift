@@ -34,13 +34,24 @@ final class ThoughtCenter {
     private(set) var notice: String?
     private(set) var processing: Set<UUID> = []
     private(set) var player: ThoughtPlayer?
+    private(set) var liveCopilot = MeetingCopilotSnapshot()
+    private(set) var copilotRevision = 0
 
     @ObservationIgnored private var store: ThoughtStore?
     @ObservationIgnored private weak var model: DarvisViewModel?
     @ObservationIgnored private weak var panel: NotchPanelController?
     @ObservationIgnored private var writer: ThoughtOrganizer.Writer?
+    @ObservationIgnored private var meetingResearcher: MeetingCopilotRunner.ResearchExecutor?
+    @ObservationIgnored private var meetingActionExecutor: MeetingCopilotRunner.ActionExecutor?
+    @ObservationIgnored private var stopScreenWork: () -> Void = {}
     @ObservationIgnored private var interruptTalk: () -> Void = {}
     @ObservationIgnored private var noticeClear: Task<Void, Never>?
+    @ObservationIgnored private var copilotRunner: MeetingCopilotRunner?
+    @ObservationIgnored private var copilotTap: MeetingLiveAudioTap?
+    @ObservationIgnored private let copilotTranscriber = MeetingLiveTranscriber(fallback: { pcm, rate in
+        await ThoughtCenter.localMeetingChunkTranscribe(pcm16: pcm, sampleRate: rate)
+    })
+    @ObservationIgnored private var copilotSTTTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var measuredDurations: [UUID: [Double]] = [:]
     @ObservationIgnored private var unsaved: [UUID: ThoughtRecord] = [:]
 
@@ -49,12 +60,18 @@ final class ThoughtCenter {
     var isAvailable: Bool { store != nil }
 
     func configure(base: URL, model: DarvisViewModel, panel: NotchPanelController, writer: ThoughtOrganizer.Writer?,
+                   meetingResearcher: MeetingCopilotRunner.ResearchExecutor? = nil,
+                   meetingActionExecutor: MeetingCopilotRunner.ActionExecutor? = nil,
+                   stopScreenWork: @escaping () -> Void = {},
                    interruptTalk: @escaping () -> Void) {
         let store = ThoughtStore(base: base)
         self.store = store
         self.model = model
         self.panel = panel
         self.writer = writer
+        self.meetingResearcher = meetingResearcher
+        self.meetingActionExecutor = meetingActionExecutor
+        self.stopScreenWork = stopScreenWork
         self.interruptTalk = interruptTalk
         try? FileManager.default.createDirectory(at: store.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         store.recoverInterrupted(durationOf: ThoughtAudio.duration)
@@ -190,6 +207,12 @@ final class ThoughtCenter {
         }
         let id = record.id
         let recorder = MeetingRecorder()
+        let copilot = makeMeetingCopilot(recordID: id, folder: store.folder(id))
+        let tap = MeetingLiveAudioTap { [weak self] chunk in
+            Task { @MainActor [weak self] in
+                self?.handleLiveMeetingChunk(chunk, runner: copilot)
+            }
+        }
         MicrophoneArbiter.shared.claim("meeting")
         do {
             try await recorder.start(directory: store.folder(id), segmentSeconds: Self.segmentSeconds, maxSeconds: MeetingStart.maxSeconds,
@@ -207,9 +230,13 @@ final class ThoughtCenter {
                                      },
                                      onSystemStopped: { [weak self] _ in
                                          Task { @MainActor in self?.systemAudioStopped(id: id) }
+                                     },
+                                     onLiveBuffer: { buffer, source in
+                                         tap.append(buffer, from: source)
                                      })
         } catch {
             MicrophoneArbiter.shared.release("meeting")
+            Task { await copilot.stop() }
             try? FileManager.default.removeItem(at: store.folder(id))
             say("회의 녹음 시작 실패 · \(error.localizedDescription)")
             return
@@ -219,11 +246,16 @@ final class ThoughtCenter {
             guard !Task.isCancelled else { return }
             self?.stop(reason: "limit", id: id)
         }
+        copilotRunner = copilot
+        copilotTap = tap
+        liveCopilot = MeetingCopilotSnapshot()
         recording = Recording(id: id, startedAt: record.startedAt, recorder: nil, deadline: deadline, meeting: recorder, isMeeting: true)
         savedSeconds = 0
         selectedID = id
         model.isRecordingThought = true
         panel?.setThoughtRecording(id, startedAt: record.startedAt, meeting: true)
+        MeetingHUDController.shared.isCollapsed = false
+        MeetingHUDController.shared.show()
         reload()
         DarvisAnnouncer.announce("회의 녹음 시작됨")
     }
@@ -255,6 +287,7 @@ final class ThoughtCenter {
               current.recorder != nil || current.meeting != nil else { return }
         let id = current.id
         current.deadline?.cancel()
+        stopMeetingCopilot()
         let result: (segments: [String], seconds: Double, error: Error?) = current.meeting?.stop() ?? current.recorder?.stop() ?? ([], 0, nil)
         MicrophoneArbiter.shared.release(current.isMeeting ? "meeting" : "thought")
         recording = nil
@@ -286,6 +319,7 @@ final class ThoughtCenter {
         guard let current = recording, current.recorder != nil || current.meeting != nil else { return }
         let id = current.id
         current.deadline?.cancel()
+        stopMeetingCopilot()
         _ = current.meeting?.stop() ?? current.recorder?.stop()
         MicrophoneArbiter.shared.release(current.isMeeting ? "meeting" : "thought")
         recording = nil
@@ -361,6 +395,232 @@ final class ThoughtCenter {
     func open(_ id: UUID?) {
         selectedID = id
         panel?.showMemos()
+    }
+
+    func setMeetingProactive(_ enabled: Bool) {
+        guard let runner = copilotRunner else { return }
+        Task { await runner.setProactiveEnabled(enabled) }
+    }
+
+    func copilotCards(for recordID: UUID) -> [MeetingActionCard] {
+        _ = copilotRevision
+        if recordingID == recordID {
+            return liveCopilot.visibleCards
+        }
+        guard let store else { return [] }
+        return MeetingCopilotStore(folder: store.folder(recordID)).load().filter { $0.state != .dismissed }
+    }
+
+    func copyCopilotCard(_ card: MeetingActionCard) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(card.copyText, forType: .string)
+        say("복사됨")
+    }
+
+    func dismissCopilotCard(_ id: UUID, recordID: UUID? = nil) {
+        if let runner = copilotRunner, recordID == nil || recordID == recordingID {
+            Task { await runner.dismiss(id: id) }
+            return
+        }
+        guard let recordID, let store else { return }
+        let copilotStore = MeetingCopilotStore(folder: store.folder(recordID))
+        var cards = copilotStore.load()
+        if let index = cards.firstIndex(where: { $0.id == id }) {
+            cards[index].state = .dismissed
+            cards[index].updatedAt = Date()
+            do {
+                try copilotStore.save(cards)
+            } catch {
+                say("저장 실패 · \(error.localizedDescription)")
+            }
+            copilotRevision += 1
+        }
+    }
+
+    func approveCopilotDraft(_ card: MeetingActionCard, recordID: UUID? = nil) {
+        guard card.canApprove else { return }
+        let payload = (card.draftPayload?.isEmpty == false ? card.draftPayload : nil) ?? card.body
+        let target = card.draftTarget ?? .task
+        let execute: @Sendable (MeetingActionCard) async -> Bool = { [weak self] _ in
+            await MainActor.run { [weak self] in
+                guard let self else { return false }
+                switch target {
+                case .followUp:
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(payload, forType: .string)
+                    self.model?.draft = payload
+                    self.say("후속 메시지 초안 복사됨")
+                    return true
+                case .dasksCard, .task:
+                    guard let model = self.model else { return false }
+                    let prompt = target == .dasksCard ? "Dasks 카드 초안 만들어줘:\n\(payload)" : payload // copy:prompt
+                    model.draft = prompt
+                    model.showMemos = false
+                    model.send()
+                    self.say("보냄")
+                    return true
+                }
+            }
+        }
+        if let runner = copilotRunner, recordID == nil || recordID == recordingID {
+            Task { _ = await runner.approveDraft(id: card.id, execute: execute) }
+            return
+        }
+        guard let recordID, let store else { return }
+        Task { [weak self] in
+            let ok = await execute(card)
+            guard ok else { return }
+            let copilotStore = MeetingCopilotStore(folder: store.folder(recordID))
+            var cards = copilotStore.load()
+            if let index = cards.firstIndex(where: { $0.id == card.id }) {
+                cards[index].state = .approved
+                cards[index].updatedAt = Date()
+                do {
+                    try copilotStore.save(cards)
+                } catch {
+                    await MainActor.run { self?.say("저장 실패 · \(error.localizedDescription)") }
+                }
+                await MainActor.run { self?.copilotRevision += 1 }
+            }
+        }
+    }
+
+    private func makeMeetingCopilot(recordID: UUID, folder: URL) -> MeetingCopilotRunner {
+        let copilotStore = MeetingCopilotStore(folder: folder)
+        let configuredWriter = self.writer
+        let configuredResearcher = self.meetingResearcher
+        let configuredActionExecutor = self.meetingActionExecutor
+        let researchSystem = """
+        너는 회의 중 화면 옆에서 조용히 조사·확인해 주는 Darvis 어시스턴트야.
+        회의 맥락과 요청을 보고 핵심 사실이나 답만 1~3문장의 쉬운 한국어로 간결하게 답해. 모르는 사실은 지어내지 말고 모른다고 말해. 비밀번호·토큰은 절대 쓰지 마.
+        """
+        let draftSystem = """
+        너는 회의 중 조용히 초안을 준비하는 Darvis 어시스턴트야. 실행하지 말고 JSON 하나만 출력해:
+        {"title":"짧은 제목(24자 이내)","body":"핵심 요약 1~2문장","payload":"승인 시 전달할 완성된 요청 또는 메시지"}
+        """
+        let fallbackWriter: ThoughtOrganizer.Writer = { system, input in
+            if let fast = try? await CortexRouterClient.shared.frontDesk(system: system, prompt: input), !fast.isEmpty {
+                return fast
+            }
+            if let configuredWriter {
+                return try await configuredWriter(system, input)
+            }
+            throw DarvisError.unsupported("회의 어시스턴트 모델 없음")
+        }
+        return MeetingCopilotRunner(
+            store: copilotStore,
+            researchExecutor: { query, context in
+                if let configuredResearcher {
+                    do {
+                        let researched = try await configuredResearcher(query, context)
+                        let trimmed = researched.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { return trimmed }
+                    } catch {
+                    }
+                }
+                let input = context.isEmpty ? "요청: \(query)" : "최근 회의 맥락:\n\(context)\n\n요청: \(query)" // copy:prompt
+                if let configuredWriter {
+                    return try await configuredWriter(researchSystem, input)
+                }
+                return try await fallbackWriter(researchSystem, input)
+            },
+            actionExecutor: configuredActionExecutor,
+            draftExecutor: { target, prompt, context in
+                let input = "초안 종류: \(target.label)\n최근 회의 맥락:\n\(context)\n\n요청: \(prompt)" // copy:prompt
+                let raw = try await fallbackWriter(draftSystem, input)
+                if let open = raw.firstIndex(of: "{"), let close = raw.lastIndex(of: "}"), open < close,
+                   let data = String(raw[open...close]).data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let body = (obj["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let payload = (obj["payload"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !body.isEmpty || !payload.isEmpty {
+                        return (title.isEmpty ? target.label : title, body.isEmpty ? payload : body, payload.isEmpty ? body : payload)
+                    }
+                }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (target.label, trimmed.isEmpty ? prompt : trimmed, trimmed.isEmpty ? prompt : trimmed)
+            },
+            proactiveAnalyzer: { system, input in
+                try await fallbackWriter(system, input)
+            },
+            onUpdate: { [weak self] snapshot in
+                Task { @MainActor [weak self] in
+                    guard let self, self.recordingID == recordID else { return }
+                    self.liveCopilot = snapshot
+                }
+            }
+        )
+    }
+
+    private func handleLiveMeetingChunk(_ chunk: MeetingLiveAudioTap.Chunk, runner: MeetingCopilotRunner) {
+        copilotSTTTasks = copilotSTTTasks.filter { !$0.isCancelled }
+        guard copilotSTTTasks.count < 4 else { return }
+        let transcriber = copilotTranscriber
+        let task = Task { [weak self] in
+            guard let text = await transcriber.transcribe(pcm16: chunk.pcm16), !Task.isCancelled else { return }
+            let line = MeetingTranscriptLine(
+                offsetSeconds: chunk.offsetSeconds,
+                speaker: chunk.speaker,
+                text: text,
+                voiceConfidence: chunk.voiceConfidence
+            )
+            await runner.ingest(line)
+            await MainActor.run { [weak self] in
+                self?.copilotSTTTasks.removeAll { $0.isCancelled }
+            }
+        }
+        copilotSTTTasks.append(task)
+    }
+
+    private nonisolated static func localMeetingChunkTranscribe(pcm16: Data, sampleRate: Int) async -> String? {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return nil }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("darvis-meeting-live-\(UUID().uuidString).wav")
+        let wav = MeetingLiveAudioTap.wavData(pcm16: pcm16, sampleRate: sampleRate)
+        do {
+            try wav.write(to: tempURL, options: .atomic)
+        } catch {
+            return nil
+        }
+        defer {
+            do { try FileManager.default.removeItem(at: tempURL) } catch {}
+        }
+        do {
+            let piece = try await MacSegmentRecognizer.transcribe(tempURL, timeoutSeconds: 12, requestPermission: false)
+            let trimmed = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        } catch {
+            return nil
+        }
+    }
+
+    func submitMeetingCommand(_ text: String) {
+        guard let runner = copilotRunner else { return }
+        Task { await runner.submitDirectCommand(text) }
+    }
+
+    func stopMeetingScreenWork() {
+        stopScreenWork()
+        MeetingHUDController.shared.resolveApproval(.stopped)
+        if let runner = copilotRunner {
+            Task { await runner.cancelActiveScreenWork() }
+        }
+    }
+
+    private func stopMeetingCopilot() {
+        stopScreenWork()
+        MeetingHUDController.shared.hide()
+        copilotTap?.flushAll()
+        copilotTap = nil
+        for task in copilotSTTTasks { task.cancel() }
+        copilotSTTTasks.removeAll()
+        if let runner = copilotRunner {
+            copilotRunner = nil
+            Task { await runner.stop() }
+        }
+        liveCopilot = MeetingCopilotSnapshot()
+        copilotRevision += 1
     }
 
     func delete(_ id: UUID) {
@@ -526,14 +786,18 @@ final class MeetingRecorder {
     func start(directory: URL, segmentSeconds: Double, maxSeconds: Double,
                onSegment: @escaping @Sendable ([String], Double) -> Void, onLimit: @escaping @Sendable () -> Void,
                onFailure: @escaping @Sendable (Error) -> Void, onDeviceChange: @escaping @Sendable () -> Void,
-               onSystemStopped: @escaping @Sendable (Error) -> Void) async throws {
+               onSystemStopped: @escaping @Sendable (Error) -> Void,
+               onLiveBuffer: (@Sendable (AVAudioPCMBuffer, MeetingSource) -> Void)? = nil) async throws {
         let writer = ThoughtSegmentWriter(directory: directory, segmentSeconds: segmentSeconds, maxSeconds: maxSeconds)
         writer.onSegment = onSegment
         writer.onLimit = onLimit
         writer.onFailure = onFailure
         let mixer = MeetingMixer(writer: writer)
         self.mixer = mixer
-        system.onBuffer = { mixer.append($0, from: .system) }
+        system.onBuffer = { buffer in
+            mixer.append(buffer, from: .system)
+            onLiveBuffer?(buffer, .system)
+        }
         system.onStop = onSystemStopped
         do {
             try await system.start()
@@ -543,7 +807,10 @@ final class MeetingRecorder {
             throw MeetingRecordingError.system(error.localizedDescription)
         }
         do {
-            try mic.startTap(onBuffer: { mixer.append($0, from: .mic) }, onDeviceChange: onDeviceChange)
+            try mic.startTap(onBuffer: { buffer in
+                mixer.append(buffer, from: .mic)
+                onLiveBuffer?(buffer, .mic)
+            }, onDeviceChange: onDeviceChange)
         } catch {
             await system.stop()
             self.mixer = nil

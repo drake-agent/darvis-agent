@@ -210,7 +210,7 @@ private struct NotchReplyControls: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisPress)
                 .accessibilityLabel("답장 입력")
             }
         }
@@ -225,10 +225,10 @@ private struct NotchReplyControls: View {
                 .font(.system(size: DarvisTextSize.caption.value, weight: .medium))
                 .foregroundStyle(.black)
                 .frame(width: NotchPanelController.replySendSize, height: NotchPanelController.replySendSize)
-                .background(Circle().fill(DarvisNotchStyle.accent.opacity(canSend ? 1 : 0.45)))
+                .background(Circle().fill(DarvisNotchStyle.accent.opacity(canSend ? 1 : DarvisOpacity.disabled.value)))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .accessibilityLabel("답장 보내기")
     }
 
@@ -246,14 +246,40 @@ private struct BarButtonStyle: ButtonStyle {
     let primary: Bool
     let width: CGFloat
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(Font(NotchPanelController.barButtonFont))
-            .foregroundStyle(primary ? Color.black : Color.white)
-            .lineLimit(1)
-            .frame(width: width, height: NotchPanelController.barButtonHeight)
-            .background(Capsule().fill(primary ? DarvisNotchStyle.accent.opacity(configuration.isPressed ? 0.76 : 1)
-                                               : Color.white.opacity(configuration.isPressed ? 0.28 : 0.16)))
-            .contentShape(Capsule())
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+        BarButtonBody(configuration: configuration, primary: primary, width: width)
+    }
+
+    private struct BarButtonBody: View {
+        let configuration: ButtonStyleConfiguration
+        let primary: Bool
+        let width: CGFloat
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+        @Environment(\.darvisNotchReducedMotion) private var forcedReduceMotion
+        @State private var hovering = false
+
+        private var reduced: Bool { systemReduceMotion || forcedReduceMotion }
+        private var isPressed: Bool { configuration.isPressed && isEnabled }
+        private var isHovered: Bool { hovering && isEnabled }
+
+        var body: some View {
+            let fill: Color = primary
+                ? DarvisNotchStyle.accent
+                : Color.white.opacity(isPressed ? DarvisOpacity.pressed.value : (isHovered ? 0.24 : DarvisOpacity.hover.value)) // design-ok:
+            configuration.label
+                .font(Font(NotchPanelController.barButtonFont))
+                .foregroundStyle(primary ? Color.black : Color.white)
+                .lineLimit(1)
+                .frame(width: width, height: NotchPanelController.barButtonHeight)
+                .background(Capsule().fill(fill))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(!primary && isHovered ? DarvisOpacity.pressed.value : 0), lineWidth: 1).allowsHitTesting(false))
+                .contentShape(Capsule())
+                .brightness(primary ? (isPressed ? -0.10 : (isHovered ? 0.08 : 0)) : 0)
+                .scaleEffect(isPressed && !reduced ? 0.95 : 1)
+                .opacity(isEnabled ? 1 : DarvisOpacity.disabled.value)
+                .animation(isPressed ? DarvisButtonMotion.pressDown : DarvisButtonMotion.release, value: isPressed)
+                .animation(DarvisButtonMotion.hover, value: hovering)
+                .onHover { hovering = $0 }
+        }
     }
 }

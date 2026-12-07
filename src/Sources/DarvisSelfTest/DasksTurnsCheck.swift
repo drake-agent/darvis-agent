@@ -281,7 +281,7 @@ private func dasksClientCheck() async throws {
 private func dasksNoModelWriteCheck() throws {
     let all = ConversationTools.names + ConversationTools.computerNames + ConversationTools.settingsNames
     try expect(all.filter { $0.lowercased().contains("dasks") || $0.lowercased().contains("decision") }
-               == ["dasks_turns", "dasks_status", "dasks_ready", "dasks_doing", "dasks_create_card", "dasks_steer", "dasks_stop_card", "dasks_reprioritize"],
+               == ["dasks_turns", "dasks_status", "dasks_ready", "dasks_doing", "dasks_create_card", "dasks_steer", "dasks_stop_card", "dasks_reprioritize", "dasks_handoff"],
                "the read tools and the approval-gated Dasks writes")
     try expect((try ConversationTools.parse("dasks_turns", arguments: [String: Any]())) == .dasksTurns, "dasks_turns parses to the read call")
     try expect((try ConversationTools.parse("dasks_status", arguments: ["app": "Darvis"])) == .dasksStatus(app: "darvis"), "status takes a project id")

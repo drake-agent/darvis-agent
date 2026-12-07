@@ -13,6 +13,7 @@ public struct DarvisNotchWorkspace: View {
     private let offers: PlateOfferDesk?
     private let onOpenDasks: ((String) -> Void)?
     private let onOpenGoal: ((UUID) -> Void)?
+    private let onOpenSession: ((AgentInbox.Session) -> Void)?
     @Binding private var selectedTaskID: UUID?
     @AppStorage(WorkerChips.setting) private var showsWorkerChips: Bool
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -22,7 +23,8 @@ public struct DarvisNotchWorkspace: View {
     public init(model: DarvisViewModel, expanded: Bool, presentsPrompts: Bool, selectedTaskID: Binding<UUID?>,
                 onContentHeightChange: ((CGFloat) -> Void)? = nil, onTrayHeightChange: ((CGFloat) -> Void)? = nil,
                 inbox: AgentInboxModel = .shared, dasks: DasksTurnsModel? = nil, goals: [Goal] = [],
-                offers: PlateOfferDesk? = nil, onOpenDasks: ((String) -> Void)? = nil, onOpenGoal: ((UUID) -> Void)? = nil) {
+                offers: PlateOfferDesk? = nil, onOpenDasks: ((String) -> Void)? = nil, onOpenGoal: ((UUID) -> Void)? = nil,
+                onOpenSession: ((AgentInbox.Session) -> Void)? = nil) {
         self.model = model
         self.inbox = inbox
         self.dasks = dasks
@@ -30,6 +32,7 @@ public struct DarvisNotchWorkspace: View {
         self.offers = offers
         self.onOpenDasks = onOpenDasks
         self.onOpenGoal = onOpenGoal
+        self.onOpenSession = onOpenSession
         self.expanded = expanded
         self.presentsPrompts = presentsPrompts
         self._selectedTaskID = selectedTaskID
@@ -138,12 +141,15 @@ public struct DarvisNotchWorkspace: View {
                     snapshot: tray,
                     model: model,
                     inbox: inbox,
+                    dasks: dasks,
                     offers: offers,
                     selectedTaskID: currentID,
                     onSelectTask: { selectedTaskID = $0 },
                     onOpenDasks: onOpenDasks,
                     onOpenGoal: onOpenGoal,
-                    onOpenSession: { session in inbox.open?(session) }
+                    onOpenSession: { session in
+                        if let onOpenSession { onOpenSession(session) } else { inbox.open?(session) }
+                    }
                 )
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { trayHeight = $0; reportHeight() }
                 .transition(.opacity)

@@ -716,17 +716,19 @@ package struct ChatCanvasView: View {
                         HStack(spacing: DarvisSpace.hairline.value) {
                             ForEach(CanvasViewMode.allCases, id: \.self) { mode in
                                 let selected = viewMode == mode
-                                Button(mode.label) {
+                                Button {
                                     viewMode = mode
                                     UserDefaults.standard.set(mode.rawValue, forKey: CanvasViewMode.settingKey)
+                                } label: {
+                                    Text(verbatim: mode.label)
+                                        .font(.caption.weight(selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? CallPalette.star : CallPalette.dim)
+                                        .darvisPadding(.horizontal, .compact)
+                                        .darvisPadding(.vertical, .tight)
+                                        .background(Capsule().fill(selected ? CallPalette.line : Color.clear))
+                                        .contentShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
-                                .font(.caption.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? CallPalette.star : CallPalette.dim)
-                                .darvisPadding(.horizontal, .compact)
-                                .darvisPadding(.vertical, .tight)
-                                .background(Capsule().fill(selected ? CallPalette.line : Color.clear))
-                                .contentShape(Capsule())
+                                .buttonStyle(.darvisPress)
                             }
                         }
                         .darvisPadding(.hairline)

@@ -29,7 +29,7 @@ extension AgentInbox {
         case .codex:
             payload = Data(((then.last ?? rest.last) ?? "").utf8)
             if !then.isEmpty, !then[0].isEmpty { spawnDetached(then) }
-        case nil:
+        case .agy, nil:
             return
         }
         if agent == .claude, let request = claudePermission(payload) {

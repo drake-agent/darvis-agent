@@ -27,6 +27,7 @@ public struct PhonePairingView: View {
     @AppStorage(PhonePrefs.answerSourceKey) private var answerSource = false
     @AppStorage(PhonePrefs.workDetailsKey) private var workDetails = false
     @AppStorage(PhonePrefs.hapticsKey) private var haptics = true
+    @AppStorage(AddresseeSettings.enabledSetting) private var callAddressee: Bool
     @AppStorage(DarvisCharacterColor.storageKey) private var characterColor = DarvisCharacterColor.night.hex
 
     public init(pairing: PhonePairing, onOpenTool: ((ToolDestination) -> Void)? = nil) {
@@ -269,6 +270,11 @@ public struct PhonePairingView: View {
             if !pairing.computers.isEmpty {
                 Toggle("음성으로 답하기", isOn: $pairing.voiceRepliesEnabled)
                     .phoneSelectionHaptic(pairing.voiceRepliesEnabled)
+                Toggle("긴 답은 앞부분만 말하기", isOn: $pairing.speaksOpeningOnly)
+                    .phoneSelectionHaptic(pairing.speaksOpeningOnly)
+                    .disabled(!pairing.voiceRepliesEnabled)
+                Toggle("말 가려듣기", isOn: $callAddressee)
+                    .phoneSelectionHaptic(callAddressee)
                 Button {
                     if pairing.model.isSpeaking { pairing.model.stopSpeaking() }
                     else { pairing.model.previewVoiceReply() }

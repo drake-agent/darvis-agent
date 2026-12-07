@@ -12,8 +12,13 @@ func require(_ value: Bool, _ label: String) throws {
 @main struct SelfTest {
     static func main() async throws {
         CourierKeys.runSinkIfAsked()
-        if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--as-agent-hook", CommandLine.arguments[2] == "decide" {
-            exit(AgentInbox.runDecide(Array(CommandLine.arguments.dropFirst(3))))
+        if CommandLine.arguments.count > 2, CommandLine.arguments[1] == "--as-agent-hook" {
+            switch CommandLine.arguments[2] {
+            case "decide": exit(AgentInbox.runDecide(Array(CommandLine.arguments.dropFirst(3))))
+            case "ask": exit(AgentInbox.runAsk(Array(CommandLine.arguments.dropFirst(3))))
+            case "done": exit(AgentInbox.runDone(Array(CommandLine.arguments.dropFirst(3))))
+            default: break
+            }
         }
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--as-agent-hook" {
             AgentInbox.runHook(Array(CommandLine.arguments.dropFirst(2)))
@@ -162,15 +167,120 @@ func require(_ value: Bool, _ label: String) throws {
             return
         }
         if try await runFirstMode(slot: 34) { return }
-        try await secretVectorsCheck()
-        try soulFileCheck()
-        try await claudeProjectFolderCheck()
-        try codingQuestionCheck()
-        try await callRouteFixCheck()
-        try await codexDeclineCheck()
-        try await canvasBoardCheck()
-        try canvasBoardBriefCheck()
-        try canvasLayoutContextCheck()
+        try await runDefaultSuite()
+        print("DARVIS_SELFTEST_OK")
+    }
+
+    private static func defaultSuiteShard() throws -> (index: Int, total: Int)? {
+        guard let raw = ProcessInfo.processInfo.environment["DARVIS_SELFTEST_SHARD"], !raw.isEmpty else { return nil }
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, let index = Int(parts[0]), let total = Int(parts[1]),
+              total >= 1, index >= 1, index <= total else {
+            throw CheckError.failed("invalid DARVIS_SELFTEST_SHARD=\(raw) (expected 1..N/N)")
+        }
+        return (index, total)
+    }
+
+    @MainActor private static func runDefaultSuite() async throws {
+        let steps: [@MainActor () async throws -> Void] = [
+            { try await secretVectorsCheck() },
+            { try soulFileCheck() },
+            { try await claudeProjectFolderCheck() },
+            { try codingQuestionCheck() },
+            { try await callRouteFixCheck() },
+            { try await codexDeclineCheck() },
+            { try await canvasBoardCheck() },
+            { try canvasBoardBriefCheck() },
+            { try canvasLayoutContextCheck() },
+            { try await coreStoreAndProtocolCheck() },
+            { try await taskPRFollowCheck() },
+            { try await workReceiptWriteCheck() },
+            { try await taskDetailCheck() },
+            { try await prCICardCheck() },
+            { try await chatStatusCardCheck() },
+            { try await prLineNoteCheck() },
+            { try await plateOffersCheck() },
+            { try await triggersCheck() },
+            { try await triggerReviewCheck() },
+            { try await agentWaitsCheck() },
+            { try await routineQuietCheck() },
+            { try await routineHistoryCheck() },
+            { try await goalsCheck() },
+            { try await playbooksCheck() },
+            { try redlineCheck() },
+            { try redlineCallCheck() },
+            { try await redlinePasteCheck() },
+            { try canvasMarkCheck() },
+            { try canvasTextMarkCheck() },
+            { try await cardWorktreeCheck() },
+            { try await taskIndexCheck() },
+            { try detachedDockCheck() },
+            { try await composerModeCheck() },
+            { try audioPathCheck() },
+            { try await planUsageCheck() },
+            { try await screenLeaseCheck() },
+            { try await screenLeaseReentryCheck() },
+            { try await computerLeaseCheck() },
+            { try turnDeadlineCheck() },
+            { try await lunaConfirmLockCheck() },
+            { try await lunaTimeoutCardCheck() },
+            { try await lunaStaleAcceptCheck() },
+            { try await lunaStopOverlapCheck() },
+            { try await lunaToolsRanCheck() },
+            { try await lunaFirstCheck() },
+            { try await phoneRemoveThoughtCacheCheck() },
+            { try await haloPluginsCheck() },
+            { try await dictationCheck() },
+            { try await secureFormCheck() },
+            { try await chromeBridgeAuthCheck() },
+            { try copyLintCheck() },
+            { try phoneProjectionCheck() },
+            { try await hungChildCheck() },
+            { try protectedRootCheck() },
+            { try await questionGateCheck() },
+            { try await agentOutcomeCheck() },
+            { try await crossReviewCheck() },
+            { try await codingFanInCheck() },
+            { try await compareRunCheck() },
+            { try await localAskCheck() },
+            { try await agentInboxCheck() },
+            { try phoneTaskListCheck() },
+            { try phoneDuoSplitCheck() },
+            { try await phoneChatCardsCheck() },
+            { try await agentPermissionCheck() },
+            { try await agentHookAskDoneCheck() },
+            { try await agentPushCheck() },
+            { try await receivedResumeCheck() },
+            { try await soulNoteCheck() },
+            { try memoryTidyCheck() },
+            { try await phoneOutboxCheck() },
+            { try await agentWorkspaceCheck() },
+            { try await agentControlPlaneCheck() },
+            { try await restorePointCheck() },
+            { try await terminalHandoffCheck() },
+            { try await replyFrameCheck() },
+            { try phoneRecordFieldsCheck() },
+            { try await publicPagePinCheck() },
+            { try await designRulesCheck() },
+            { try await canvasDiagramCheck() },
+            { try await canvasDiagramExamplesCheck() },
+            { try await instructionChangesKeepUnknownCheck() },
+            { try await runningSessionsCheck() },
+            { try await claudeSteerCheck() },
+            { try await sessionAdoptCheck() },
+            { try await liveCodexSessionsCheck() },
+            { try await attentionCheck() },
+            { try await darvisSelfCheck() },
+            { try await scratchDefaultsCheck() },
+        ]
+        let shard = try defaultSuiteShard()
+        for (idx, step) in steps.enumerated() {
+            if let shard, idx % shard.total != shard.index - 1 { continue }
+            try await step()
+        }
+    }
+
+    private static func coreStoreAndProtocolCheck() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("darvis-selftest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try TaskStore(directory: root)
@@ -226,83 +336,6 @@ func require(_ value: Bool, _ label: String) throws {
         let attributes = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("tasks.json").path)
         try require((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600,
                     "committed task snapshot is owner-readable only")
-        try await taskPRFollowCheck()
-        try await workReceiptWriteCheck()
-        try await taskDetailCheck()
-        try await prCICardCheck()
-        try await chatStatusCardCheck()
-        try await prLineNoteCheck()
-        try await plateOffersCheck()
-        try await triggersCheck()
-        try await triggerReviewCheck()
-        try await agentWaitsCheck()
-        try await routineQuietCheck()
-        try await routineHistoryCheck()
-        try await goalsCheck()
-        try await playbooksCheck()
-        try redlineCheck()
-        try redlineCallCheck()
-        try await redlinePasteCheck()
-        try canvasMarkCheck()
-        try canvasTextMarkCheck()
-        try await cardWorktreeCheck()
-        try await taskIndexCheck()
-        try detachedDockCheck()
-        try await composerModeCheck()
-        try audioPathCheck()
-        try await planUsageCheck()
-        try await screenLeaseCheck()
-        try await screenLeaseReentryCheck()
-        try await computerLeaseCheck()
-        try turnDeadlineCheck()
-        try await lunaConfirmLockCheck()
-        try await lunaTimeoutCardCheck()
-        try await lunaStaleAcceptCheck()
-        try await lunaStopOverlapCheck()
-        try await lunaToolsRanCheck()
-        try await lunaFirstCheck()
-        try await phoneRemoveThoughtCacheCheck()
-        try await haloPluginsCheck()
-        try await dictationCheck()
-        try await secureFormCheck()
-        try await chromeBridgeAuthCheck()
-        try copyLintCheck()
-        try phoneProjectionCheck()
-        try await hungChildCheck()
-        try protectedRootCheck()
-        try await questionGateCheck()
-        try await agentOutcomeCheck()
-        try await crossReviewCheck()
-        try await codingFanInCheck()
-        try await compareRunCheck()
-        try await localAskCheck()
-        try await agentInboxCheck()
-        try phoneTaskListCheck()
-        try phoneDuoSplitCheck()
-        try await phoneChatCardsCheck()
-        try await agentPermissionCheck()
-        try await agentPushCheck()
-        try await receivedResumeCheck()
-        try await soulNoteCheck()
-        try await phoneOutboxCheck()
-        try await agentWorkspaceCheck()
-        try await restorePointCheck()
-        try await terminalHandoffCheck()
-        try await replyFrameCheck()
-        try phoneRecordFieldsCheck()
-        try await publicPagePinCheck()
-        try await designRulesCheck()
-        try await canvasDiagramCheck()
-        try await canvasDiagramExamplesCheck()
-        try await instructionChangesKeepUnknownCheck()
-        try await runningSessionsCheck()
-        try await claudeSteerCheck()
-        try await sessionAdoptCheck()
-        try await liveCodexSessionsCheck()
-        try await attentionCheck()
-        try await darvisSelfCheck()
-        try await scratchDefaultsCheck()
-        print("DARVIS_SELFTEST_OK")
     }
 
     static func waitForTerminal(_ store: TaskStore, _ record: TaskRecord, seconds: TimeInterval) async throws -> TaskRecord {

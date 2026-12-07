@@ -110,6 +110,7 @@ public struct TaskRecord: Identifiable, Codable, Sendable, Equatable {
     public var keepGoing: KeepGoingMark?
     public var agentOutcome: AgentOutcome?
     public var reviewOf: UUID?
+    public var reviewDiffHash: String?
     public var crossReview: CrossReviewState?
     public var buildStart: BuildStart?
     public var teamRun: TeamRunState?
@@ -189,6 +190,7 @@ public struct TaskRequest: Codable, Sendable, Equatable {
     public var agentMode: String?
     public var dispatchedBy: UUID?
     public var reviewOf: UUID?
+    public var reviewDiffHash: String?
     public var teamOf: TeamRunLink?
     public var workPlanStep: WorkPlanLink?
     public var acpWorker: ACPWorkerPin?

@@ -107,6 +107,12 @@ public actor HostClient: DarvisClient {
     let keepGoingEnabled: Bool
     var teamRunEnabled: (@Sendable () -> Bool)?
     package func setTeamRun(_ read: (@Sendable () -> Bool)?) { teamRunEnabled = read }
+    var planUsage: @Sendable () -> PlanUsageSnapshot = { .empty }
+    var usageNow: @Sendable () -> Date = { Date() }
+    package func setPlanUsage(_ read: @escaping @Sendable () -> PlanUsageSnapshot,
+                              now: @escaping @Sendable () -> Date = { Date() }) {
+        planUsage = read; usageNow = now
+    }
     var teamReleased: Set<UUID> = []
     let claudeApprovalWindow: Duration
     var claudeSteerHold: Duration = .seconds(120)
@@ -209,7 +215,9 @@ public actor HostClient: DarvisClient {
                 screenContext: (@Sendable () async -> (frontmost: String?, chromeURL: String?))? = nil,
                 moment: MomentContext? = nil, keepGoing: Bool = true,
                 claudeApprovalWindow: Duration = .seconds(600), chromeTabConfirmationWindow: TimeInterval = 60,
-                workers: WorkerLedger? = nil, teamRun: (@Sendable () -> Bool)? = nil, sessionClock: SessionClock = .live,
+                workers: WorkerLedger? = nil, teamRun: (@Sendable () -> Bool)? = nil,
+                planUsage: @escaping @Sendable () -> PlanUsageSnapshot = { .empty },
+                sessionClock: SessionClock = .live,
                 codexLaunchOverride: CodexLaunch? = nil) {
         self.store = store; self.codexExecutable = codexExecutable
         self.sessionClock = sessionClock
@@ -235,6 +243,7 @@ public actor HostClient: DarvisClient {
         self.moment = moment
         self.keepGoingEnabled = keepGoing
         self.teamRunEnabled = teamRun
+        self.planUsage = planUsage
         self.claudeApprovalWindow = claudeApprovalWindow
         self.chromeTabConfirmationWindow = chromeTabConfirmationWindow
         self.allowedProjects = Set(allowedProjects.map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
@@ -495,7 +504,7 @@ public actor HostClient: DarvisClient {
         try refuseCodingSecret(request)
         guard request.kind == .workPlan || request.workPlan == nil else { throw DarvisError.invalidRequest }
         guard request.kind == .appControl || request.appControl == nil else { throw DarvisError.invalidRequest }
-        guard request.agentConversation != true || request.kind.isCodingAgent, request.reviewOf == nil else { throw DarvisError.invalidRequest }
+        guard request.agentConversation != true || request.kind.isCodingAgent, request.reviewOf == nil, request.reviewDiffHash == nil else { throw DarvisError.invalidRequest }
         guard request.botContext.map({ request.kind == .conversation && BotAssignment.acceptsContext($0) }) ?? true else {
             throw DarvisError.invalidRequest
         }
@@ -666,7 +675,7 @@ public actor HostClient: DarvisClient {
         let receivedSize = try JSONEncoder().encode(received).count
         let request = Self.withoutEditedSecret(received)
         try await validateExternalParent(request)
-        guard request.kind == .codex, request.target == CodingAgent.codex.title, request.browserAction == nil, request.pageURL == nil, request.appControl == nil, request.reviewOf == nil,
+        guard request.kind == .codex, request.target == CodingAgent.codex.title, request.browserAction == nil, request.pageURL == nil, request.appControl == nil, request.reviewOf == nil, request.reviewDiffHash == nil,
               let draft = request.codexPrompt, draft.text == request.prompt,
               receivedSize <= 60_000 else { throw DarvisError.invalidRequest }
         try draft.validate()

@@ -4,8 +4,8 @@ import DarvisCore
 
 @MainActor
 enum MacSegmentRecognizer {
-    static func transcribe(_ segment: URL) async throws -> ThoughtPieceText {
-        if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+    static func transcribe(_ segment: URL, timeoutSeconds: Double = 90, requestPermission: Bool = true) async throws -> ThoughtPieceText {
+        if requestPermission, SFSpeechRecognizer.authorizationStatus() == .notDetermined {
             _ = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) } }
         }
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
@@ -30,7 +30,7 @@ enum MacSegmentRecognizer {
                 }
             }
             Task {
-                try? await Task.sleep(for: .seconds(90))
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
                 if once.claim() { task.cancel(); continuation.resume(throwing: DarvisError.transport("이 Mac의 받아쓰기가 너무 오래 걸렸어요.")) }
             }
         }

@@ -33,6 +33,7 @@ extension SelfTest {
             ("CR-4", crossReviewNone), ("CR-5", crossReviewOnce), ("CR-6", crossReviewWorktree),
             ("CR-7", crossReviewNotRun), ("CR-8", crossReviewCard), ("CR-9", crossReviewOldRecord),
             ("CR-10", crossReviewRename), ("CR-11", crossReviewQueuedAtRestart),
+            ("CR-12", crossReviewCacheAndRepro), ("CR-13", crossReviewQuotaCircuitBreaker),
         ]
         var failed = 0
         for (name, run) in cases {
@@ -388,6 +389,161 @@ extension SelfTest {
         for key in ["reviewOf", "crossReview", "buildStart"] { object.removeValue(forKey: key) }
         let old = try JSONDecoder().decode(TaskRecord.self, from: JSONSerialization.data(withJSONObject: object))
         try require(old.reviewOf == nil && old.crossReview == nil && old.buildStart == nil && old.id == record.id, "an older record decodes")
+    }
+
+    static func crossReviewCacheAndRepro(_ c: CrossReviewContext) async throws {
+        let sampleTask = TaskRecord(kind: .codex, title: "고치기", prompt: "고치기", target: "Codex", projectPath: c.project.path, status: .completed)
+        let reviewPrompt = CrossReview.prompt(build: sampleTask, diff: "+let x = 1\n", skipped: [])
+        try require(reviewPrompt.contains("concrete failing trigger") && reviewPrompt.contains("Omit style nits"),
+                    "review prompt enforces executable/concrete repro gate")
+
+        let k1 = CrossReview.cacheKey(reviewer: .claude, projectPath: c.project.path, baseHead: "abc", taskPrompt: "fix A", diff: "+a\n", skipped: ["z", "a"])
+        let k2 = CrossReview.cacheKey(reviewer: .claude, projectPath: c.project.path, baseHead: "abc", taskPrompt: "fix A", diff: "+a\n", skipped: ["a", "z"])
+        let kDiff = CrossReview.cacheKey(reviewer: .claude, projectPath: c.project.path, baseHead: "abc", taskPrompt: "fix A", diff: "+b\n", skipped: ["a", "z"])
+        let kSpec = CrossReview.cacheKey(reviewer: .claude, projectPath: c.project.path, baseHead: "abc", taskPrompt: "fix B", diff: "+a\n", skipped: ["a", "z"])
+        let kLeadingSpace = CrossReview.cacheKey(reviewer: .claude, projectPath: c.project.path, baseHead: "abc", taskPrompt: "   fix A", diff: "+a\n", skipped: ["a", "z"])
+        let kHead = CrossReview.cacheKey(reviewer: .claude, projectPath: c.project.path, baseHead: "def", taskPrompt: "fix A", diff: "+a\n", skipped: ["a", "z"])
+        let kRev = CrossReview.cacheKey(reviewer: .codex, projectPath: c.project.path, baseHead: "abc", taskPrompt: "fix A", diff: "+a\n", skipped: ["a", "z"])
+        try require(k1 == k2 && k1 != kDiff && k1 != kSpec && k1 != kLeadingSpace && k1 != kHead && k1 != kRev,
+                    "cacheKey is deterministic and sensitive to diff/spec/leading-whitespace/head/reviewer")
+
+        let folder = c.root.appendingPathComponent("store-cache", isDirectory: true)
+        let cacheStore = try TaskStore(directory: folder)
+        let now = Date()
+        let fullClaude = PlanUsageSnapshot(readings: [
+            UsageReading(agent: .claude, windows: [UsageWindow(id: "five_hour", minutes: 300, usedPercent: 99, resetsAt: now.addingTimeInterval(3600))], readAt: now)
+        ])
+        final class UsageBox: @unchecked Sendable { var snap = PlanUsageSnapshot.empty }
+        let usage = UsageBox()
+        let host = HostClient(store: cacheStore, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                              approvalDirectory: c.root, planUsage: { usage.snap })
+        let ctx = CrossReviewContext(root: c.root, project: c.project, logs: c.logs, codex: c.codex, claude: c.claude, store: cacheStore, host: host)
+
+        let prompt = "WRITE:cached.txt=VERDICT_CLEAN"
+        let first = try await crossReviewRun(ctx, kind: .codex, prompt: prompt)
+        let firstSettled = try await crossReviewSettled(ctx, first.id)
+        try require(firstSettled.crossReview?.state == .clean && firstSettled.crossReview?.diffHash != nil && firstSettled.crossReview?.cachedFrom == nil,
+                    "first run stores clean verdict with diffHash")
+        try require(await crossReviewTasks(ctx, of: first.id).count == 1, "first run spawns 1 review task")
+
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("cached.txt"))
+        usage.snap = fullClaude
+        let second = try await crossReviewRun(ctx, kind: .codex, prompt: prompt)
+        let secondSettled = try await crossReviewSettled(ctx, second.id)
+        try require(await crossReviewTasks(ctx, of: second.id).isEmpty, "cache hit spawns 0 review tasks")
+        try require(secondSettled.crossReview?.state == .clean && secondSettled.crossReview?.cachedFrom == first.id
+                    && secondSettled.crossReview?.reviewTaskID == firstSettled.crossReview?.reviewTaskID,
+                    "cache hit reuses verdict and reviewTaskID even at 99% quota")
+        try require(CrossReview.shownLine(secondSettled) == "Claude Code 리뷰 · 문제 없음 · 캐시",
+                    "cached review line shows · 캐시 (\(CrossReview.shownLine(secondSettled) ?? "nil"))")
+        try require(PhoneTaskFilter.record(secondSettled).crossReview?.diffHash == nil, "PhoneTaskFilter strips diffHash")
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("cached.txt"))
+
+        let baseHead = try crossReviewUnwrap(await AgentWorkspace.startState(c.project, worktree: false)?.head, "head")
+        let nlFile = c.project.appendingPathComponent("nl-check.txt")
+        defer { try? FileManager.default.removeItem(at: nlFile) }
+        try "foo\n".write(to: nlFile, atomically: true, encoding: .utf8)
+        let chWithNL = try crossReviewUnwrap(await AgentWorkspace.changes(c.project, base: baseHead, excluding: []), "with NL")
+        try "foo".write(to: nlFile, atomically: true, encoding: .utf8)
+        let chNoNL = try crossReviewUnwrap(await AgentWorkspace.changes(c.project, base: baseHead, excluding: []), "no NL")
+        try require(chWithNL.contentDigest != nil && chNoNL.contentDigest != nil && chWithNL.contentDigest != chNoNL.contentDigest,
+                    "contentDigest distinguishes trailing newline vs no trailing newline in new files")
+        try? FileManager.default.removeItem(at: nlFile)
+
+        let bigA = c.project.appendingPathComponent("aa-big.txt")
+        let tailZ = c.project.appendingPathComponent("zz-tail.txt")
+        defer { try? FileManager.default.removeItem(at: bigA); try? FileManager.default.removeItem(at: tailZ) }
+        try (String(repeating: "x", count: 40_000) + "\n").write(to: bigA, atomically: true, encoding: .utf8)
+        try "version-1\n".write(to: tailZ, atomically: true, encoding: .utf8)
+        let chTail1 = try crossReviewUnwrap(await AgentWorkspace.changes(c.project, base: baseHead, excluding: []), "tail 1")
+        try "version-2\n".write(to: tailZ, atomically: true, encoding: .utf8)
+        let chTail2 = try crossReviewUnwrap(await AgentWorkspace.changes(c.project, base: baseHead, excluding: []), "tail 2")
+        try require(chTail1.contentDigest != nil && chTail2.contentDigest != nil && chTail1.contentDigest != chTail2.contentDigest,
+                    "contentDigest hashes untracked files even past the 32KB diff display cutoff")
+        try? FileManager.default.removeItem(at: bigA)
+        try? FileManager.default.removeItem(at: tailZ)
+
+        usage.snap = .empty
+        let findingsPrompt = "WRITE:cached-findings.txt=VERDICT_FINDINGS"
+        let f1 = try await crossReviewRun(ctx, kind: .codex, prompt: findingsPrompt)
+        let f1Settled = try await crossReviewSettled(ctx, f1.id)
+        try require(f1Settled.crossReview?.state == .findings && f1Settled.crossReview?.diffHash != nil, "first findings stored with diffHash")
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("cached-findings.txt"))
+        usage.snap = fullClaude
+        let teamQuotaHost = HostClient(store: cacheStore, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                                       approvalDirectory: c.root, teamRun: { true }, planUsage: { fullClaude })
+        let teamQuotaCtx = CrossReviewContext(root: c.root, project: c.project, logs: c.logs, codex: c.codex, claude: c.claude, store: cacheStore, host: teamQuotaHost)
+        let f2 = try await crossReviewRun(teamQuotaCtx, kind: .codex, prompt: findingsPrompt)
+        let f2Settled = try await crossReviewSettled(teamQuotaCtx, f2.id)
+        let f2Reviews = await crossReviewTasks(teamQuotaCtx, of: f2.id)
+        try require(f2Settled.crossReview?.state == .findings && f2Settled.crossReview?.cachedFrom == f1.id && f2Reviews.isEmpty,
+                    "TeamRun + 99% quota surfaces cached findings instead of notRun")
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("cached-findings.txt"))
+
+        var forgedHash = TaskRequest(kind: .codex, prompt: "봐 줘", target: "Codex", projectPath: c.project.path)
+        forgedHash.codexPrompt = .init(original: "봐 줘", text: "봐 줘")
+        forgedHash.reviewDiffHash = "deadbeef"
+        var hashRefused = false
+        do { _ = try await c.host.submitCodex(forgedHash) } catch DarvisError.invalidRequest { hashRefused = true }
+        try require(hashRefused, "client-supplied reviewDiffHash is refused")
+    }
+
+    static func crossReviewQuotaCircuitBreaker(_ c: CrossReviewContext) async throws {
+        let folder = c.root.appendingPathComponent("store-quota", isDirectory: true)
+        let quotaStore = try TaskStore(directory: folder)
+        let now = Date()
+        let nearFull = PlanUsageSnapshot(readings: [
+            UsageReading(agent: .claude, windows: [UsageWindow(id: "five_hour", minutes: 300, usedPercent: 97, resetsAt: now.addingTimeInterval(3600))], readAt: now)
+        ])
+        let host = HostClient(store: quotaStore, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                              approvalDirectory: c.root, planUsage: { nearFull })
+        let ctx = CrossReviewContext(root: c.root, project: c.project, logs: c.logs, codex: c.codex, claude: c.claude, store: quotaStore, host: host)
+        let build = try await crossReviewRun(ctx, kind: .codex, prompt: "WRITE:quota-miss.txt=VERDICT_CLEAN")
+        let settled = try await crossReviewSettled(ctx, build.id)
+        try require(await crossReviewTasks(ctx, of: build.id).isEmpty, "quota circuit breaker spawns 0 review tasks on cache miss")
+        try require(settled.crossReview?.state == .notRun && (settled.crossReview?.reason?.hasPrefix("사용 한도 근접 · Claude 5시간 97%") == true),
+                    "stored as notRun with quota reason (\(String(describing: settled.crossReview)))")
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("quota-miss.txt"))
+
+        let stale = PlanUsageSnapshot(readings: [
+            UsageReading(agent: .claude, windows: [UsageWindow(id: "five_hour", minutes: 300, usedPercent: 99, resetsAt: now.addingTimeInterval(3600))],
+                         readAt: now.addingTimeInterval(-3600))
+        ])
+        let staleHost = HostClient(store: quotaStore, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                                   approvalDirectory: c.root, planUsage: { stale })
+        let staleCtx = CrossReviewContext(root: c.root, project: c.project, logs: c.logs, codex: c.codex, claude: c.claude, store: quotaStore, host: staleHost)
+        let staleBuild = try await crossReviewRun(staleCtx, kind: .codex, prompt: "WRITE:quota-stale.txt=VERDICT_CLEAN")
+        let staleSettled = try await crossReviewSettled(staleCtx, staleBuild.id)
+        let staleReviews = await crossReviewTasks(staleCtx, of: staleBuild.id)
+        try require(staleSettled.crossReview?.state == .clean && staleReviews.count == 1,
+                    "stale usage reading does not trip circuit breaker")
+        try? FileManager.default.removeItem(at: c.project.appendingPathComponent("quota-stale.txt"))
+
+        let qFolder = c.root.appendingPathComponent("store-queued-quota", isDirectory: true)
+        let qStore = try TaskStore(directory: qFolder)
+        var qReq = TaskRequest(kind: .codex, prompt: "WRITE:q-restart.txt=VERDICT_CLEAN", target: "Codex", projectPath: c.project.path)
+        qReq.codexPrompt = .init(original: qReq.prompt, text: qReq.prompt)
+        let qBuild = try await qStore.submit(qReq)
+        _ = try await qStore.update(qBuild.id, generation: qBuild.generation, status: .running, progress: "진행")
+        _ = try await qStore.finishExecution(qBuild.id, generation: qBuild.generation, status: .completed, result: "했어요.", outcome: .succeeded)
+        _ = try await qStore.markCrossReview(qBuild.id, expected: nil, state: .init(state: .pending))
+        var qRev = TaskRequest(requestID: CrossReview.requestID(for: qBuild.id), kind: .claude, prompt: "Cross review\n```diff\n+VERDICT_CLEAN\n```",
+                               target: "Claude Code", projectPath: c.project.path)
+        qRev.agentMode = AgentMode.review.rawValue
+        qRev.reviewOf = qBuild.id
+        qRev.resumable = true
+        let qRevStored = try await qStore.submit(qRev)
+        let qReopened = try TaskStore(directory: qFolder)
+        let qHost = HostClient(store: qReopened, codexExecutable: c.codex, allowedProjects: [c.project], claudeExecutable: c.claude,
+                               approvalDirectory: c.root, planUsage: { nearFull })
+        await qHost.resumeReceived()
+        await qHost.resumeCrossReviews()
+        let qBuildAfter = await qReopened.get(qBuild.id)
+        let qRevAfter = await qReopened.get(qRevStored.id)
+        try require(qBuildAfter?.crossReview?.state == .notRun
+                    && (qBuildAfter?.crossReview?.reason?.hasPrefix("사용 한도 근접 · Claude 5시간 97%") == true)
+                    && qRevAfter?.status == .cancelled,
+                    "resumed queued review under quota is cancelled and build marked notRun")
     }
 
     static func crossReviewGit(_ folder: URL, _ arguments: String...) throws {

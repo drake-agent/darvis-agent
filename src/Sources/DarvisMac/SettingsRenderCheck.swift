@@ -108,6 +108,7 @@ import DarvisUI
         let tall: Set<String> = ["settings-general-full-dark", "settings-call-full-dark", "settings-call-off-dark", "settings-agents-agentwork-dark",
                                  "settings-look-full-dark", "settings-connect-full-dark", "settings-models-local-dark",
                                  "settings-voice-xai-dark", "settings-voice-xai-light",
+                                 "settings-voice-cortex-dark", "settings-models-cortex-dark", "settings-machines-cortex-dark",
                                  "settings-shortcuts-full-dark", "settings-shortcuts-full-light"]
         for scheme in [ColorScheme.light, .dark] {
             scenes.append(("settings-shortcuts-full-\(scheme == .dark ? "dark" : "light")",
@@ -124,6 +125,20 @@ import DarvisUI
             scenes.append(("settings-voice-xai-\(scheme == .dark ? "dark" : "light")",
                            AnyView(DarvisSettingsView(model: model, sharing: sharing, host: nil, shortcutAvailable: true, embedded: true,
                                                       initialPage: "음성", forceSettings: true, defaults: defaults, injected: xaiReport)), scheme))
+        }
+        let cortexSuite = "app.darvis.settings-render.cortex.\(UUID().uuidString)"
+        let cortexDefaults = ScratchDefaults.suite(cortexSuite)!
+        defer { ScratchDefaults.discard(cortexSuite) }
+        _ = CortexConfig.configure(url: "192.0.2.119:18090", enabled: true, autoRoute: true, defaults: cortexDefaults)
+        cortexDefaults.set("remote-1", forKey: RemoteAgentConfig.hostKey)
+        cortexDefaults.set("/Users/alex/work", forKey: RemoteAgentConfig.workspaceRootKey)
+        cortexDefaults.set(ModelPreferences.Speech.remote.rawValue, forKey: ModelPreferences.speechKey)
+        SpeechLanguages.save(["ko", "en"], to: cortexDefaults)
+        ConversationModelPick.setModel("gpt-6.2-sol", for: .gpt, defaults: cortexDefaults)
+        ConversationModelPick.setEffort("high", for: .gpt, defaults: cortexDefaults)
+        for (name, page) in [("settings-voice-cortex-dark", "음성"), ("settings-models-cortex-dark", "모델"), ("settings-machines-cortex-dark", "컴퓨터")] {
+            scenes.append((name, AnyView(DarvisSettingsView(model: model, sharing: sharing, host: nil, shortcutAvailable: true, embedded: true,
+                                                            initialPage: page, forceSettings: true, defaults: cortexDefaults, injected: report)), .dark))
         }
         for (name, view, scheme) in scenes {
             if name.hasPrefix("settings-voice-xai") {

@@ -22,6 +22,7 @@ struct ThoughtMemoScreen: View {
     @State private var confirmDelete: UUID?
     @State private var echoExpanded = false
     @State private var transcriptExpanded: Bool
+    @State private var liveTranscriptExpanded = false
 
     init(center: ThoughtCenter, onClose: @escaping () -> Void, expandsTranscript: Bool = false, meetingConfirm: String? = nil) {
         self.center = center
@@ -42,7 +43,16 @@ struct ThoughtMemoScreen: View {
             if let engine = meetingConfirm, !center.isRecording { meetingConfirmCard(engine) }
             if center.isRecording, let started = center.recordingStartedAt { recordingCard(started) }
             ScrollView {
-                if let record = selected, record.status != .recording { detail(record) } else { list }
+                if center.isRecordingMeeting {
+                    VStack(alignment: .leading, spacing: DarvisSpace.regular.value) {
+                        liveMeetingCopilotSection
+                        list
+                    }
+                } else if let record = selected, record.status != .recording {
+                    detail(record)
+                } else {
+                    list
+                }
             }
             .scrollIndicators(.never)
         }
@@ -103,8 +113,7 @@ struct ThoughtMemoScreen: View {
             HStack(spacing: DarvisSpace.compact.value) {
                 Spacer(minLength: 0)
                 Button("취소") { meetingConfirm = nil }
-                    .buttonStyle(.plain).foregroundStyle(MemoInk.secondary)
-                    .frame(minWidth: DarvisTarget.minimum, minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    .buttonStyle(.darvisLink(tall: true, tint: MemoInk.secondary))
                 Button {
                     meetingConfirm = nil
                     center.startMeeting(consent: true, engine: engine)
@@ -148,8 +157,7 @@ struct ThoughtMemoScreen: View {
                 }
                 .buttonStyle(.darvisPress)
                 Button("닫기") { center.screenRecordingRefused = false }
-                    .buttonStyle(.plain).foregroundStyle(MemoInk.secondary)
-                    .frame(minWidth: DarvisTarget.minimum, minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    .buttonStyle(.darvisLink(tall: true, tint: MemoInk.secondary))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,8 +183,7 @@ struct ThoughtMemoScreen: View {
                 }.buttonStyle(.darvisPress)
                 if !confirmDiscard {
                     Button("취소") { confirmDiscard = true }
-                        .buttonStyle(.plain).foregroundStyle(MemoInk.secondary)
-                        .frame(minWidth: DarvisTarget.minimum, minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                        .buttonStyle(.darvisLink(tall: true, tint: MemoInk.secondary))
                 }
             }
             if let problem = center.records.first(where: { $0.id == center.recordingID })?.recordingProblem {
@@ -186,16 +193,190 @@ struct ThoughtMemoScreen: View {
                 HStack(spacing: DarvisSpace.compact.value) {
                     Text("녹음을 버릴까요? 휴지통으로 이동").font(.caption).foregroundStyle(MemoInk.secondary)
                     Spacer(minLength: 4)
-                    Button("계속 녹음") { confirmDiscard = false }.buttonStyle(.plain).foregroundStyle(MemoInk.secondary)
-                        .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
-                    Button("버리기") { confirmDiscard = false; center.discard() }.buttonStyle(.plain).foregroundStyle(MemoInk.red)
-                        .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    Button("계속 녹음") { confirmDiscard = false }
+                        .buttonStyle(.darvisLink(tall: true, tint: MemoInk.secondary))
+                    Button("버리기") { confirmDiscard = false; center.discard() }
+                        .buttonStyle(.darvisLink(tall: true, tint: MemoInk.red))
                 }
             }
         }
         .darvisPadding(.regular)
         .background(RoundedRectangle(cornerRadius: DarvisRadius.card.value, style: .continuous).fill(MemoInk.card))
         .overlay(RoundedRectangle(cornerRadius: DarvisRadius.card.value, style: .continuous).strokeBorder(MemoInk.edge))
+    }
+
+    private var liveMeetingCopilotSection: some View {
+        let copilot = center.liveCopilot
+        return VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+            HStack(spacing: DarvisSpace.compact.value) {
+                Label("회의 어시스턴트", systemImage: "sparkles")
+                    .font(.callout.weight(.semibold))
+                Text("무음")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(MemoInk.secondary)
+                    .darvisPadding(.horizontal, .compact)
+                    .darvisPadding(.vertical, .hairline)
+                    .background(Capsule().fill(MemoInk.chip))
+                if copilot.runningCount > 0 {
+                    ProgressView().controlSize(.mini)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    MeetingHUDController.shared.isCollapsed = false
+                    MeetingHUDController.shared.show()
+                } label: {
+                    Text("플로팅 창")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MemoInk.primary)
+                        .darvisPadding(.horizontal, .compact)
+                        .darvisPadding(.vertical, .tight)
+                        .background(Capsule().fill(MemoInk.chip))
+                        .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    center.setMeetingProactive(!copilot.proactiveEnabled)
+                } label: {
+                    Text(copilot.proactiveEnabled ? "자동 제안 켬" : "자동 제안 끔")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(copilot.proactiveEnabled ? MemoInk.primary : MemoInk.tertiary)
+                        .darvisPadding(.horizontal, .compact)
+                        .darvisPadding(.vertical, .tight)
+                        .background(Capsule().fill(MemoInk.chip))
+                        .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let saveError = copilot.saveError {
+                Label("저장 실패 · \(saveError)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(MemoInk.warning)
+                    .lineLimit(2)
+            }
+
+            if let confirmation = copilot.instantConfirmation, !confirmation.isEmpty {
+                HStack(spacing: DarvisSpace.compact.value) {
+                    Image(systemName: "bolt.fill")
+                        .font(.caption)
+                        .foregroundStyle(DarvisTheme.accent(for: .dark))
+                    Text(verbatim: confirmation)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(MemoInk.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .darvisPadding(.horizontal, .regular)
+                .darvisPadding(.vertical, .compact)
+                .background(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).fill(MemoInk.chip))
+            }
+
+            if copilot.visibleCards.isEmpty {
+                Text("확인해놔 · 카드 만들어놔 · 자동 조사 및 초안")
+                    .font(.caption)
+                    .foregroundStyle(MemoInk.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+                    ForEach(copilot.visibleCards) { card in
+                        copilotCardRow(card, recordID: center.recordingID)
+                    }
+                }
+            }
+
+            if !copilot.transcript.isEmpty {
+                DisclosureGroup(isExpanded: $liveTranscriptExpanded) {
+                    VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
+                        ForEach(copilot.transcript.suffix(6)) { line in
+                            HStack(alignment: .top, spacing: DarvisSpace.compact.value) {
+                                Text(verbatim: line.speaker.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(line.speaker == .me ? DarvisTheme.accent(for: .dark) : MemoInk.tertiary)
+                                Text(verbatim: line.text)
+                                    .font(.caption)
+                                    .foregroundStyle(MemoInk.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .darvisPadding(.top, .tight)
+                } label: {
+                    Text("실시간 대화 (\(copilot.transcript.count))")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MemoInk.secondary)
+                }
+                .tint(MemoInk.secondary)
+            }
+        }
+        .darvisPadding(.regular)
+        .background(RoundedRectangle(cornerRadius: DarvisRadius.card.value, style: .continuous).fill(MemoInk.card))
+        .overlay(RoundedRectangle(cornerRadius: DarvisRadius.card.value, style: .continuous).strokeBorder(MemoInk.edge))
+    }
+
+    private func copilotCardRow(_ card: MeetingActionCard, recordID: UUID?) -> some View {
+        VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
+            HStack(spacing: DarvisSpace.compact.value) {
+                Label(card.kind.label, systemImage: card.kind.symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(card.kind == .draft ? DarvisTheme.accent(for: .dark) : MemoInk.secondary)
+                if let target = card.draftTarget {
+                    Text(verbatim: target.label)
+                        .font(.caption)
+                        .foregroundStyle(MemoInk.tertiary)
+                }
+                Spacer(minLength: 0)
+                if card.state == .running {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text(verbatim: card.state.label)
+                        .font(.caption)
+                        .foregroundStyle(card.state == .failed ? MemoInk.warning : MemoInk.tertiary)
+                }
+            }
+
+            Text(verbatim: card.title)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(MemoInk.primary)
+
+            if let liveStep = card.liveStep, card.state == .running {
+                Text(verbatim: liveStep)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DarvisTheme.accent(for: .dark))
+                    .lineLimit(1)
+            } else if !card.body.isEmpty {
+                Text(verbatim: card.body)
+                    .font(.callout)
+                    .foregroundStyle(MemoInk.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: DarvisSpace.compact.value) {
+                if card.canApprove {
+                    Button {
+                        center.approveCopilotDraft(card, recordID: recordID)
+                    } label: {
+                        Text("승인")
+                            .font(.caption.weight(.semibold))
+                            .darvisPadding(.horizontal, .regular)
+                            .darvisPadding(.vertical, .tight)
+                            .background(Capsule().fill(MemoInk.primary))
+                            .foregroundStyle(DarvisTheme.notchCanvas)
+                            .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.darvisPress)
+                }
+                if !card.body.isEmpty || !(card.draftPayload ?? "").isEmpty {
+                    Button("복사") { center.copyCopilotCard(card) }
+                        .buttonStyle(.darvisLink(small: true, tall: true, tint: MemoInk.secondary))
+                }
+                Spacer(minLength: 0)
+                Button("닫기") { center.dismissCopilotCard(card.id, recordID: recordID) }
+                    .buttonStyle(.darvisLink(small: true, tall: true, tint: MemoInk.tertiary))
+            }
+        }
+        .darvisPadding(.regular)
+        .background(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).fill(MemoInk.chip))
     }
 
     @ViewBuilder private var list: some View {
@@ -280,6 +461,17 @@ struct ThoughtMemoScreen: View {
             }
             if let organized = record.organized {
                 if record.isMeeting { meetingNotes(organized) } else { organizedView(organized) }
+            }
+            if record.isMeeting {
+                let savedCards = center.copilotCards(for: record.id)
+                if !savedCards.isEmpty {
+                    VStack(alignment: .leading, spacing: DarvisSpace.compact.value) {
+                        section("회의 중 어시스턴트 (\(savedCards.count))")
+                        ForEach(savedCards) { card in
+                            copilotCardRow(card, recordID: record.id)
+                        }
+                    }
+                }
             }
             if let transcript = record.transcript, !transcript.isEmpty {
                 DisclosureGroup(isExpanded: $transcriptExpanded) {
@@ -368,8 +560,8 @@ struct ThoughtMemoScreen: View {
                 HStack {
                     section("메모 \(organized.memos.count)개")
                     Spacer()
-                    Button("모두 복사") { center.copyAll(organized) }.buttonStyle(.plain).font(.caption)
-                        .foregroundStyle(MemoInk.secondary).frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    Button("모두 복사") { center.copyAll(organized) }
+                        .buttonStyle(.darvisLink(small: true, tall: true, tint: MemoInk.secondary))
                 }
                 ForEach(organized.memos) { memo in memoCard(memo) }
             }
@@ -382,8 +574,7 @@ struct ThoughtMemoScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if organized.echo.count > 240 {
                     Button(echoExpanded ? "접기" : "더 보기") { echoExpanded.toggle() }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(MemoInk.tertiary)
-                        .frame(minHeight: 32).contentShape(Rectangle())
+                        .buttonStyle(.darvisLink(small: true, tint: MemoInk.tertiary))
                 }
             }
         }
@@ -403,8 +594,7 @@ struct ThoughtMemoScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if organized.echo.count > 320 {
                     Button(echoExpanded ? "접기" : "더 보기") { echoExpanded.toggle() }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(MemoInk.tertiary)
-                        .frame(minHeight: 32).contentShape(Rectangle())
+                        .buttonStyle(.darvisLink(small: true, tint: MemoInk.tertiary))
                 }
             }
         }
@@ -413,8 +603,8 @@ struct ThoughtMemoScreen: View {
                 HStack {
                     section("결정·요점 \(organized.memos.count)개")
                     Spacer()
-                    Button("모두 복사") { center.copyAll(organized) }.buttonStyle(.plain).font(.caption)
-                        .foregroundStyle(MemoInk.secondary).frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                    Button("모두 복사") { center.copyAll(organized) }
+                        .buttonStyle(.darvisLink(small: true, tall: true, tint: MemoInk.secondary))
                 }
                 ForEach(organized.memos) { memo in memoCard(memo) }
             }
@@ -465,19 +655,21 @@ struct ThoughtMemoScreen: View {
     private func footer(_ record: ThoughtRecord) -> some View {
         HStack(spacing: DarvisSpace.regular.value) {
             if record.status == .done, record.transcript != nil {
-                Button("다시 정리") { center.reorganize(record.id) }.buttonStyle(.plain).foregroundStyle(MemoInk.secondary)
-                    .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle()).disabled(center.processing.contains(record.id))
+                Button("다시 정리") { center.reorganize(record.id) }
+                    .buttonStyle(.darvisLink(tall: true, tint: MemoInk.secondary))
+                    .disabled(center.processing.contains(record.id))
             }
             Spacer(minLength: 0)
             if confirmDelete == record.id {
                 Text("휴지통으로 옮길까요?").font(.caption).foregroundStyle(MemoInk.secondary)
-                Button("취소") { confirmDelete = nil }.buttonStyle(.plain).foregroundStyle(MemoInk.secondary)
-                    .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
-                Button("삭제") { confirmDelete = nil; center.delete(record.id) }.buttonStyle(.plain).foregroundStyle(MemoInk.red)
-                    .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle())
+                Button("취소") { confirmDelete = nil }
+                    .buttonStyle(.darvisLink(tall: true, tint: MemoInk.secondary))
+                Button("삭제") { confirmDelete = nil; center.delete(record.id) }
+                    .buttonStyle(.darvisLink(tall: true, tint: MemoInk.red))
             } else {
-                Button("삭제") { confirmDelete = record.id }.buttonStyle(.plain).foregroundStyle(MemoInk.tertiary)
-                    .frame(minHeight: DarvisTarget.minimum).contentShape(Rectangle()).disabled(center.processing.contains(record.id))
+                Button("삭제") { confirmDelete = record.id }
+                    .buttonStyle(.darvisLink(tall: true, tint: MemoInk.tertiary))
+                    .disabled(center.processing.contains(record.id))
             }
         }
         .font(.callout)

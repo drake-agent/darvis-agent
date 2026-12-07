@@ -15,7 +15,7 @@ public enum ConversationToolCall: Sendable, Equatable {
     case dasksTurns
     case dasksStatus(app: String?), dasksReady(app: String?), dasksDoing(app: String?, card: String?)
     case dasksCreate(DasksDraft)
-    case dasksSteer(DasksSteerDraft), dasksStop(DasksStopDraft), dasksReprioritize(DasksPriorityDraft)
+    case dasksSteer(DasksSteerDraft), dasksStop(DasksStopDraft), dasksReprioritize(DasksPriorityDraft), dasksHandoff(DasksHandoffDraft), dasksTriageBatch(DasksBatchTriageDraft)
     case routine(RoutineCall)
     case trigger(TriggerCall)
     case livePage(LivePageCall)
@@ -23,6 +23,8 @@ public enum ConversationToolCall: Sendable, Equatable {
     case goal(GoalCall)
     case darvisSelf(DarvisSelfCall)
     case dispatchCoding(CodingDispatch)
+    case codingStatus(CodingStatusFilter), codingFollowUp(CodingFollowUpDraft), codingStop(CodingStopDraft), codingHandoff(CodingHandoffDraft)
+    case t3Status(focus: Bool), t3Dispatch(T3CodeDispatchDraft), grokBotStatus(focus: Bool), grokBotSend(GrokBotSendDraft)
     case canvasDiagram(CanvasDiagramCall)
     case diagramExamples(String)
     case compareAgents(CompareRequest)
@@ -127,9 +129,12 @@ public struct ConversationTools: Sendable {
     public let goals: (any GoalControlling)?
     public let darvisSelf: (any DarvisSelfControlling)?
     let dasksBoard: @Sendable () -> DasksBoardClient
+    let onDasksBoardWrite: (@Sendable (URL, [String]) async -> Void)?
+    let dasksTriagePins = DasksTriagePinStore()
     let dasksWatches: DasksReportWatch?
     public static let waitNames = ConversationToolCatalog.names(.wait)
     let dispatcher: CodingDispatcher?
+    public let externalAgents: (any ExternalAgentControlling)?
     let diagrams: CanvasDiagramBoard?
     let proposer: (any MemoryProposing)?
     let memoryProvider: (any MemoryProvider)?
@@ -145,15 +150,17 @@ public struct ConversationTools: Sendable {
                 waits: (any AgentWaitControlling)? = nil, goals: (any GoalControlling)? = nil,
                 darvisSelf: (any DarvisSelfControlling)? = nil,
                 dasksBoard: @escaping @Sendable () -> DasksBoardClient = { DasksBoardClient() },
-                dasksWatches: DasksReportWatch? = nil, dispatcher: CodingDispatcher? = nil, diagrams: CanvasDiagramBoard? = nil,
+                onDasksBoardWrite: (@Sendable (URL, [String]) async -> Void)? = nil,
+                dasksWatches: DasksReportWatch? = nil, dispatcher: CodingDispatcher? = nil,
+                externalAgents: (any ExternalAgentControlling)? = nil, diagrams: CanvasDiagramBoard? = nil,
                 perform: Perform? = nil) {
-        self.dasksWatches = dasksWatches; self.dispatcher = dispatcher; self.diagrams = diagrams
+        self.dasksWatches = dasksWatches; self.dispatcher = dispatcher; self.externalAgents = externalAgents; self.diagrams = diagrams
         self.confirmationWindow = confirmationWindow; self.memory = memory; self.computer = computer; self.settings = settings
         self.proposer = proposer; self.memoryProvider = memoryProvider
         self.profile = profile
         self.routines = routines
         self.triggers = triggers; self.pages = pages; self.waits = waits; self.goals = goals; self.darvisSelf = darvisSelf
-        self.dasksBoard = dasksBoard
+        self.dasksBoard = dasksBoard; self.onDasksBoardWrite = onDasksBoardWrite
         self.perform = { call in
             switch call {
             case .livePage(let request):
@@ -192,7 +199,17 @@ public struct ConversationTools: Sendable {
             case .dasksDoing(let app, let card) where perform == nil:
                 let note = ConversationTools.agentWorkNote(ConversationTools.ensureAgentWork())
                 return note + (try await ConversationTools.dasksDoingText(app: app, card: card, client: dasksBoard()))
-            case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize, .dispatchCoding, .compareAgents, .comparePick:
+            case .codingStatus(let filter):
+                guard let host = dispatcher?.bound as? any CodingControlHost else { throw DarvisError.unsupported("이 대화에서는 코딩 작업 상태를 읽을 수 없어요.") } // copy:prompt
+                return ConversationTools.limited(await host.codingStatus(filter))
+            case .t3Status(let focus):
+                guard let externalAgents else { throw DarvisError.unsupported("이 대화에서는 T3 Code 상태를 읽을 수 없어요.") } // copy:prompt
+                return ConversationTools.limited(try await externalAgents.t3Status(focus: focus))
+            case .grokBotStatus(let focus):
+                guard let externalAgents else { throw DarvisError.unsupported("이 대화에서는 Grok Bot 상태를 읽을 수 없어요.") } // copy:prompt
+                return ConversationTools.limited(try await externalAgents.grokBotStatus(focus: focus))
+            case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize, .dasksHandoff, .dasksTriageBatch, .dispatchCoding, .codingFollowUp, .codingStop, .codingHandoff,
+                 .t3Dispatch, .grokBotSend, .compareAgents, .comparePick:
                 throw DarvisError.unsupported(ConversationTools.unconfirmed)
             case .startMission(let goal):
                 guard let missions else { throw DarvisError.unsupported("이 대화에서는 임무를 시작할 수 없어요. 임무: 로 시작해서 직접 요청해 주세요.") } // copy:prompt
@@ -210,8 +227,9 @@ public struct ConversationTools: Sendable {
 
     public static var allDefinitionNames: [String] {
         let schemas = definitions + computerDefinitions + [planDefinition] + settingsDefinitions + routineDefinitions
-            + triggerDefinitions + waitDefinitions + goalDefinitions + darvisSelfDefinitions + [livePageDefinition]
+            + triggerDefinitions + waitDefinitions + goalDefinitions + darvisSelfDefinitions + [livePageDefinition, dasksTriageBatchDefinition]
             + [dispatchDefinition(workers: []), compareDefinition(workers: []), comparePickDefinition, pickVariantDefinition, diagramDefinition]
+            + codingControlDefinitions + externalAgentDefinitions
         return schemas.compactMap { $0["name"] as? String }
     }
 
@@ -315,10 +333,12 @@ public struct ConversationTools: Sendable {
         if goals != nil { hosted += Self.goalDefinitions }
         if darvisSelf != nil { hosted += Self.darvisSelfDefinitions }
         if pages != nil { hosted.append(Self.livePageDefinition) }
+        if onDasksBoardWrite != nil, !DarvisProfile.isGuest { hosted.append(Self.dasksTriageBatchDefinition) }
         let workers = dispatcher?.available == true ? dispatcher?.workers().map(\.name) ?? [] : []
         let coding: [[String: Any]] = dispatcher?.available == true
-            ? [Self.dispatchDefinition(workers: workers), Self.compareDefinition(workers: workers, bots: Self.compareBots(dispatcher)), Self.comparePickDefinition, Self.pickVariantDefinition] : []
-        return base + hosted + (diagrams == nil ? [] : [Self.diagramDefinition]) + coding
+            ? [Self.dispatchDefinition(workers: workers), Self.compareDefinition(workers: workers, bots: Self.compareBots(dispatcher)), Self.comparePickDefinition, Self.pickVariantDefinition] + Self.codingControlDefinitions : []
+        let external: [[String: Any]] = externalAgents == nil ? [] : Self.externalAgentDefinitions
+        return base + hosted + (diagrams == nil ? [] : [Self.diagramDefinition]) + coding + external
     }
 
     public static var openAIChatDefinitions: [[String: Any]] { openAIChat(definitions) }
@@ -467,6 +487,8 @@ public struct ConversationTools: Sendable {
         if ConversationTools.darvisSelfNames.contains(tool) { return try parseDarvisSelf(tool, object) }
         if tool == ConversationTools.livePageName { return try parseLivePage(object) }
         if tool == ConversationTools.dispatchName { return try parseDispatch(object) }
+        if [codingStatusName, codingFollowUpName, codingStopName, codingHandoffName].contains(tool) { return try parseCodingControl(tool, object, invalid: invalid) }
+        if [t3StatusName, t3DispatchName, grokBotStatusName, grokBotSendName].contains(tool) { return try parseExternalAgent(tool, object, invalid: invalid) }
         if tool == ConversationTools.diagramName { return try parseDiagram(object) }
         if tool == ConversationTools.compareName { return try parseCompare(object) }
         if tool == ConversationTools.comparePickName { return try parseComparePick(object) }; if tool == ConversationTools.pickVariantName { return try parsePickVariant(object) }
@@ -562,8 +584,10 @@ public struct ConversationTools: Sendable {
             guard CanvasDiagramBoard.shared.call == nil else { throw DarvisError.unsupported(Self.callCardRefusal) }
             do { return .dasksCreate(try DasksDraft(project: project, title: title, body: body)) }
             catch { throw DarvisError.unsupported(error.message) }
-        case DasksSteerDraft.toolName, DasksStopDraft.toolName, DasksPriorityDraft.toolName:
+        case DasksSteerDraft.toolName, DasksStopDraft.toolName, DasksPriorityDraft.toolName, DasksHandoffDraft.toolName:
             return try parseDasksControl(tool, object, invalid: invalid)
+        case DasksBatchTriageDraft.toolName:
+            return try parseDasksTriageBatch(object)
         case "start_mission":
             try only(["goal"])
             let goal = try text("goal", limit: MissionCommand.maximumGoalBytes).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -594,7 +618,14 @@ public struct ConversationTools: Sendable {
         case .dasksSteer(let draft): command = draft.shown; target = "Dasks 보드"
         case .dasksStop(let draft): command = draft.shown; target = "Dasks 보드"
         case .dasksReprioritize(let draft): command = draft.shown; target = "Dasks 보드"
+        case .dasksHandoff(let draft): command = draft.shown; target = "Dasks 보드"
+        case .codingFollowUp(let draft): command = draft.shown; target = "코딩 에이전트"
+        case .codingStop(let draft): command = draft.shown; target = "코딩 에이전트"
+        case .codingHandoff(let draft): command = draft.shown; target = "코딩 에이전트"
+        case .t3Dispatch(let draft): command = draft.shown; target = "T3 Code"
+        case .grokBotSend(let draft): command = draft.shown; target = "Grok Bot"
         case .dispatchCoding(let dispatch): return (await prepareDispatch(dispatch, now: now), nil)
+        case .dasksTriageBatch(let draft): return (await prepareDasksTriageBatch(draft, now: now), nil)
         case .compareAgents(let request): return (await prepareCompare(request, now: now), nil)
         case .comparePick(let group, let slot): return (await prepareComparePick(group: group, slot: slot, now: now), nil)
         case .livePage(.reopen(let page, true)): command = "페이지를 one-memory 저장본으로 바꾸기: \(page.isEmpty ? "화면의 페이지" : page)"; target = "Darvis 페이지"
@@ -626,6 +657,9 @@ public struct ConversationTools: Sendable {
             return created.line
         }
         if let line = try await performApprovedDasksControl(call, approved: approved) { return line }
+        if case .dasksTriageBatch(let draft) = call { return try await performDasksTriageBatch(draft, approved: approved) }
+        if let line = try await performApprovedCodingControl(call, approved: approved) { return line }
+        if let line = try await performApprovedExternalAgent(call, approved: approved) { return line }
         if case .dispatchCoding(let dispatch) = call { return try await performDispatch(dispatch, approved: approved) }
         if case .compareAgents(let request) = call { return try await performCompare(request, approved: approved) }
         if case .comparePick(let group, let slot) = call { return try await performComparePick(group: group, slot: slot, approved: approved) }
@@ -709,9 +743,10 @@ public struct ConversationTools: Sendable {
         case .dasksDoing(let app, let card):
             let note = agentWorkNote(ensureAgentWork())
             return note + (try await dasksDoingText(app: app, card: card))
-        case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize, .dispatchCoding, .compareAgents, .comparePick:
+        case .dasksCreate, .dasksSteer, .dasksStop, .dasksReprioritize, .dasksHandoff, .dasksTriageBatch, .dispatchCoding, .codingFollowUp, .codingStop, .codingHandoff,
+             .t3Dispatch, .grokBotSend, .compareAgents, .comparePick:
             throw DarvisError.unsupported(unconfirmed)
-        case .remember, .forget, .recall, .startMission, .computer, .settings, .setPlan, .routine, .trigger, .livePage, .wait, .goal, .darvisSelf, .canvasDiagram, .diagramExamples, .pickVariant:
+        case .remember, .forget, .recall, .startMission, .computer, .settings, .setPlan, .routine, .trigger, .livePage, .wait, .goal, .darvisSelf, .canvasDiagram, .diagramExamples, .pickVariant, .codingStatus, .t3Status, .grokBotStatus:
             throw DarvisError.invalidRequest
         }
     }

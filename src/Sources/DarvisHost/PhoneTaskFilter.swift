@@ -136,6 +136,7 @@ public enum PhoneTaskFilter {
         ("keepGoing", .filtered),
         ("agentOutcome", .passes),
         ("reviewOf", .passes),
+        ("reviewDiffHash", .filtered),
         ("crossReview", .filtered),
         ("buildStart", .filtered),
         ("teamRun", .filtered),
@@ -246,7 +247,9 @@ public enum PhoneTaskFilter {
         copy.compareOutcome = nil
         copy.canvasDiagram = nil
         copy.contextNotes = nil
+        copy.reviewDiffHash = nil
         copy.crossReview?.reason = nil
+        copy.crossReview?.diffHash = nil
         copy.buildStart = nil
         copy.teamRun = record.teamRun.map { TeamRunState(attack: $0.attack, fix: $0.fix, recheck: $0.recheck, updatedAt: $0.updatedAt) }
         copy.restorePoint = nil
@@ -370,14 +373,24 @@ public enum PhoneTaskFilter {
 
     private static func agentInbox(_ view: AgentInbox.PhoneView) -> AgentInbox.PhoneView {
         var copy = view
-        copy.waiting = view.waiting.map { session in
+        let compatibleWaiting = view.waiting.filter { $0.agent != .agy }
+        let droppedWaiting = view.waiting.count - compatibleWaiting.count
+        copy.total = max(compatibleWaiting.count, view.total - droppedWaiting)
+        copy.waiting = compatibleWaiting.map { session in
             var session = session
             session.sessionID = text(session.sessionID)
             session.cwd = text(session.cwd)
             session.message = text(session.message)
+            if var report = session.report {
+                report.summary = text(report.summary)
+                report.files = report.files.map(text)
+                report.taskID = report.taskID.map(text)
+                report.runID = report.runID.map(text)
+                session.report = report
+            }
             return session
         }
-        copy.asks = view.asks.map { ask in
+        copy.asks = view.asks.filter { $0.agent != .agy }.map { ask in
             var ask = ask
             ask.sessionID = text(ask.sessionID)
             ask.tool = text(ask.tool)
@@ -385,6 +398,8 @@ public enum PhoneTaskFilter {
             ask.input = nil
             ask.detail = ask.macOnly == true ? (ask.fullView == true ? AgentInbox.fullViewLine : SecretText.Strict.hiddenLine) : text(ask.detail)
             ask.title = ask.macOnly == true ? nil : ask.title.map(text)
+            ask.options = ask.macOnly == true ? nil : ask.options?.map(text)
+            if ask.macOnly == true { ask.allowFreeform = nil }
             return ask
         }
         return copy

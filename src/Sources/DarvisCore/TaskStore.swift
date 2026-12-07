@@ -209,7 +209,7 @@ public actor TaskStore {
                   existing.browserAction == request.browserAction, existing.pageURL == request.pageURL,
                   existing.appControl == request.appControl,
                   existing.agentConversation == request.agentConversation,
-                  existing.agentMode == AgentMode.stored(request.agentMode), existing.dispatchedBy == request.dispatchedBy, existing.reviewOf == request.reviewOf, existing.teamOf == request.teamOf, existing.acpWorker == request.acpWorker, existing.compare == request.compare, existing.codingVariant == request.codingVariant, existing.traceOf == request.traceOf, existing.canvasBox == request.canvasBox,
+                  existing.agentMode == AgentMode.stored(request.agentMode), existing.dispatchedBy == request.dispatchedBy, existing.reviewOf == request.reviewOf, existing.reviewDiffHash == request.reviewDiffHash, existing.teamOf == request.teamOf, existing.acpWorker == request.acpWorker, existing.compare == request.compare, existing.codingVariant == request.codingVariant, existing.traceOf == request.traceOf, existing.canvasBox == request.canvasBox,
                   existing.workPlanStep == request.workPlanStep, existing.codexPrompt == request.codexPrompt,
                   (existing.attachments ?? []) == (request.attachments ?? []),
                   existing.workPlan?.plan == request.workPlan else { throw DarvisError.replayConflict }
@@ -239,7 +239,7 @@ public actor TaskStore {
         record.botReference = request.botReference
         record.resumable = request.resumable
         record.botContext = request.botContext
-        record.agentMode = AgentMode.stored(request.agentMode); record.dispatchedBy = request.dispatchedBy; record.reviewOf = request.reviewOf; record.teamOf = request.teamOf; record.acpWorker = request.acpWorker; record.compare = request.compare; record.codingVariant = request.codingVariant; record.traceOf = request.traceOf; record.canvasBox = request.canvasBox
+        record.agentMode = AgentMode.stored(request.agentMode); record.dispatchedBy = request.dispatchedBy; record.reviewOf = request.reviewOf; record.reviewDiffHash = request.reviewDiffHash; record.teamOf = request.teamOf; record.acpWorker = request.acpWorker; record.compare = request.compare; record.codingVariant = request.codingVariant; record.traceOf = request.traceOf; record.canvasBox = request.canvasBox
         record.workPlanStep = request.workPlanStep; record.agentConversation = request.agentConversation
         if let parentID = request.parentTaskID {
             record.externalAgentSession = records.first(where: { $0.id == parentID })?.externalAgentSession

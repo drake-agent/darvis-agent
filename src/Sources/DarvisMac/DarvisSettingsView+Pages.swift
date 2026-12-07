@@ -54,8 +54,12 @@ extension DarvisSettingsView {
     }
 
     @ViewBuilder var machineSettings: some View {
-        MachineSettings()
-        if !DarvisProfile.isGuest { DasksBoardSettings(model: Self.dasksModel) }
+        MachineSettings(defaults: defaults)
+        if !DarvisProfile.isGuest {
+            CortexServerSettings(defaults: defaults) { Task { await checkConnections() } }
+            RemoteAgentSettings(defaults: defaults) { Task { await checkConnections() } }
+            DasksBoardSettings(model: Self.dasksModel)
+        }
     }
 
     @ViewBuilder var permissionSettings: some View {

@@ -268,7 +268,7 @@ package final class PhoneCallController {
     }
 
     private func setUpGate(force: Bool = false) async {
-        guard let host, gate == nil, !ended else {
+        guard let host, gate == nil, !ended, AddresseeSettings.isEnabled() else {
             awaitingGate = false
             flushGateQueued()
             return

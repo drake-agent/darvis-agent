@@ -657,6 +657,7 @@ public struct DasksDecisionCard: View {
                 DasksBadge(text: turn.decision == nil ? turn.kind.label : "승인 \(position)")
                 Text("\(turn.card.app) · \(turn.card.displayTitle)").font(.system(DasksStyle.caption)).foregroundStyle(DasksStyle.dim).lineLimit(1)
                 Spacer(minLength: 0)
+                DasksCardLinkRow(board: model.client.board, card: turn.card)
             }
             Text(turn.askFull).font(.system(compact ? DasksStyle.body : DasksStyle.title, weight: .medium)).lineLimit(compact ? 3 : 6)
                 .fixedSize(horizontal: false, vertical: true)
@@ -810,40 +811,6 @@ struct DasksLoginBar: View {
     }
 }
 
-struct DasksPillButton: ButtonStyle {
-    var primary: Bool
-    var small = false
-    var selected = false
-    var tall = false
-    func makeBody(configuration: Configuration) -> some View {
-        DasksPill(configuration: configuration, primary: primary, small: small, selected: selected, tall: tall)
-    }
-}
-
-private struct DasksPill: View {
-    let configuration: ButtonStyleConfiguration
-    let primary: Bool
-    let small: Bool
-    let selected: Bool
-    let tall: Bool
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        let ink = scheme == .dark ? Color.white : Color.primary
-        configuration.label
-            .font(.system(small ? DasksStyle.caption : DasksStyle.body, weight: primary ? .medium : .regular))
-            .foregroundStyle(primary ? DarvisTheme.onAccent(for: scheme) : ink)
-            .padding(.horizontal, small ? DarvisSpace.regular.value : DarvisSpace.regular.value).padding(.vertical, small ? DarvisSpace.tight.value : DarvisSpace.compact.value)
-            .background(Capsule().fill(primary ? DarvisTheme.accent(for: scheme).opacity(configuration.isPressed ? 0.8 : 1)
-                                       : ink.opacity(configuration.isPressed ? 0.16 : selected ? 0.2 : 0.08)))
-            .overlay(Capsule().strokeBorder(ink.opacity(primary ? 0 : selected ? 0.35 : 0.2), lineWidth: 1))
-            .frame(minHeight: tall ? DarvisTarget.minimum : nil)
-            .contentShape(tall ? AnyShape(Rectangle()) : AnyShape(Capsule()))
-            .opacity(isEnabled ? 1 : DarvisOpacity.disabled.value)
-    }
-}
-
 public struct DasksTurnsChip: View {
     @Bindable var model: DasksTurnsModel
     let action: () -> Void
@@ -860,7 +827,7 @@ public struct DasksTurnsChip: View {
                 .background(Capsule().fill(.black.opacity(0.88)))
                 .overlay(Capsule().strokeBorder(DasksStyle.corona.opacity(DarvisOpacity.half.value), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .accessibilityLabel("Dasks에서 정할 것 \(model.turns.count)")
         .dasksPolling(model)
     }

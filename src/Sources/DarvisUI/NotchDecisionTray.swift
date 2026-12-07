@@ -7,6 +7,7 @@ package struct NotchDecisionTray: View {
     let snapshot: DecisionTray.Snapshot
     @Bindable var model: DarvisViewModel
     @Bindable var inbox: AgentInboxModel
+    let dasks: DasksTurnsModel?
     let offers: PlateOfferDesk?
     let selectedTaskID: UUID?
     let onSelectTask: (UUID) -> Void
@@ -17,12 +18,14 @@ package struct NotchDecisionTray: View {
     @State private var index = 0
     @State private var listExpanded = false
     @State private var expandedApprovalID: UUID?
+    @State private var expandedDasksID: String?
     @Environment(\.colorScheme) private var scheme
 
     package init(
         snapshot: DecisionTray.Snapshot,
         model: DarvisViewModel,
         inbox: AgentInboxModel,
+        dasks: DasksTurnsModel? = nil,
         offers: PlateOfferDesk? = nil,
         selectedTaskID: UUID? = nil,
         onSelectTask: @escaping (UUID) -> Void,
@@ -33,6 +36,7 @@ package struct NotchDecisionTray: View {
         self.snapshot = snapshot
         self.model = model
         self.inbox = inbox
+        self.dasks = dasks
         self.offers = offers
         self.selectedTaskID = selectedTaskID
         self.onSelectTask = onSelectTask
@@ -92,11 +96,12 @@ package struct NotchDecisionTray: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("결재함")
             .onChange(of: snapshot.items.map(\.id)) { _, ids in
-                if ids.isEmpty { index = 0; listExpanded = false; expandedApprovalID = nil }
+                if ids.isEmpty { index = 0; listExpanded = false; expandedApprovalID = nil; expandedDasksID = nil }
                 else if index >= ids.count { index = ids.count - 1 }
             }
             .onChange(of: currentItem?.id) { _, _ in
                 expandedApprovalID = nil
+                expandedDasksID = nil
             }
         }
     }
@@ -118,14 +123,14 @@ package struct NotchDecisionTray: View {
             }
             Spacer(minLength: 0)
             if snapshot.items.count > 1 {
-                HStack(spacing: DarvisSpace.tight.value) {
+                HStack(spacing: DarvisSpace.hairline.value) {
                     Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.darvisIcon(size: DarvisSpace.loose.value, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac))
                         .accessibilityLabel("이전 항목")
                     Text(verbatim: "\(activeIndex + 1)/\(snapshot.items.count)")
                         .monospacedDigit()
                     Button { step(1) } label: { Image(systemName: "chevron.right") }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.darvisIcon(size: DarvisSpace.loose.value, hitWidth: DarvisTarget.compactMac, hitHeight: DarvisTarget.compactMac))
                         .accessibilityLabel("다음 항목")
                 }
                 .font(.system(size: DarvisTextSize.caption.value))
@@ -133,9 +138,7 @@ package struct NotchDecisionTray: View {
                 Button(listExpanded ? "접기" : "목록") {
                     withAnimation(.easeOut(duration: 0.15)) { listExpanded.toggle() }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: DarvisTextSize.caption.value, weight: .medium))
-                .foregroundStyle(.white)
+                .buttonStyle(.darvisLink(small: true))
             }
         }
     }
@@ -153,8 +156,10 @@ package struct NotchDecisionTray: View {
     private func standardCard(_ item: DecisionItem) -> some View {
         let approvalTask = approvalTask(for: item)
         let inputTask = inputTask(for: item)
+        let dasksTurn = dasksTurn(for: item)
         let choices = inputTask?.pendingInput.flatMap(Self.inlineChoices(for:))
         let approvalExpanded = approvalTask.map { expandedApprovalID == $0.id } ?? false
+        let dasksExpanded = dasksTurn.map { expandedDasksID == $0.id } ?? false
 
         return VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
             HStack(spacing: DarvisSpace.compact.value) {
@@ -227,71 +232,63 @@ package struct NotchDecisionTray: View {
                     }
                 )
             }
+            if dasksExpanded, let dasks, let dasksTurn {
+                DasksDecisionCard(model: dasks, turn: dasksTurn, compact: true, flat: true)
+                    .darvisPadding(.top, .tight)
+            }
             HStack(spacing: DarvisSpace.compact.value) {
                 let focused = isFocused(item)
                 let quickApprove = approvalTask.map { QuickDecisionPolicy.canQuickApprove(task: $0, item: item) } ?? false
                 if let approvalTask, !focused || approvalExpanded {
-                    Button(approvalExpanded ? "접기" : "펼치기") {
+                    expandToggleButton(expanded: approvalExpanded, secondary: quickApprove, itemTitle: item.title) {
                         withAnimation(.easeOut(duration: 0.15)) {
                             expandedApprovalID = approvalExpanded ? nil : approvalTask.id
                         }
                     }
-                    .buttonStyle(.darvisPress)
-                    .font(.system(size: DarvisTextSize.callout.value, weight: .semibold))
-                    .foregroundStyle((approvalExpanded || quickApprove) ? Color.white.opacity(DarvisOpacity.secondary.value) : DarvisTheme.onAccent(for: .dark))
-                    .darvisPadding(.horizontal, .regular)
-                    .darvisPadding(.vertical, .tight)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill((approvalExpanded || quickApprove) ? .white.opacity(DarvisOpacity.line.value) : DarvisTheme.accent(for: .dark))
-                    )
-                    .accessibilityLabel(approvalExpanded ? "\(item.title) 접기" : "\(item.title) 펼치기")
+                } else if let dasksTurn {
+                    expandToggleButton(expanded: dasksExpanded, itemTitle: item.title) {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            expandedDasksID = dasksExpanded ? nil : dasksTurn.id
+                        }
+                    }
                 }
                 if quickApprove, !approvalExpanded, let approvalTask {
+                    let deciding = model.decidingTaskID == approvalTask.id
                     Button("거절") {
                         model.decideApproval(task: approvalTask, decision: .decline, wholeDraft: true)
                     }
-                    .buttonStyle(.darvisPress)
-                    .font(.system(size: DarvisTextSize.callout.value, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .darvisPadding(.horizontal, .regular)
-                    .darvisPadding(.vertical, .tight)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill(.white.opacity(DarvisOpacity.line.value))
-                    )
-                    .disabled(!canActInline || model.decidingTaskID == approvalTask.id)
+                    .buttonStyle(.darvisAction(.secondary, size: .regular, shape: .control))
+                    .disabled(!canActInline || deciding)
 
                     Button("허용") {
                         model.decideApproval(task: approvalTask, decision: .accept, wholeDraft: true)
                     }
-                    .buttonStyle(.darvisPress)
-                    .font(.system(size: DarvisTextSize.callout.value, weight: .semibold))
-                    .foregroundStyle(DarvisTheme.onAccent(for: .dark))
-                    .darvisPadding(.horizontal, .regular)
-                    .darvisPadding(.vertical, .tight)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill(DarvisTheme.accent(for: .dark))
-                    )
-                    .disabled(!canActInline || model.decidingTaskID == approvalTask.id)
+                    .buttonStyle(.darvisAction(.primary, size: .regular, shape: .control, pending: deciding))
+                    .disabled(!canActInline || deciding)
                 }
                 Spacer(minLength: 0)
-                let secondaryStyle = focused || (approvalTask != nil && !focused) || choices != nil || quickApprove
-                Button(focused ? "아래 확인" : "열기") { open(item) }
-                    .buttonStyle(.darvisPress)
-                    .font(.system(size: DarvisTextSize.callout.value, weight: .semibold))
-                    .foregroundStyle(secondaryStyle ? Color.white.opacity(DarvisOpacity.secondary.value) : DarvisTheme.onAccent(for: .dark))
-                    .darvisPadding(.horizontal, .regular)
-                    .darvisPadding(.vertical, .tight)
-                    .background(
-                        RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous)
-                            .fill(secondaryStyle ? .white.opacity(DarvisOpacity.line.value) : DarvisTheme.accent(for: .dark))
-                    )
-                    .accessibilityLabel("\(item.title) 열기")
+                if !focused {
+                    let hasInlinePrimary = approvalTask != nil || dasksTurn != nil || choices != nil || quickApprove
+                    let openTitle = dasksTurn != nil ? "상세" : "열기"
+                    Button(openTitle) { open(item) }
+                        .buttonStyle(.darvisAction(hasInlinePrimary ? .secondary : .primary, size: .regular, shape: .control))
+                        .accessibilityLabel("\(item.title) \(openTitle)")
+                }
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private func expandToggleButton(expanded: Bool, secondary: Bool = false, itemTitle: String, action: @escaping () -> Void) -> some View {
+        let muted = expanded || secondary
+        return Button(expanded ? "접기" : "펼치기", action: action)
+            .buttonStyle(.darvisAction(muted ? .secondary : .primary, size: .regular, shape: .control))
+            .accessibilityLabel(expanded ? "\(itemTitle) 접기" : "\(itemTitle) 펼치기")
+    }
+
+    private func dasksTurn(for item: DecisionItem) -> DasksTurn? {
+        guard case .dasksTurn(let cardID) = item.source else { return nil }
+        return dasks?.turns.first(where: { $0.id == cardID })
     }
 
     private var canActInline: Bool {
@@ -420,8 +417,8 @@ package struct NotchDecisionTray: View {
         case .goal(let id):
             onOpenGoal?(id)
         case .agentSession(let sessionID):
-            if let session = inbox.summary.waiting.first(where: { $0.id == sessionID }) {
-                onOpenSession?(session)
+            if let session = inbox.summary.waiting.first(where: { $0.id == sessionID }) ?? inbox.summary.waiting.first {
+                if let onOpenSession { onOpenSession(session) } else { inbox.open?(session) }
             } else {
                 inbox.openFirst()
             }

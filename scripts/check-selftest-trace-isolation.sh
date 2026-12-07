@@ -18,26 +18,39 @@ while [ -L "$real" ]; do
   case "$link" in /*) real="$link" ;; *) real="$(dirname "$real")/$link" ;; esac
 done
 real="$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")" || { echo "FAIL: cannot resolve $bin"; rm -rf "$root"; exit 2; }
-bin_b="$(dirname "$real")/darvis-selftest-lane-b"
-bin_c="$(dirname "$real")/darvis-selftest-lane-c"
-for lane_link in "$bin_b" "$bin_c"; do
-  lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-  if [ "$(lower "$(basename "$real")")" = "$(lower "$(basename "$lane_link")")" ] \
-     || [ "$(lower "$(basename "$bin")")" = "$(lower "$(basename "$lane_link")")" ]; then
-    echo "FAIL: the binary may not be named $(basename "$lane_link")"; rm -rf "$root"; exit 2
+real_dir="$(dirname "$real")"
+
+SHARDS=4
+B_LANES=2
+lane_links=()
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+make_link() {
+  local suffix="$1" link="$real_dir/darvis-selftest-trace-$1"
+  if [ "$(lower "$(basename "$real")")" = "$(lower "$(basename "$link")")" ] \
+     || [ "$(lower "$(basename "$bin")")" = "$(lower "$(basename "$link")")" ]; then
+    echo "FAIL: the binary may not be named $(basename "$link")"; rm -rf "$root"; exit 2
   fi
-done
+  rm -f "$link"
+  ln "$real" "$link" 2>/dev/null || cp -p "$real" "$link" || { echo "FAIL: cannot make $link"; exit 2; }
+  lane_links+=("$link")
+}
+
 cleanup() {
-  local pid
+  local pid link
   for pid in ${lane_pids[@]+"${lane_pids[@]}"}; do kill "$pid" 2>/dev/null; done
   chmod -R u+rwX "$root" 2>/dev/null; rm -rf "$root"
-  rm -f "$bin_b" "$bin_c"
+  for link in ${lane_links[@]+"${lane_links[@]}"}; do rm -f "$link"; done
 }
 trap cleanup EXIT
-for lane_link in "$bin_b" "$bin_c"; do
-  rm -f "$lane_link"
-  ln "$real" "$lane_link" 2>/dev/null || cp -p "$real" "$lane_link" || { echo "FAIL: cannot make $lane_link"; exit 2; }
+
+for s in $(seq 1 "$SHARDS"); do
+  make_link "a$s"
+  make_link "c$s"
 done
+for b in $(seq 1 "$B_LANES"); do
+  make_link "b$b"
+done
+
 seeded=320
 old="$(date -v-2H +%Y%m%d%H%M.%S)"
 
@@ -78,7 +91,8 @@ names() { sed -n 's/^\.\/\([^ ]*\) .*/\1/p' | LC_ALL=C sort; }
 run() {
   local home="$1"; shift
   env -u DARVIS_TRACE -u DARVIS_MEMORY_DIRECTORY -u DARVIS_PHONE_SETTINGS \
-      -u DARVIS_ECHO_TRACE -u DARVIS_INTENT_DUMP HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$tmp/" "$@"
+      -u DARVIS_ECHO_TRACE -u DARVIS_INTENT_DUMP -u DARVIS_SELFTEST_SHARD \
+      HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$tmp/" "$@"
 }
 
 guard() {
@@ -89,6 +103,45 @@ guard() {
   listed="$( (cd "$traces" && ls -1 | grep '\.jsonl$') | grep -oFf /dev/stdin "$log" | LC_ALL=C sort -u | grep -c . || true)"
   echo "guard $lane: --trace-check rc=$rc listed=$listed/$seeded"
   [ "$rc" -eq 0 ] && [ "$listed" -eq "$seeded" ] && [ "$(snapshot "$home")" = "$before" ]
+}
+
+run_shard() {
+  local lane_id="$1" home="$2" lane_bin="$3" mode="$4" shard="$5"
+  local before after name log rc ok created deleted failed changed result t0 took
+  local -a args
+  case "$mode" in
+    default) args=() ;;
+    *) args=("$mode") ;;
+  esac
+  name="${mode#--}"
+  before="$(snapshot "$home")"
+  log="$out/mode-$name-$lane_id.log"
+  result="$out/result-$name-$lane_id.txt"
+  failed=0; changed=0
+  t0="$(date +%s)"
+  run "$home" DARVIS_TRACE=1 DARVIS_SELFTEST_SHARD="$shard" "$lane_bin" ${args[@]+"${args[@]}"} > "$log" 2>&1; rc=$?
+  took=$(($(date +%s) - t0))
+  echo "lane $lane_id: $name ($shard) rc=$rc took=${took}s"
+  after="$(snapshot "$home")"
+  {
+    if [ "$after" != "$before" ]; then
+      created="$(comm -13 <(names <<< "$before") <(names <<< "$after") | grep -c . || true)"
+      deleted="$(comm -23 <(names <<< "$before") <(names <<< "$after") | grep -c . || true)"
+      echo "MODE $name ($shard) rc=$rc traces=CHANGED created=$created deleted=$deleted"
+      changed=1
+    fi
+    ok=0; grep -q "DARVIS_SELFTEST_OK" "$log" && ok=1
+    if [ "$rc" -ne 0 ]; then
+      echo "FAIL: $name ($shard) exited $rc (see $log)"
+      tail -n 40 "$log" | sed 's/^/  | /'
+      failed=1
+    fi
+    if [ "$ok" -ne 1 ]; then
+      echo "FAIL: $name ($shard) did not print DARVIS_SELFTEST_OK"
+      failed=1
+    fi
+  } > "$result"
+  echo "rc=$rc failed=$failed changed=$changed" > "$out/state-$name-$lane_id"
 }
 
 lane() {
@@ -144,36 +197,89 @@ lane() {
 modes=(default --spec-unknown-flag --call-stop --call-visible --call-jobs --call-results --call-speech --call-wrapup
        --call-steer --call-pool --call-work --addressee --front-desk --hands-free --mac-presence
        --trace --approval-rules --trace-replay --swarm-child)
-lane_a=(default)
-lane_c=(--spec-unknown-flag)
-lane_b=()
+lane_b1=()
+lane_b2=()
+b_idx=0
 for mode in "${modes[@]}"; do
-  case " ${lane_a[*]} ${lane_c[*]} " in *" $mode "*) ;; *) lane_b+=("$mode") ;; esac
+  case "$mode" in
+    default|--spec-unknown-flag) continue ;;
+  esac
+  if [ $((b_idx % 2)) -eq 0 ]; then lane_b1+=("$mode"); else lane_b2+=("$mode"); fi
+  b_idx=$((b_idx + 1))
 done
-home_a="$root/home-a"
-home_b="$root/home-b"
-home_c="$root/home-c"
 
-seed "$home_a" || exit 2
-seed "$home_b" || exit 2
-seed "$home_c" || exit 2
+all_homes=()
+for s in $(seq 1 "$SHARDS"); do
+  all_homes+=("$root/home-a$s" "$root/home-c$s")
+done
+for b in $(seq 1 "$B_LANES"); do
+  all_homes+=("$root/home-b$b")
+done
+
+seed_pids=()
+for h in "${all_homes[@]}"; do
+  seed "$h" & seed_pids+=($!)
+done
+for pid in "${seed_pids[@]}"; do
+  wait "$pid" || exit 2
+done
+
+guard_pids=()
+for s in $(seq 1 "$SHARDS"); do
+  guard "$root/home-a$s" "$real_dir/darvis-selftest-trace-a$s" "a$s" & guard_pids+=($!)
+  guard "$root/home-c$s" "$real_dir/darvis-selftest-trace-c$s" "c$s" & guard_pids+=($!)
+done
+for b in $(seq 1 "$B_LANES"); do
+  guard "$root/home-b$b" "$real_dir/darvis-selftest-trace-b$b" "b$b" & guard_pids+=($!)
+done
 guard_ok=1
-guard "$home_a" "$bin" a || guard_ok=0
-guard "$home_b" "$bin_b" b || guard_ok=0
-guard "$home_c" "$bin_c" c || guard_ok=0
+for pid in "${guard_pids[@]}"; do
+  wait "$pid" || guard_ok=0
+done
 if [ "$guard_ok" -ne 1 ]; then
   echo "NEEDS-SPEC: the binary does not read the fake home's traces folder"
   exit 3
 fi
 
-lane a "$home_a" "$bin" "${lane_a[@]}" & lane_pids+=($!)
-lane b "$home_b" "$bin_b" "${lane_b[@]}" & lane_pids+=($!)
-lane c "$home_c" "$bin_c" "${lane_c[@]}" & lane_pids+=($!)
 lanes_t0="$(date +%s)"
+for s in $(seq 1 "$SHARDS"); do
+  run_shard "a$s" "$root/home-a$s" "$real_dir/darvis-selftest-trace-a$s" default "$s/$SHARDS" & lane_pids+=($!)
+  run_shard "c$s" "$root/home-c$s" "$real_dir/darvis-selftest-trace-c$s" --spec-unknown-flag "$s/$SHARDS" & lane_pids+=($!)
+done
+lane b1 "$root/home-b1" "$real_dir/darvis-selftest-trace-b1" "${lane_b1[@]}" & lane_pids+=($!)
+lane b2 "$root/home-b2" "$real_dir/darvis-selftest-trace-b2" "${lane_b2[@]}" & lane_pids+=($!)
+
 lanes_ok=1
 for pid in "${lane_pids[@]}"; do wait "$pid" || lanes_ok=0; done
 lane_pids=()
 echo "lanes took $(($(date +%s) - lanes_t0))s"
+
+aggregate_shards() {
+  local mode="$1" prefix="$2" name="${1#--}" s st f=0 c=0 first_rc=0 rc_val
+  {
+    for s in $(seq 1 "$SHARDS"); do
+      st="$(cat "$out/state-$name-$prefix$s" 2>/dev/null || true)"
+      if [ -z "$st" ]; then
+        echo "FAIL: $name ($s/$SHARDS) has no result (it never ran or its shard stopped)"
+        f=1
+        continue
+      fi
+      rc_val="$(printf '%s' "$st" | sed -n 's/.*rc=\([0-9]*\).*/\1/p')"
+      if [ "${rc_val:-1}" -ne 0 ] && [ "$first_rc" -eq 0 ]; then first_rc="${rc_val:-1}"; fi
+      case "$st" in *"failed=1"*) f=1 ;; esac
+      case "$st" in *"changed=1"*) c=1 ;; esac
+      if [ -s "$out/result-$name-$prefix$s.txt" ]; then
+        cat "$out/result-$name-$prefix$s.txt"
+      fi
+    done
+    if [ "$c" -eq 0 ]; then
+      echo "MODE $name rc=$first_rc traces=unchanged"
+    fi
+  } > "$out/result-$name.txt"
+  echo "failed=$f changed=$c" > "$out/state-$name"
+}
+aggregate_shards default a
+aggregate_shards --spec-unknown-flag c
 
 failed=0
 changed=0
@@ -191,7 +297,7 @@ for mode in "${modes[@]}"; do
   case "$state" in *"changed=1"*) changed=1 ;; esac
 done
 
-for home in "$home_a" "$home_b" "$home_c"; do
+for home in "${all_homes[@]}"; do
   if [ -e "$home/Library/Application Support/Darvis Guest" ]; then
     echo "FAIL: a Darvis Guest folder appeared under the fake home ($(basename "$home"))"; failed=1
   fi

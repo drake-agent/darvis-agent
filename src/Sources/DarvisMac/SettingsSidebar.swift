@@ -88,6 +88,14 @@ enum SettingsRowTitle {
     static let screenRecording = "화면 기록"
     static let version = "버전"
     static let releaseNotes = "이번 설치에서 바뀐 것"
+    static let callRecall = "지난 통화 이어 듣기"
+    static let cortexAutoRoute = "자동 모델 선택 (Cortex)"
+    static let cortex = "Cortex"
+    static let remoteAgent = "원격 에이전트 실행"
+    static let acpWorkers = "ACP 일꾼"
+    static let windowSuggest = "창 정렬 제안"
+    static let weatherCity = "기본 날씨 도시"
+    static let traceRecording = "실행 기록 (Trace)"
 }
 
 struct SettingsRowName {
@@ -151,6 +159,9 @@ struct SettingsIndexEntry: Identifiable, Hashable {
         .init(page: .general, title: SettingsRowTitle.onboarding, keywords: "다시 보기 온보딩 권한 연결 색 목소리 안내", .pageOnly),
         .init(page: .general, title: SettingsRowTitle.aboutMe, keywords: "내 소개 프로필 이름 취향 나와 일하는 법 고치기 안내", .pageOnly),
         .init(page: .general, title: SettingsRowTitle.learnFromWork, keywords: "작업 기록 내 소개 후보 Claude Code Codex 메시지 배우기 learn 안내", .pageOnly),
+        .init(page: .general, title: SettingsRowTitle.windowSuggest, keywords: "창 정렬 제안 나란히 단축키 고급", .pageOnly),
+        .init(page: .general, title: SettingsRowTitle.weatherCity, keywords: "날씨 기본 도시 서울 고급", .pageOnly),
+        .init(page: .general, title: SettingsRowTitle.traceRecording, keywords: "실행 기록 트레이스 trace 디버그 고급", .pageOnly),
         .init(page: .call, title: SettingsRowTitle.callWindow, keywords: "통화 창 통화하자 통화 모드 대화 창 손 안 대고 핸즈프리 hands-free call ⌃⌥C 끼어들기", .setting("call_window")),
         .init(page: .call, title: SettingsRowTitle.callStyle, keywords: "통화 창 모양 크게 작게 라이트 lite 알약 막대 미니", .setting("call_style")),
         .init(page: .call, title: SettingsRowNames.callVoice.indexTitle, keywords: "통화 음성 xAI Grok 그록 실시간 realtime 음성에서 바꾸기", .setting("call_xai_realtime")),
@@ -158,6 +169,7 @@ struct SettingsIndexEntry: Identifiable, Hashable {
         .init(page: .call, title: SettingsRowNames.callAddressee.indexTitle, keywords: "말 가려듣기 통화 나한테 한 말 옆 대화 부르는 말 깨우는 말 wake word addressee 가려 듣기", .setting("call_addressee")),
         .init(page: .call, title: SettingsRowNames.callAddresseeUnsure.indexTitle, keywords: "말 가려듣기 애매할 때 애매함 물어보기 보내기 버리기 주황 줄 확인", .setting("call_addressee_unsure")),
         .init(page: .call, title: SettingsRowNames.callAddresseeShowIgnored.indexTitle, keywords: "말 가려듣기 무시한 말 흐린 줄 들은 말 더 보기", .setting("call_addressee_show_ignored")),
+        .init(page: .call, title: SettingsRowTitle.callRecall, keywords: "지난 통화 이어 듣기 이어 듣는 시간 recap 기억 통화", .setting("call_recall")),
         ]
         entries += [
         .init(page: .agents, title: SettingsRowTitle.keepAwake, keywords: "잠자기 잠 슬립 sleep 깨어 있기 절전 재시작 업데이트 keep awake", .pageOnly),
@@ -194,14 +206,18 @@ struct SettingsIndexEntry: Identifiable, Hashable {
         .init(page: .shortcuts, title: SettingsRowTitle.restoreDefaults, keywords: "단축키 초기화 되돌리기", .pageOnly),
         .init(page: .shortcuts, title: SettingsRowTitle.textGrabShortcut, keywords: "단축키 화면 글자 복사 OCR 캡처 드래그 클립보드 ⇧⌘2", .setting("shortcuts")),
         .init(page: .shortcuts, title: SettingsRowTitle.thoughtShortcut, keywords: "단축키 생각 녹음 메모 정리 램블 ramble 길게 말하기 ⌃⌥R", .setting("shortcuts")),
+        .init(page: .models, title: SettingsRowTitle.cortexAutoRoute, keywords: "Cortex 코텍스 자동 모델 선택 라우팅 Qwen4 Neon Opus Sol Astra Fable", .setting("cortex_auto_route")),
         .init(page: .models, title: SettingsRowTitle.conversationModel, keywords: "모델 GPT Claude Antigravity Gemini agy 로컬 컴퓨터 대화", .setting("conversation_model")),
         .init(page: .models, title: SettingsRowTitle.codingTool, keywords: "모델 Codex Claude Code 코딩", .setting("coding_tool")),
-        .init(page: .models, title: SettingsRowNames.localModel.indexTitle, keywords: "로컬 모델 local Ollama 올라마 LM Studio llama.cpp MLX vLLM DS4 컴퓨터 서버 주소 추가 OpenAI 호환", .setting("local_model", "add_local_model")),
+        .init(page: .models, title: SettingsRowNames.localModel.indexTitle, keywords: "로컬 모델 local Ollama 올라마 LM Studio llama.cpp MLX vLLM DS4 Qwen4 Cortex 컴퓨터 주소 추가 OpenAI 호환", .setting("local_model", "add_local_model")),
+        .init(page: .models, title: SettingsRowTitle.acpWorkers, keywords: "ACP 일꾼 Antigravity Gemini OpenCode agy 워커 에이전트", .pageOnly),
         .init(page: .models, title: SettingsRowTitle.agentConnect, keywords: "에이전트 연결 Claude ChatGPT Grok OpenAI Anthropic xAI API 키 키체인 connect agent", .pageOnly),
         .init(page: .models, title: SettingsRowNames.deepReasoning.indexTitle, keywords: "빠르게 깊게 추론 대화", .setting("deep_reasoning")),
         .init(page: .models, title: SettingsRowNames.darvisSelf.indexTitle, keywords: "본체 세대 PAS persistent 이어 대화 기억 모델 순서 대체 한도 리셋", .setting("darvis_self")),
         .init(page: .connections, title: SettingsRowTitle.healthCheck, keywords: "점검 권한 로그인 엔진 상태 컴퓨터", .pageOnly),
-        .init(page: .connections, title: SettingsRowTitle.connectionStatus, keywords: "컴퓨터 Codex Claude Chrome Aside Whisper 다시 확인 연결", .pageOnly),
+        .init(page: .connections, title: SettingsRowTitle.connectionStatus, keywords: "컴퓨터 Codex Claude Cortex Chrome Aside Whisper Qwen3-ASR 다시 확인 연결", .pageOnly),
+        .init(page: .machines, title: SettingsRowTitle.cortex, keywords: "Cortex 코텍스 고속 음성 Drama-3 Qwen3-ASR Qwen4 주소 18090 18080", .pageOnly),
+        .init(page: .machines, title: SettingsRowTitle.remoteAgent, keywords: "원격 에이전트 실행 thin client remote-1 ssh Claude Codex Antigravity agy 작업 폴더", .pageOnly),
         .init(page: .machines, title: SettingsRowNames.dasksBoard.indexTitle, keywords: "Dasks 대스크 보드 board 내 차례 카드 주소 비밀번호 로그인 로그아웃 goalboard 꺼짐", .setting("dasks_board")),
         .init(page: .machines, title: SettingsRowTitle.machines, keywords: "컴퓨터 Mac mini ssh 주소 원격 로컬 모델 DS4 기억 추가 편집 지우기 machine host", .pageOnly),
         .init(page: .connections, title: SettingsRowNames.codingProjectFolder.indexTitle, keywords: "폴더 프로젝트 선택", .setting("coding_project_folder")),
@@ -225,7 +241,9 @@ struct SettingsIndexEntry: Identifiable, Hashable {
                                                SettingsRowNames.callVoice.indexTitle, SettingsRowNames.localModel.indexTitle,
                                                SettingsRowTitle.speechRecognition, SettingsRowNames.callVoiceOnVoicePage.indexTitle,
                                                SettingsRowTitle.routineList, SettingsRowTitle.routineRuns, SettingsRowTitle.triggerList,
-                                               SettingsRowTitle.triggerLog, SettingsRowTitle.homeOnWake]
+                                               SettingsRowTitle.triggerLog, SettingsRowTitle.homeOnWake, SettingsRowTitle.goals,
+                                               SettingsRowNames.darvisSelf.indexTitle, SettingsRowTitle.acpWorkers,
+                                               "Cortex 목소리", SettingsRowTitle.cortexAutoRoute, SettingsRowTitle.cortex, SettingsRowTitle.remoteAgent]
     static let guestOnlyTitles: Set<String> = [SettingsRowTitle.aboutMe, SettingsRowTitle.learnFromWork, "다른 컴퓨터", "연결"]
     static let ownProfileTitles: Set<String> = [SettingsRowTitle.aboutMe, SettingsRowTitle.learnFromWork]
 
@@ -287,6 +305,7 @@ struct SettingsSidebar: View {
     @Binding var search: String
     var statuses: [ConnectionItem: ConnectionStatus]
     var phoneOn: Bool
+    var cortexOn = false
     @Environment(\.colorScheme) private var scheme
 
     private struct SidebarGroup: Identifiable {
@@ -362,7 +381,7 @@ struct SettingsSidebar: View {
                             in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value, selected: page == entry.page))
             .accessibilityLabel("\(entry.page.rawValue), \(entry.title)")
         }
     }
@@ -380,7 +399,7 @@ struct SettingsSidebar: View {
                 .background(selected ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value, selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -404,6 +423,9 @@ struct SettingsSidebar: View {
                     Spacer(minLength: DarvisSpace.tight.value)
                     dot("Codex", color(statuses[.codex]?.state))
                 }
+                if !DarvisProfile.isGuest, cortexOn {
+                    dot("Cortex", color(statuses[.cortex]?.state))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .darvisPadding(.regular)
@@ -411,7 +433,7 @@ struct SettingsSidebar: View {
             .overlay(RoundedRectangle(cornerRadius: DarvisRadius.field.value, style: .continuous).strokeBorder(Color.primary.opacity(DarvisOpacity.edge.value)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.field.value))
         .accessibilityLabel("연결 상태: " + accessibilityParts(machines, machineName).joined(separator: ", "))
         .accessibilityHint("연결 설정 열기")
         .help("연결 설정 열기")

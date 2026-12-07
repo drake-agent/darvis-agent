@@ -19,13 +19,14 @@ public struct ModelPreferences: Sendable {
     public enum Speech: String, CaseIterable, Identifiable, Sendable {
         case remote = "studio", mac, xai
         public var id: String { rawValue }
-        public var title: String {
+        public func title(defaults: UserDefaults) -> String {
             switch self {
-            case .remote: "\(MachineRegistry.name(for: .localModel)) Whisper"
+            case .remote: CortexConfig.isEnabled(defaults) ? "Cortex (Qwen3-ASR)" : "\(MachineRegistry.name(for: .localModel, defaults)) Whisper"
             case .mac: "이 Mac"
             case .xai: "xAI (Grok)"
             }
         }
+        public var title: String { title(defaults: .standard) }
     }
 
     public static let conversationKey = "darvis.model.conversation"

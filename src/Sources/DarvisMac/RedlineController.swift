@@ -405,7 +405,7 @@ final class RedlineController {
         panel.ignoresMouseEvents = !clicks
         panel.title = title
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.contentView = NSHostingView(rootView: view)
+        panel.contentView = ClickThroughHostingView(rootView: view)
         return panel
     }
 
@@ -569,7 +569,7 @@ final class RedlineController {
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.title = "Darvis 리드라인"
-            panel.contentView = NSHostingView(rootView: RedlineToolbarView(state: state, controller: self))
+            panel.contentView = ClickThroughHostingView(rootView: RedlineToolbarView(state: state, controller: self))
             toolbar = panel
             return panel
         }()
@@ -740,7 +740,7 @@ struct RedlineToolbarView: View {
                         .background(state.frozen ? DarvisTheme.redline : .clear,
                                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))  // design-ok:
                 }
-                .buttonStyle(.plain).disabled(state.isSending || state.isFreezing)
+                .buttonStyle(.darvisPress).disabled(state.isSending || state.isFreezing)
                 .help(state.frozen ? "창 정지 풀기" : "창 정지 · 앞 창을 멈추고 표시 남기기")
                 .accessibilityLabel(state.frozen ? "창 정지 풀기" : "창 정지")
                 .accessibilityAddTraits(state.frozen ? .isSelected : [])
@@ -754,8 +754,9 @@ struct RedlineToolbarView: View {
                 Image(systemName: "waveform").foregroundStyle(DarvisTheme.redlineSoft)
                     .accessibilityLabel("듣는 중")
                 Divider().frame(height: 20).overlay(Color.white.opacity(0.25))
-                Button { controller.cancel() } label: { Text("취소").foregroundStyle(.white.opacity(0.8)).darvisPadding(.horizontal, .compact) }
-                    .buttonStyle(.plain).disabled(state.isSending)
+                Button("취소") { controller.cancel() }
+                    .buttonStyle(.darvisLink(small: true))
+                    .disabled(state.isSending)
                 Button { controller.send() } label: {
                     HStack(spacing: DarvisSpace.tight.value) {
                         if state.isSending { ProgressView().controlSize(.small) } else { Image(systemName: "paperplane.fill") }
@@ -763,8 +764,9 @@ struct RedlineToolbarView: View {
                     }
                     .foregroundStyle(.white).darvisPadding(.horizontal, .compact).padding(.vertical, 5)  // design-ok:
                     .background(DarvisTheme.redline, in: Capsule())
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain).disabled(state.isSending)
+                .buttonStyle(.darvisPress).disabled(state.isSending)
                 .help("\(RedlineController.shortcutLabel)로도 보내기")
             }
             .darvisPadding(.horizontal, .compact).darvisPadding(.vertical, .tight)
@@ -780,7 +782,7 @@ struct RedlineToolbarView: View {
                 .background(state.mode == mode ? DarvisTheme.redline : .clear,
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous))  // design-ok:
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(state.mode == mode ? .isSelected : [])

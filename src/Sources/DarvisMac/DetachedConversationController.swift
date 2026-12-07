@@ -89,7 +89,7 @@ final class DetachedConversationController {
             onDock: { [weak self] in self?.dock() },
             onClose: { [weak self] in self?.close() }
         )
-        window.contentView = NSHostingView(rootView: view)
+        window.contentView = ClickThroughHostingView(rootView: view)
         moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.windowMoved() }
         }

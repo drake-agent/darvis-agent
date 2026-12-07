@@ -285,6 +285,7 @@ struct DarvisPhoneApp: App {
                     let computer = pairing.selectedID
                     let model = pairing.model
                     agentInbox.decide = { ask, decision in await model.decidePairedPermission(ask, decision) }
+                    agentInbox.answerQuestion = { ask, decision, answer in await model.answerPairedAgentAsk(ask, decision, answer) }
                     courier.select(computer)
                     courier.send = { id, answer in try await model.answerPairedCourier(id, answer) }
                     var inboxServed = false

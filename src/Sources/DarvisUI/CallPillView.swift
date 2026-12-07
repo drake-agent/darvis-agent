@@ -320,13 +320,28 @@ package struct CallPillButton: View {
 }
 
 private struct CallPillPressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(reduceMotion || !configuration.isPressed ? 1 : 0.94)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.14), value: configuration.isPressed)
+        CallPillPressBody(configuration: configuration)
+    }
+
+    private struct CallPillPressBody: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovering = false
+
+        private var isPressed: Bool { configuration.isPressed && isEnabled }
+        private var isHovered: Bool { hovering && isEnabled }
+
+        var body: some View {
+            configuration.label
+                .brightness(isPressed ? -0.10 : (isHovered ? 0.12 : 0))
+                .scaleEffect(reduceMotion || !isPressed ? 1 : 0.93)
+                .opacity(isEnabled ? (reduceMotion && isPressed ? 0.82 : 1) : DarvisOpacity.disabled.value) // design-ok:
+                .animation(reduceMotion ? nil : (isPressed ? DarvisButtonMotion.pressDown : DarvisButtonMotion.release), value: isPressed)
+                .animation(DarvisButtonMotion.hover, value: hovering)
+                .onHover { hovering = $0 }
+        }
     }
 }
 
@@ -398,6 +413,9 @@ struct CallLiteSettingsCard: View {
     var onMoveCall: ((CallMode.Style) -> Void)?
     @AppStorage(ReplyVoices.key("ko-KR")) private var voice = ""
     @AppStorage(CloudVoice.providerKey) private var providerRaw = ""
+    @AppStorage(CortexConfig.enabledKey) private var cortexEnabled = false
+    @AppStorage(CortexConfig.urlKey) private var cortexURL = ""
+    @AppStorage(CortexConfig.ttsVoiceKey) private var cortexVoice = CortexConfig.defaultTTSVoice
     @AppStorage(ModelPreferences.deepReasoning) private var deepReasoning: Bool
     @AppStorage(SpeechLanguages.key) private var languagesRaw = ""
     @AppStorage(ModelPreferences.speechKey) private var speechRaw = ""
@@ -416,7 +434,7 @@ struct CallLiteSettingsCard: View {
                 HStack(spacing: DarvisSpace.compact.value) {
                     if still { chip(voiceTitle) } else {
                         Menu {
-                            Picker("목소리", selection: $voice) {
+                            Picker("목소리", selection: voiceSelection) {
                                 ForEach(voiceOptions, id: \.id) { option in Text(option.title).tag(option.id) }
                             }
                             .pickerStyle(.inline)
@@ -434,7 +452,7 @@ struct CallLiteSettingsCard: View {
                             .background(Circle().fill(CallPalette.star.opacity(0.12)))
                             .darvisPadding(.tight).contentShape(Rectangle()).padding(-4)  // design-ok:
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.darvisPress)
                     .disabled(!model.voiceRepliesEnabled || model.isDemo)
                     .help(previewing ? "그만 듣기" : "목소리 들어보기")
                     .accessibilityLabel(previewing ? "그만 듣기" : "목소리 들어보기")
@@ -494,16 +512,45 @@ struct CallLiteSettingsCard: View {
                 .background(Capsule().fill(on ? CallPalette.star.opacity(0.18) : .clear))
                 .darvisPadding(.vertical, .tight).contentShape(Rectangle()).padding(.vertical, -4)  // design-ok:
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
         .accessibilityLabel(title)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var cortexVoiceActive: Bool {
+        _ = cortexEnabled; _ = cortexURL
+        return !DarvisProfile.isGuest && CortexConfig.isEnabled()
+    }
+
+    private var voiceSelection: Binding<String> {
+        Binding(
+            get: {
+                if cortexVoiceActive && voice.isEmpty {
+                    return "cortex:\(CortexConfig.ttsVoice())"
+                }
+                return voice
+            },
+            set: { picked in
+                if picked.hasPrefix("cortex:") {
+                    cortexVoice = String(picked.dropFirst("cortex:".count))
+                    voice = ""
+                } else {
+                    voice = picked
+                }
+            }
+        )
     }
 
     private var voiceOptions: [(id: String, title: String)] {
         _ = providerRaw
         let voices = ReplyVoices.choices(for: "ko-KR")
-        var options: [(id: String, title: String)] = [("", "자동 · \(voices.first.map(ReplyVoices.label) ?? "기본")"),
-                                                      (ReplyVoices.system, "Mac 시스템 음성 (Siri 포함)")]
+        var options: [(id: String, title: String)] = []
+        if cortexVoiceActive {
+            options += CortexConfig.ttsVoiceChoices.map { ("cortex:\($0.id)", "Cortex · \($0.title)") }
+        } else {
+            options.append(("", "자동 · \(voices.first.map(ReplyVoices.label) ?? "기본")"))
+        }
+        options.append((ReplyVoices.system, "Mac 시스템 음성 (Siri 포함)"))
         if !DarvisProfile.isGuest { options.append((QwenSpeechOutput.voiceID, "Qwen")) }
         if let cloud = CloudVoice.current() { options.append((CloudVoice.voiceID, "외부 목소리 · \(cloud.title)")) }
         else if voice == CloudVoice.voiceID { options.append((CloudVoice.voiceID, "외부 목소리 · 연결 안 됨")) }
@@ -512,7 +559,8 @@ struct CallLiteSettingsCard: View {
     }
 
     private var voiceTitle: String {
-        if voice.isEmpty { return "자동" }
+        _ = cortexVoice
+        if voice.isEmpty { return cortexVoiceActive ? "Cortex · \(CortexConfig.ttsVoiceTitle())" : "자동" }
         if voice == ReplyVoices.system { return "Mac 시스템 음성" }
         if voice == QwenSpeechOutput.voiceID { return "Qwen" }
         if voice == CloudVoice.voiceID { return CloudVoice.current()?.title ?? "외부 목소리" }
@@ -635,7 +683,7 @@ struct CallLiteAnswerCard: View {
                         .darvisPadding(.horizontal, .compact).frame(height: Part.header)
                         .background(Capsule().fill(CallPalette.star.opacity(0.08)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.darvisPress)
                 .help("대화 보기")
                 .accessibilityLabel("\(label), 대화 보기")
             }
@@ -645,7 +693,7 @@ struct CallLiteAnswerCard: View {
                     .frame(width: Part.header, height: Part.header)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisPress)
             .help("닫기")
             .accessibilityLabel("닫기")
         }
@@ -685,7 +733,7 @@ struct CallLiteAnswerCard: View {
                     .darvisPadding(.horizontal, .regular).frame(height: Part.header)
                     .background(Capsule().fill(CallPalette.accent))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.darvisPress)
             .accessibilityLabel("\(page.title) 열기")
         }
         .darvisPadding(.horizontal, .regular)

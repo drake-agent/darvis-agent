@@ -102,6 +102,9 @@ struct ConversationEngineChip: View {
     @Environment(\.darvisNotch) private var notch
     @State private var showsMenu = false
     @State private var pickRevision = 0
+    #if os(macOS)
+    @State private var hovering = false
+    #endif
 
     static func hasDepth(_ engine: ConversationEngine) -> Bool { ConversationModelPick.hasPicks(engine) }
     @AppStorage(ModelPreferences.conversationKey) private var settingsConversation = ""
@@ -124,13 +127,17 @@ struct ConversationEngineChip: View {
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(foreground.opacity(0.55))
             }
             .foregroundStyle(foreground)
-            .darvisPadding(.horizontal, .compact).frame(minHeight: 28)
-            .background(Capsule().fill(notch ? Color.clear : foreground.opacity(DarvisOpacity.edge.value)))
+            .darvisPadding(.horizontal, .compact).frame(minHeight: DarvisTarget.compactMac)
+            .background(Capsule().fill(chipFill(foreground: foreground)))
             .contentShape(Capsule())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(autoRouted ? "\(ConversationEngineText.menuTitle): \(ConversationEngineText.cortexAutoTitle) (\(ConversationEngineText.cortexAutoDetail))" : Self.accessibilityLabel(engine))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisPress)
+        #if os(macOS)
+        .animation(DarvisButtonMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
+        #endif
         .fixedSize()
         .disabled(!model.canChangeFollowUpTarget && !model.isDemo)
         .accessibilityLabel(autoRouted ? "\(ConversationEngineText.menuTitle): \(ConversationEngineText.cortexAutoTitle) (\(ConversationEngineText.cortexAutoDetail))" : Self.accessibilityLabel(engine))
@@ -154,8 +161,15 @@ struct ConversationEngineChip: View {
 
     #if os(iOS)
     static let menuEdge: Edge = .bottom
+    private func chipFill(foreground: Color) -> Color {
+        notch ? Color.clear : foreground.opacity(DarvisOpacity.edge.value)
+    }
     #else
     static let menuEdge: Edge = .top
+    private func chipFill(foreground: Color) -> Color {
+        if hovering { return foreground.opacity(notch ? DarvisOpacity.line.value : DarvisOpacity.hover.value) }
+        return notch ? Color.clear : foreground.opacity(DarvisOpacity.edge.value)
+    }
     #endif
 
     static func rowTitle(_ choice: ConversationEngine, ready: Bool = true) -> String {

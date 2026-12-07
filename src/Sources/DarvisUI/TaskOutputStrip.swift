@@ -85,7 +85,7 @@ package struct TaskOutputStrip: View {
                                 }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.darvisPress)
                             .help(output.location)
                             .accessibilityLabel("\(output.kindWord) \(output.name) 열기")
                         } else {
@@ -121,7 +121,7 @@ struct TaskOutputChip: View {
             .background(RoundedRectangle(cornerRadius: DarvisRadius.control.value, style: .continuous).fill(.primary.opacity(0.08)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.darvisRow(cornerRadius: DarvisRadius.control.value))
         .help(output.location)
         .accessibilityLabel("\(output.kindWord) \(output.name) 열기")
     }

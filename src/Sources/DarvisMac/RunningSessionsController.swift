@@ -14,7 +14,7 @@ final class RunningSessionsController {
     private(set) var claude: [LiveClaudeSessions.Session] = []
     private(set) var codex: [LiveCodexSessions.Session] = []
     @ObservationIgnored private var panel: RunningSessionsPanel?
-    @ObservationIgnored private var hosting: NSHostingView<AnyView>?
+    @ObservationIgnored private var hosting: ClickThroughHostingView<AnyView>?
     @ObservationIgnored private var model: DarvisViewModel?
     @ObservationIgnored private var openTask: ((UUID) -> Void)?
     @ObservationIgnored private var showConversation: (() -> Void)?
@@ -136,7 +136,7 @@ final class RunningSessionsController {
                                        openTask: { [weak self] id in self?.openTask?(id) },
                                        showConversation: { [weak self] in self?.showConversation?() },
                                        close: { [weak self] in self?.hide() })
-        let host = NSHostingView(rootView: AnyView(root))
+        let host = ClickThroughHostingView(rootView: AnyView(root))
         host.sizingOptions = [.intrinsicContentSize]
         window.contentView = host
         hosting = host

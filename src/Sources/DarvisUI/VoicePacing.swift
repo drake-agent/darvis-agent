@@ -42,6 +42,33 @@ package enum Acknowledgement {
         let pool = options.isEmpty ? all : options
         return pool[min(max(0, pick(pool.count)), pool.count - 1)]
     }
+
+    package static var prewarmCues: [String] {
+        var result: [String] = []
+        for category in [Category.screen, .act, .search, .other] {
+            for english in [false, true] {
+                if let first = lines(category, english: english).first {
+                    result.append(first)
+                }
+            }
+        }
+        result.append(contentsOf: ["바로 볼게요.", "바로 확인해볼게요.", "바로 진행할게요.", "화면 바로 보고 있어요."])
+        return result
+    }
+
+    package static func isStandardCue(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        for category in Category.allCases {
+            for english in [false, true] {
+                if lines(category, english: english, agent: "Claude Code").contains(trimmed)
+                    || lines(category, english: english, agent: "Codex").contains(trimmed) {
+                    return true
+                }
+            }
+        }
+        return prewarmCues.contains(trimmed)
+    }
 }
 
 package struct SpokenOpening {

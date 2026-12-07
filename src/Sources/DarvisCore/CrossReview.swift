@@ -23,8 +23,12 @@ public struct CrossReviewState: Codable, Sendable, Equatable {
     public var reviewTaskID: UUID?
     public var updatedAt: Date
     public var partial: Bool?
-    public init(state: State, reason: String? = nil, reviewTaskID: UUID? = nil, updatedAt: Date = Date(), partial: Bool? = nil) {
-        self.state = state; self.reason = reason; self.reviewTaskID = reviewTaskID; self.updatedAt = updatedAt; self.partial = partial
+    public var diffHash: String?
+    public var cachedFrom: UUID?
+    public init(state: State, reason: String? = nil, reviewTaskID: UUID? = nil, updatedAt: Date = Date(),
+                partial: Bool? = nil, diffHash: String? = nil, cachedFrom: UUID? = nil) {
+        self.state = state; self.reason = reason; self.reviewTaskID = reviewTaskID; self.updatedAt = updatedAt
+        self.partial = partial; self.diffHash = diffHash; self.cachedFrom = cachedFrom
     }
 }
 
@@ -36,8 +40,11 @@ public enum CrossReview {
     static let skippedNameLimit = 200
     public static let cutMarker = "[cut: "
 
+    public static let cacheVersion = "v2-repro"
+
     public enum Reason {
         public static func agentMissing(_ agent: CodingAgent) -> String { "\(agent.title) 없음" }
+        public static func usageLimit(_ detail: String) -> String { "사용 한도 근접 · \(detail)" }
         public static let folderGone = "작업 공간 없음"
         public static let noStart = "시작 상태 기록 없음"
         public static let diffEmpty = "바뀐 파일 없음"
@@ -45,6 +52,26 @@ public enum CrossReview {
         public static let secret = "비밀처럼 보이는 내용"
         public static let startFileMoved = "시작 전 바뀐 내용 섞임"
         public static let submitFailed = "맡기기 실패"
+    }
+
+    public static func usageAgent(for agent: CodingAgent) -> UsageAgent {
+        switch agent {
+        case .claude: .claude
+        case .codex: .codex
+        }
+    }
+
+    public static func cacheKey(reviewer: CodingAgent, projectPath: String?, baseHead: String,
+                                taskPrompt: String, diff: String, skipped: [String]) -> String {
+        let project = (projectPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let skippedSorted = skipped.sorted().joined(separator: "\0")
+        var hasher = SHA256()
+        for part in [cacheVersion, reviewer.rawValue, project, baseHead, taskPrompt, skippedSorted, diff] {
+            var len = UInt64(part.utf8.count).bigEndian
+            hasher.update(data: Data(bytes: &len, count: MemoryLayout<UInt64>.size))
+            hasher.update(data: Data(part.utf8))
+        }
+        return Data(hasher.finalize()).hex
     }
 
     public static func qualifies(_ task: TaskRecord) -> Bool {
@@ -92,8 +119,10 @@ public enum CrossReview {
         Cross review: \(build.kind.agentTitle) finished the task below and said it succeeded. Review only the change in the \
         diff below\(shown.cut ? " (cut to its first part: judge only what is shown and say that the rest was not seen)" : ", which is everything this task changed"); \
         the files in this folder may not have it yet, and other uncommitted changes in this folder are not part of the review. \
-        You do not need git or a shell. Reply with findings, most severe first, each with file:line, why it is wrong and what \
-        is expected; say nothing about style. Do not change any file.
+        You do not need git or a shell. Report only concrete defects (correctness, data loss, race, security, or spec violation), \
+        most severe first: every finding MUST include file:line, a concrete failing trigger or minimal reproduction case (not \
+        speculation), why it is wrong, and what is expected. Omit style nits and unverified worries; if no finding has a concrete \
+        trigger, report clean. Do not change any file.
 
         The task it was given:
         \(brief)
@@ -152,10 +181,11 @@ public enum CrossReview {
     public static func shownLine(_ task: TaskRecord) -> String? {
         guard let review = task.crossReview else { return nil }
         let agent = reviewer(of: task.kind).title + (task.teamRun?.recheck == .done ? " " + TeamRun.words.recheck : " 리뷰")
+        let cachedSuffix = review.cachedFrom != nil ? " · 캐시" : ""
         switch review.state {
         case .pending: return "\(agent) 중"
-        case .clean: return "\(agent) · 문제 없음" + (review.partial == true ? " · 일부만 봄" : "")
-        case .findings: return "\(agent) · 지적 있음"
+        case .clean: return "\(agent) · 문제 없음" + (review.partial == true ? " · 일부만 봄" : "") + cachedSuffix
+        case .findings: return "\(agent) · 지적 있음" + cachedSuffix
         case .missing: return "\(agent) 판정 없음"
         case .notRun: return "리뷰 안 함" + (review.reason.map { " · " + $0 } ?? "")
         }

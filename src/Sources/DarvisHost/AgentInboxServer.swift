@@ -17,13 +17,25 @@ public actor AgentInboxStore {
     public init(file: URL, saveDelay: Duration = .seconds(1)) {
         self.file = file
         self.saveDelay = saveDelay
+        var sessions: [AgentInbox.Session] = []
+        let extendedFile = Self.extendedFile(for: file)
+        if let extData = try? Data(contentsOf: extendedFile), extData.count <= 4_000_000,
+           let extSaved = try? JSONDecoder.inbox.decode(AgentInbox.Snapshot.self, from: extData) {
+            sessions.append(contentsOf: extSaved.sessions)
+        }
         if let data = try? Data(contentsOf: file), data.count <= 4_000_000,
            let saved = try? JSONDecoder.inbox.decode(AgentInbox.Snapshot.self, from: data) {
-            loaded = saved
-        } else {
-            loaded = AgentInbox.Snapshot()
+            let existingIDs = Set(sessions.map(\.id))
+            sessions.append(contentsOf: saved.sessions.filter { !existingIDs.contains($0.id) })
         }
+        loaded = AgentInbox.Snapshot(sessions: sessions)
         snapshot = loaded
+    }
+
+    public static func extendedFile(for file: URL) -> URL {
+        let base = file.deletingPathExtension().lastPathComponent
+        let ext = file.pathExtension.isEmpty ? "json" : file.pathExtension
+        return file.deletingLastPathComponent().appendingPathComponent("\(base)-v2.\(ext)")
     }
 
     public static func defaultFile(support: URL = DarvisProfile.supportDirectory) -> URL {
@@ -131,8 +143,19 @@ public actor AgentInboxStore {
     func save() throws {
         let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let data = try JSONEncoder.inbox.encode(saved)
+        let current = saved
+        let legacySnapshot = AgentInbox.Snapshot(sessions: current.sessions.filter { $0.agent != .agy })
+        let extendedSnapshot = AgentInbox.Snapshot(sessions: current.sessions.filter { $0.agent == .agy })
+        let extFile = Self.extendedFile(for: file)
+        if !extendedSnapshot.sessions.isEmpty {
+            let extData = try JSONEncoder.inbox.encode(extendedSnapshot)
+            try ProtectedFile.replace(extFile, with: extData, protectionClass: ProtectedFile.untilFirstUnlock)
+        }
+        let data = try JSONEncoder.inbox.encode(legacySnapshot)
         try ProtectedFile.replace(file, with: data, protectionClass: ProtectedFile.untilFirstUnlock)
+        if extendedSnapshot.sessions.isEmpty, FileManager.default.fileExists(atPath: extFile.path) {
+            try? FileManager.default.removeItem(at: extFile)
+        }
         saveCount += 1
     }
 }
@@ -406,7 +429,8 @@ public final class AgentInboxServer: @unchecked Sendable {
     private func holdDecision(_ request: AgentInbox.AskRequest, now start: Date, wait: TimeInterval, connection: Int32,
                               delivery: inout AgentPermissionDesk.DecisionDelivery?) -> (Int, Data) {
         func reply(_ decision: AgentInbox.Decision, _ handedOut: AgentPermissionDesk.DecisionDelivery?) -> (Int, Data) {
-            (200, (try? JSONEncoder().encode(AgentInbox.AskReply(decision: decision, delivery: handedOut?.wire))) ?? Data())
+            let answer = handedOut.flatMap { desk.answerText(for: $0) }
+            return (200, (try? JSONEncoder().encode(AgentInbox.AskReply(decision: decision, delivery: handedOut?.wire, answer: answer))) ?? Data())
         }
         switch desk.openDecision(request, now: start) {
         case nil: return (503, Data())
