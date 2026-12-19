@@ -19,13 +19,13 @@ func callCanvasTopBarCheck() async throws {
 
     let busy = bar([job(.running, at: 10), job(.running, at: 20, kind: .claude), job(.awaitingApproval, at: 30)])
     try require(busy.stateWord == StatusWord.working, "two running + one approval: 일하는 중, got \(busy.stateWord)")
-    try require(busy.counts == "일꾼 3 · 허용 1", "two running + one approval: 일꾼 3 · 허용 1, got \(busy.counts ?? "nil")")
+    try require(busy.counts == "에이전트 3 · 허용 1", "two running + one approval: 에이전트 3 · 허용 1, got \(busy.counts ?? "nil")")
     try require(busy.canStop, "two running + one approval: 전부 멈춤 enabled")
     try require(busy.chip(now: now) == "일하는 중 · 02:16", "the chip runs from the oldest job, got \(busy.chip(now: now))")
 
     let waiting = bar([job(.awaitingApproval, at: 10)])
     try require(waiting.stateWord == StatusWord.working, "approval only: 일하는 중")
-    try require(waiting.counts == "일꾼 1 · 허용 1", "approval only: 일꾼 1 · 허용 1, got \(waiting.counts ?? "nil")")
+    try require(waiting.counts == "에이전트 1 · 허용 1", "approval only: 에이전트 1 · 허용 1, got \(waiting.counts ?? "nil")")
     try require(waiting.canStop, "approval only: 전부 멈춤 enabled")
     try require(waiting.chip(now: now) != waiting.chip(now: now.addingTimeInterval(1)), "approval only: the elapsed text keeps running")
 
@@ -35,7 +35,7 @@ func callCanvasTopBarCheck() async throws {
 
     let question = bar([job(.awaitingInput, at: 5)])
     try require(question.stateWord == StatusWord.working, "awaiting input: 일하는 중")
-    try require(question.counts == "일꾼 1", "awaiting input: 일꾼 1 with no 허용, got \(question.counts ?? "nil")")
+    try require(question.counts == "에이전트 1", "awaiting input: 에이전트 1 with no 허용, got \(question.counts ?? "nil")")
 
     let idle = bar([job(.completed, at: 5), job(.failed, at: 6), job(.cancelled, at: 7), turn(.completed, at: 8)])
     try require(idle.stateWord == StatusWord.idle && idle.chip(now: now) == "쉬는 중", "nothing counted: 쉬는 중, got \(idle.chip(now: now))")

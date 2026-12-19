@@ -28,7 +28,7 @@ package struct PRLineOfferCard: View {
                 .foregroundStyle(.white.opacity(0.6))
             let id = offer.id
             let primary: DecisionAction? = worker != nil
-                ? DecisionAction(isAfterDone(route) ? "끝나고 보내기" : "일꾼에게 보내기", shortcut: .defaultAction,
+                ? DecisionAction(isAfterDone(route) ? "끝나고 보내기" : "에이전트에게 보내기", shortcut: .defaultAction,
                                  isEnabled: !offer.working) { model.sendPRLine(id) }
                 : canComment ? DecisionAction("PR에 코멘트 달기", isEnabled: !offer.working) { model.commentPRLine(id) } : nil
             DecisionButtons(small: true,
@@ -61,7 +61,7 @@ package struct PRLineOfferCard: View {
     private func destination(_ route: PRLineNote.Route, worker: TaskRecord?) -> String {
         switch route {
         case .worker(_, let afterDone) where worker != nil:
-            return "받을 일꾼 · \(worker!.title) · \(afterDone ? "끝나고 하기" : "지금 끼어들기")"
+            return "받을 에이전트 · \(worker!.title) · \(afterDone ? "끝나고 하기" : "지금 끼어들기")"
         case .shared:
             return PRLineNote.sharedWorkers + (canComment ? " · GitHub에 코멘트로 남길까요?" : "")
         default:

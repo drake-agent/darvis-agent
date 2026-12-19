@@ -27,6 +27,6 @@ public extension TaskKind {
     var codingAgent: CodingAgent? { CodingAgent(self) }
     var isCodingAgent: Bool { codingAgent != nil || self == .acp }
     var agent: CodingAgent { codingAgent ?? .codex }
-    var agentTitle: String { self == .acp ? "ACP 일꾼" : agent.title }
+    var agentTitle: String { self == .acp ? "ACP 에이전트" : agent.title }
     var agentGlyph: String { self == .acp ? "A" : agent.glyph }
 }

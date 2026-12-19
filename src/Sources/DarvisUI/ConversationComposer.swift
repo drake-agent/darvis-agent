@@ -256,6 +256,7 @@ struct ComposerBar: View {
                 .symbolEffect(.variableColor.iterative, isActive: model.isListening && model.answerSpeechTarget == nil)
                 .frame(width: DarvisTarget.minimum, height: DarvisTarget.minimum)
         }
+        .help("누른 채 말하기")
         .disabled(!canListen)
         .accessibilityAddTraits(model.isListening && model.answerSpeechTarget == nil ? .isSelected : [])
     }

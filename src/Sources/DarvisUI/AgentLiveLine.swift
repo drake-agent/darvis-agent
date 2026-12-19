@@ -15,7 +15,7 @@ package enum AgentLiveLine {
             switch self {
             case .always: return "계속 넓게"
             case .brief: return "처음 몇 초만"
-            case .bubble: return "방울만"
+            case .bubble: return "알림만"
             }
         }
 

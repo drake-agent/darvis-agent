@@ -254,6 +254,7 @@ private struct MeetingHUDView: View {
                 }
                 .buttonStyle(.plain)
                 .help("접기")
+                .accessibilityLabel("접기")
             }
 
             if let approval = controller.pendingApproval {

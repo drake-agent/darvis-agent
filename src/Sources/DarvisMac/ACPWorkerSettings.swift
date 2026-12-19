@@ -60,7 +60,7 @@ struct ACPWorkerSettings: View {
                 Text(message).font(.callout).foregroundStyle(DarvisTheme.attention(for: colorScheme))
             }
         } header: {
-            Text("ACP 일꾼")
+            Text("ACP 에이전트")
         } footer: {
             Text("Gemini·Antigravity·OpenCode · 계획·리뷰는 읽기 전용")
         }
@@ -184,7 +184,7 @@ struct ACPWorkerSettings: View {
             try ACPWorkers.save(worker, to: defaults)
             if !keyValue.isEmpty, !ACPWorkerKeys.save(keyValue, for: worker.id) {
                 keyValue = ""
-                message = "키 저장 실패 · 일꾼은 저장됨"
+                message = "키 저장 실패 · 에이전트는 저장됨"
                 return
             }
             if worker.keyVariable == nil, editing?.keyVariable != nil { ACPWorkerKeys.delete(worker.id) }

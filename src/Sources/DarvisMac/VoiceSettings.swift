@@ -69,7 +69,7 @@ import DarvisUI
             toggle("answer_strip", SettingsRowTitle.answerStrip, AnswerStrip.setting),
             toggle("result_card", SettingsRowTitle.resultCard, ResultCard.setting),
             choice("agent_live_line", SettingsRowTitle.agentLiveLine, AgentLiveLine.setting,
-                   AgentLiveLine.Mode.allCases.map { SettingOption($0.rawValue, $0.title) }),
+                   AgentLiveLine.Mode.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .bubble ? ["방울만"] : []) }),
             toggle("worker_chips", SettingsRowTitle.workerChips, WorkerChips.setting),
             toggle("hide_in_fullscreen", SettingsRowTitle.hideInFullscreen, NotchVisibility.hideInFullscreenSetting),
             choice("external_monitor", SettingsRowNames.externalMonitor.spoken, NotchVisibility.externalSetting,

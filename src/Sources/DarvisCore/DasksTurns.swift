@@ -24,6 +24,20 @@ public struct DasksCard: Decodable, Sendable, Equatable, Identifiable {
     public var goal: String? = nil
     public var project: String? = nil
 
+    /// `status` as a person reads it (a canvas card node); a status the board adds later shows as it came.
+    public static func statusWord(_ status: String) -> String {
+        switch status {
+        case "todo": return StatusWord.waiting
+        case "doing": return StatusWord.working
+        case "review": return "리뷰 중"
+        case "done": return StatusWord.done
+        case "cancelled": return "취소됨"
+        case "blocked": return "막힘"
+        case "blocked-on-user": return "결정 필요"
+        default: return status
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, title, status, awaiting, pr, result, body, version, updated, now
         case titleKo = "title_ko", needsUser = "needs_user", needsUserOK = "needs_user_ok", prDraft = "pr_draft", draft

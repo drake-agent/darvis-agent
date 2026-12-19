@@ -234,6 +234,9 @@ func require(_ value: Bool, _ label: String) throws {
             { try await secureFormCheck() },
             { try await chromeBridgeAuthCheck() },
             { try copyLintCheck() },
+            // 일꾼 / 방울 out of visible strings, renamed Settings rows still found, canvas card status in Korean.
+            { try uiWordsCheck() },
+            { try holdToTalkCopyCheck() },
             { try phoneProjectionCheck() },
             { try await hungChildCheck() },
             { try protectedRootCheck() },

@@ -116,7 +116,7 @@ package enum DarvisTheme {
         case .claude:
             return "코딩 작업 · Claude"
         case .acp:
-            return "코딩 작업 · ACP 일꾼"
+            return "코딩 작업 · ACP 에이전트"
         case .launchApp:
             return "앱 열기"
         case .appControl: return "앱 제어"

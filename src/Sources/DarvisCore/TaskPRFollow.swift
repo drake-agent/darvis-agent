@@ -135,10 +135,14 @@ public enum TaskPRFollow {
         return rest.range(of: #"^(?i:https?://)?(?i:www\.)?(?i:github\.com)/[^\s()<>\[\]]+$"#, options: .regularExpression) != nil && links(in: rest).count == 1
     }
 
+    /// Short reasons for a return that did not go, saved with each record and compared when shown; `shownReasons` is
+    /// how the card words them.
     public static let endedReason = "일꾼 끝남"
     public static let refusedByAlex = "거절됨"
     public static let sharedReason = "같은 PR 일꾼 둘"
     public static let lostReason = "일꾼 없음"
+    public static let shownReasons = [endedReason: "에이전트 끝남", refusedByAlex: refusedByAlex,
+                                      sharedReason: "같은 PR 에이전트 둘", lostReason: "에이전트 없음"]
 }
 
 public struct TaskPRFollowSummary: Equatable, Sendable {
@@ -169,8 +173,7 @@ public struct TaskPRFollowSummary: Equatable, Sendable {
         case .queued: state = "보낼 차례"
         case .sent: state = "보냄"
         case .refused(let reason):
-            let short = [TaskPRFollow.endedReason, TaskPRFollow.refusedByAlex, TaskPRFollow.sharedReason, TaskPRFollow.lostReason]
-            state = short.contains(reason) ? "안 보냄 · \(reason)" : "안 보냄"
+            state = TaskPRFollow.shownReasons[reason].map { "안 보냄 · \($0)" } ?? "안 보냄"
         case .cancelled: state = "취소됨"
         case .expired: state = "시간 지남"
         }
