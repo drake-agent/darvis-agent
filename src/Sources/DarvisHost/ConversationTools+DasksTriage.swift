@@ -197,16 +197,18 @@ extension ConversationTools {
                     card: item.card, title: item.title, choiceLabel: item.choiceLabel,
                     status: .recorded(alreadyRecorded: reply == "이미 기록돼 있어요")
                 ))
-            } catch let error as DasksBoardError {
+            } catch {
+                let reason = error.message
+                let loggedOut = error == .notLoggedIn
                 outcomes.append(DasksTriageItemOutcome(
                     card: item.card, title: item.title, choiceLabel: item.choiceLabel,
-                    status: .failed(reason: error.message)
+                    status: .failed(reason: reason)
                 ))
-                if case .notLoggedIn = error {
+                if loggedOut {
                     for rest in pinned.resolution.items.dropFirst(index + 1) {
                         outcomes.append(DasksTriageItemOutcome(
                             card: rest.card, title: rest.title, choiceLabel: rest.choiceLabel,
-                            status: .failed(reason: error.message)
+                            status: .failed(reason: reason)
                         ))
                     }
                     break
