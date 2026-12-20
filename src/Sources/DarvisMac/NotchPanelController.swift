@@ -446,11 +446,9 @@ struct NotchPanelContent: View {
     private var motionReduced: Bool { reduceMotion || forceReduceMotion }
     private var looksFollowMotion: Bool { !motionReduced && controller.choreographyEnabled }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Color.clear.frame(height: NotchStage.topSpacerHeight(minimal: controller.isMinimal, topClearance: controller.headerTop,
-                                                                minimalTopClearance: controller.minimalTopClearance))
-            ZStack {
+    /// The header row with what the small notch shows over it (control bar, speaking row or the miniature).
+    private var headerStack: some View {
+        ZStack {
             DarvisPanelHeader(model: model, expanded: controller.isExpanded,
                               onExpand: { controller.expand() }, onConversation: { controller.showsOverview = false; controller.openConversation() },
                               onCollapse: { controller.collapse() }, onClose: { controller.hide() },
@@ -477,19 +475,32 @@ struct NotchPanelContent: View {
                         .transition(.opacity)
                 }
             }
-            }.frame(height: NotchStage.headerHeight(minimal: controller.isMinimal, shellHeight: controller.size.height,
-                                                  minimalTopClearance: controller.minimalTopClearance, open: controller.headerRowHeight))
-            .modifier(ChoreoBlur(active: looksFollowMotion))
-            .contextMenu { Button("설정…") { controller.showSettings() } }
-            ZStack { page }
-                .animation(NotchStage.pageSwapAnimation(reduced: motionReduced), value: pageKey)
-                .frame(width: pageSize.width, height: pageSize.height)
-                .opacity(looksFollowMotion ? 1 : NotchStage.pageOpacity(expanded: controller.isExpanded))
-                .offset(y: NotchStage.pageOffset(expanded: controller.isExpanded, reduced: motionReduced))
-                .animation(NotchStage.pageAnimation(expanded: controller.isExpanded, reduced: motionReduced), value: controller.isExpanded)
-                .allowsHitTesting(controller.isExpanded)
-                .accessibilityHidden(!controller.isExpanded)
-                .modifier(ChoreoBlur(active: looksFollowMotion, blurs: false, page: true))
+        }.frame(height: NotchStage.headerHeight(minimal: controller.isMinimal, shellHeight: controller.size.height,
+                                              minimalTopClearance: controller.minimalTopClearance, open: controller.headerRowHeight))
+        .modifier(ChoreoBlur(active: looksFollowMotion))
+        .contextMenu { Button("설정…") { controller.showSettings() } }
+    }
+
+    /// The open page under the header; it fades and slides with the shell's progress.
+    private var pageStack: some View {
+        ZStack { page }
+            .animation(NotchStage.pageSwapAnimation(reduced: motionReduced), value: pageKey)
+            .frame(width: pageSize.width, height: pageSize.height)
+            .opacity(looksFollowMotion ? 1 : NotchStage.pageOpacity(expanded: controller.isExpanded))
+            .offset(y: NotchStage.pageOffset(expanded: controller.isExpanded, reduced: motionReduced))
+            .animation(NotchStage.pageAnimation(expanded: controller.isExpanded, reduced: motionReduced), value: controller.isExpanded)
+            .allowsHitTesting(controller.isExpanded)
+            .accessibilityHidden(!controller.isExpanded)
+            .modifier(ChoreoBlur(active: looksFollowMotion, blurs: false, page: true))
+    }
+
+    /// The shell with the header and the page, sized and animated.
+    private var shellStack: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: NotchStage.topSpacerHeight(minimal: controller.isMinimal, topClearance: controller.headerTop,
+                                                                minimalTopClearance: controller.minimalTopClearance))
+            headerStack
+            pageStack
         }
         .modifier(NotchShell(folded: controller.foldedShellSize, open: controller.openShellSize,
                              progress: controller.isExpanded ? 1 : 0, model: model, controller: controller, characterPressedAt: characterPressedAt))
@@ -506,6 +517,11 @@ struct NotchPanelContent: View {
                    value: controller.expandedHeight)
         .animation(motionReduced ? nil : NotchChoreo.pressAnimation(pressed: controller.choreoStage == .press), value: controller.choreoStage)
         .frame(width: controller.expandedSize.width, height: controller.expandedSize.height, alignment: .top)
+    }
+
+    /// The shell with the glow, dictation pill and satellites around it, in the notch's environment.
+    private var decoratedShell: some View {
+        shellStack
         .overlay(alignment: .top) {
             NotchListeningGlow(listening: model.isListening && model.answerSpeechTarget == nil && !controller.isExpanded,
                                width: max(280, controller.size.width * 1.7))
@@ -537,6 +553,10 @@ struct NotchPanelContent: View {
         .environment(\.darvisNotch, true)
         .environment(\.darvisNotchReducedMotion, forceReduceMotion)
         .environment(\.darvisReducedTransparency, CommandLine.arguments.contains("--reduce-transparency"))
+    }
+
+    var body: some View {
+        decoratedShell
         .onChange(of: minimizeIdle) { _, value in controller.setMinimizesWhenIdle(value) }
         .onChange(of: hideFromCapture) { _, _ in controller.applyCaptureVisibility() }
         .onChange(of: model.responsePhase) { _, _ in controller.responsePhaseChanged() }
