@@ -154,10 +154,13 @@ public struct MomentContext: Sendable {
         self.startTimer = startTimer
     }
 
-    /// Calls `fire` once `deadline` has passed. The sleep stays in this task's own body: Swift 6.3.3 debug builds abort
-    /// ("freed pointer was not the last allocation") when the timer task calls an async closure that sleeps.
+    /// Calls `fire` once `deadline` has passed, on a strict zero-leeway dispatch timer: `Task.sleep` overshoots by tens of
+    /// milliseconds, more than the gap between `deadline` and `budget`, and the moment would then be dropped as late.
     public static func startTimer(_ deadline: Duration, fire: @escaping @Sendable () -> Void) {
-        Task.detached { try? await Task.sleep(for: deadline, tolerance: .zero); fire() }
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now() + .nanoseconds(Int(deadline / .nanoseconds(1))), leeway: .nanoseconds(0))
+        timer.setEventHandler { timer.cancel(); fire() }
+        timer.resume()
     }
 
     public func capture(now: Date = Date()) async -> MomentSnapshot? {
