@@ -555,7 +555,8 @@ struct NotchPanelContent: View {
         .environment(\.darvisReducedTransparency, CommandLine.arguments.contains("--reduce-transparency"))
     }
 
-    var body: some View {
+    /// The decorated shell following the settings, the answer and the live line.
+    private var syncedShell: some View {
         decoratedShell
         .onChange(of: minimizeIdle) { _, value in controller.setMinimizesWhenIdle(value) }
         .onChange(of: hideFromCapture) { _, _ in controller.applyCaptureVisibility() }
@@ -569,6 +570,11 @@ struct NotchPanelContent: View {
         .onChange(of: agentLiveMode) { _, _ in controller.syncLiveLine() }
         .onChange(of: barTaskKey) { _, _ in controller.syncBar() }
         .onAppear { controller.syncLiveLine() }
+    }
+
+    /// The synced shell following decisions and approvals.
+    private var decidingShell: some View {
+        syncedShell
         .onChange(of: model.hasPendingDecision) { _, _ in
             controller.refreshContentSize()
             controller.syncApprovalAlert()
@@ -581,6 +587,10 @@ struct NotchPanelContent: View {
         .onChange(of: DarvisApprovalAlert.pendingTask(in: model)?.pendingApproval?.id) { _, _ in controller.syncApprovalAlert() }
         .onChange(of: model.decidingTaskID) { _, _ in controller.syncApprovalAlert() }
         .onChange(of: model.showSettings) { _, _ in controller.syncApprovalAlert() }
+    }
+
+    var body: some View {
+        decidingShell
         .onChange(of: model.showCodexPrompt) { _, visible in
             if visible { controller.showsOverview = false }
             if visible && controller.isVisible { controller.expand() }
