@@ -144,14 +144,20 @@ public struct MomentContext: Sendable {
     let budget: Duration
     let enabled: @Sendable () -> Bool
     let ownBundleID: String?
-    let sleep: @Sendable (Duration) async -> Void
+    let startTimer: @Sendable (Duration, @escaping @Sendable () -> Void) -> Void
 
     public init(probes: any MomentProbing, deadline: Duration = MomentContext.deadline, budget: Duration = MomentContext.budget,
                 ownBundleID: String? = Bundle.main.bundleIdentifier,
                 enabled: @escaping @Sendable () -> Bool = { MomentContext.isEnabled() },
-                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0, tolerance: .zero) }) {
+                startTimer: @escaping @Sendable (Duration, @escaping @Sendable () -> Void) -> Void = MomentContext.startTimer) {
         self.probes = probes; self.deadline = deadline; self.budget = budget; self.enabled = enabled; self.ownBundleID = ownBundleID
-        self.sleep = sleep
+        self.startTimer = startTimer
+    }
+
+    /// Calls `fire` once `deadline` has passed. The sleep stays in this task's own body: Swift 6.3.3 debug builds abort
+    /// ("freed pointer was not the last allocation") when the timer task calls an async closure that sleeps.
+    public static func startTimer(_ deadline: Duration, fire: @escaping @Sendable () -> Void) {
+        Task.detached { try? await Task.sleep(for: deadline, tolerance: .zero); fire() }
     }
 
     public func capture(now: Date = Date()) async -> MomentSnapshot? {
@@ -188,7 +194,7 @@ public struct MomentContext: Sendable {
             let event = await probes.nextEvent(within: MomentContext.eventWindow)
             box.set { $0.event = event; $0.answered.insert("nextEvent") }
         }
-        await box.wait(for: deadline, sleep: sleep)
+        await box.wait(for: deadline, startTimer: startTimer)
         var result = box.freeze()
         result.elapsedMilliseconds = Int(((clock.now - started) / .milliseconds(1)).rounded())
         return result
@@ -294,7 +300,7 @@ private final class MomentCollector: @unchecked Sendable {
         waiting?.resume()
     }
 
-    func wait(for deadline: Duration, sleep: @escaping @Sendable (Duration) async -> Void) async {
+    func wait(for deadline: Duration, startTimer: @Sendable (Duration, @escaping @Sendable () -> Void) -> Void) async {
         await withCheckedContinuation { (waiting: CheckedContinuation<Void, Never>) in
             let ready = lock.withLock { () -> Bool in
                 if value.answered == Self.all { return true }
@@ -302,8 +308,7 @@ private final class MomentCollector: @unchecked Sendable {
                 return false
             }
             if ready { waiting.resume(); return }
-            Task.detached { [weak self] in
-                await sleep(deadline)
+            startTimer(deadline) { [weak self] in
                 guard let self else { return }
                 let late: CheckedContinuation<Void, Never>? = self.lock.withLock {
                     let pending = self.continuation
