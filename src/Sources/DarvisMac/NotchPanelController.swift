@@ -447,6 +447,40 @@ struct NotchPanelContent: View {
     private var looksFollowMotion: Bool { !motionReduced && controller.choreographyEnabled }
 
     var body: some View {
+        approvalSyncedShell
+        .onChange(of: model.showCodexPrompt) { _, visible in
+            if visible { controller.showsOverview = false }
+            if visible && controller.isVisible { controller.expand() }
+            else { controller.refreshContentSize() }
+        }
+        .onChange(of: model.showWorkPlan) { _, visible in
+            if visible { controller.showsOverview = false }
+            if visible && controller.isVisible { controller.expand() }
+            else { controller.refreshContentSize() }
+        }
+        .onChange(of: model.showSettings) { _, visible in
+            if visible && controller.isVisible { controller.showSettings() }
+            else { controller.refreshContentSize() }
+        }
+    }
+
+    private var approvalSyncedShell: some View {
+        liveSyncedShell
+        .onChange(of: model.hasPendingDecision) { _, _ in
+            controller.refreshContentSize()
+            controller.syncApprovalAlert()
+            controller.offerDecisionAutoPeek()
+        }
+        .onChange(of: agentAskIDs) { _, _ in
+            controller.syncBar()
+            controller.offerDecisionAutoPeek()
+        }
+        .onChange(of: pendingApprovalID) { _, _ in controller.syncApprovalAlert() }
+        .onChange(of: model.decidingTaskID) { _, _ in controller.syncApprovalAlert() }
+        .onChange(of: model.showSettings) { _, _ in controller.syncApprovalAlert() }
+    }
+
+    private var liveSyncedShell: some View {
         panelShell
         .onChange(of: minimizeIdle) { _, value in controller.setMinimizesWhenIdle(value) }
         .onChange(of: hideFromCapture) { _, _ in controller.applyCaptureVisibility() }
@@ -460,34 +494,11 @@ struct NotchPanelContent: View {
         .onChange(of: agentLiveMode) { _, _ in controller.syncLiveLine() }
         .onChange(of: barTaskKey) { _, _ in controller.syncBar() }
         .onAppear { controller.syncLiveLine() }
-        .onChange(of: model.hasPendingDecision) { _, _ in
-            controller.refreshContentSize()
-            controller.syncApprovalAlert()
-            controller.offerDecisionAutoPeek()
-        }
-        .onChange(of: AgentInboxModel.shared.asks.map(\.id)) { _, _ in
-            controller.syncBar()
-            controller.offerDecisionAutoPeek()
-        }
-        .onChange(of: DarvisApprovalAlert.pendingTask(in: model)?.pendingApproval?.id) { _, _ in controller.syncApprovalAlert() }
-        .onChange(of: model.decidingTaskID) { _, _ in controller.syncApprovalAlert() }
-        .onChange(of: model.showSettings) { _, _ in controller.syncApprovalAlert() }
-        .onChange(of: model.showCodexPrompt) { _, visible in
-            if visible { controller.showsOverview = false }
-            if visible && controller.isVisible { controller.expand() }
-            else { controller.refreshContentSize() }
-        }
-        .onChange(of: model.showWorkPlan) { _, visible in
-            if visible { controller.showsOverview = false }
-            if visible && controller.isVisible { controller.expand() }
-            else { controller.refreshContentSize() }
-        }
-
-        .onChange(of: model.showSettings) { _, visible in
-            if visible && controller.isVisible { controller.showSettings() }
-            else { controller.refreshContentSize() }
-        }
     }
+
+    private var agentAskIDs: [String] { AgentInboxModel.shared.asks.map(\.id) }
+
+    private var pendingApprovalID: UUID? { DarvisApprovalAlert.pendingTask(in: model)?.pendingApproval?.id }
 
     private var expandedHeightAnimation: Animation? {
         motionReduced || !model.draft.isEmpty || model.responsePhase == .thinking ? nil : .easeOut(duration: 0.22)
@@ -501,7 +512,7 @@ struct NotchPanelContent: View {
         motionReduced ? nil : .easeOut(duration: 0.18)
     }
 
-    private var panelShell: some View {
+    private var animatedStack: some View {
         panelStack
         .modifier(NotchShell(folded: controller.foldedShellSize, open: controller.openShellSize,
                              progress: controller.isExpanded ? 1 : 0, model: model, controller: controller, characterPressedAt: characterPressedAt))
@@ -517,9 +528,15 @@ struct NotchPanelContent: View {
         .animation(expandedHeightAnimation, value: controller.expandedHeight)
         .animation(choreoPressAnimation, value: controller.choreoStage)
         .frame(width: controller.expandedSize.width, height: controller.expandedSize.height, alignment: .top)
+    }
+
+    private var listeningGlowWidth: CGFloat { max(280, controller.size.width * 1.7) }
+
+    private var panelShell: some View {
+        animatedStack
         .overlay(alignment: .top) {
             NotchListeningGlow(listening: model.isListening && model.answerSpeechTarget == nil && !controller.isExpanded,
-                               width: max(280, controller.size.width * 1.7))
+                               width: listeningGlowWidth)
                 .offset(y: controller.size.height)
         }
         .overlay(alignment: .top) {
