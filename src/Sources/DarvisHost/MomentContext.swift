@@ -149,7 +149,7 @@ public struct MomentContext: Sendable {
     public init(probes: any MomentProbing, deadline: Duration = MomentContext.deadline, budget: Duration = MomentContext.budget,
                 ownBundleID: String? = Bundle.main.bundleIdentifier,
                 enabled: @escaping @Sendable () -> Bool = { MomentContext.isEnabled() },
-                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+                sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0, tolerance: .zero) }) {
         self.probes = probes; self.deadline = deadline; self.budget = budget; self.enabled = enabled; self.ownBundleID = ownBundleID
         self.sleep = sleep
     }

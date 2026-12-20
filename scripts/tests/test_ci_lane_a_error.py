@@ -86,7 +86,7 @@ class LaneAErrorTest(unittest.TestCase):
         lines and the summary entries."""
         ci = CI_YML.read_text().splitlines()
         start = ci.index('          failed=""')
-        end = next(i for i in range(start, len(ci)) if 'wait "$lane_c"' in ci[i])
+        end = next(i for i in range(start, len(ci)) if 'cat "$lanes/c.log"' in ci[i])
         block = "\n".join(line[10:] for line in ci[start:end])
         with tempfile.TemporaryDirectory(prefix="ci-lane-a-block-") as tmp:
             lanes = Path(tmp)
@@ -95,7 +95,7 @@ class LaneAErrorTest(unittest.TestCase):
             (lanes / "b.log").write_text("::error::mode failed: --call-stop (rc=1)\n" if rc_b else "")
             (lanes / "out-b").mkdir()
             (lanes / "out-b/reading-focus.log").write_text("DARVIS_READING_FOCUS_RULES_OK\n")
-            script = (f"set +e -uo pipefail\nlanes={lanes}\ntrue & lane_a=$!\n(exit {rc_b}) & lane_b=$!\n"
+            script = (f"set +e -uo pipefail\nlanes={lanes}\nrc_b={rc_b}\n"
                       f"{block}\necho \"SUMMARY:$failed\"\n")
             out = subprocess.run(["bash", "-c", script], cwd=cwd, capture_output=True, text=True).stdout
         return out.splitlines()

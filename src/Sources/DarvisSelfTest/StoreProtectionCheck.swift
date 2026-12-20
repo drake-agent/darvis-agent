@@ -42,10 +42,10 @@ extension SelfTest {
         let file = directory.appendingPathComponent("tasks.json")
         try require(try recordThree(in: directory, permissions: 0o600) == 0o600, "tasks.json is readable by the owner only")
         try require(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["tasks.json"], "TaskStore leaves no temporary file")
-        if let protection = protectionClass(file), protection != 0 {
-            try require(protection == ProtectedFile.completeUnlessOpen, "tasks.json keeps protection class B (complete unless open)")
+        if try volumeHasDataProtection(root) {
+            try require(protectionClass(file) == ProtectedFile.completeUnlessOpen, "tasks.json keeps protection class B (complete unless open)")
         } else {
-            print("SKIP: this volume has no data protection classes")
+            print("SKIP: store-protection: volume has no data protection")
         }
         print("STORE_PROTECTION_OK")
     }

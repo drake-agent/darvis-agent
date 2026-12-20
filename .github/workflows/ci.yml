@@ -98,6 +98,11 @@ jobs:
           lanes="$RUNNER_TEMP/selftest-lanes"
           rm -rf "$lanes"; mkdir -p "$lanes"
 
+          # Lanes run one after another, each with one worker per core: the checks' own timeouts assume a free core.
+          workers="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+          [ "$workers" -lt 2 ] && workers=2
+          echo "Selftest workers per lane: $workers (hw.ncpu)"
+
           make_bin() {
             local dst="$real_dir/darvis-selftest-lane-$1"
             rm -f "$dst"
@@ -106,7 +111,7 @@ jobs:
           }
 
           (
-            shards=6
+            shards="$workers"
             pids=()
             for s in $(seq 1 "$shards"); do
               bin_a="$(make_bin "a$s")" || { echo 1 > "$lanes/a.rc"; exit 1; }
@@ -144,8 +149,7 @@ jobs:
               fi
             done
             echo "$rc_final" > "$lanes/a.rc"
-          ) &
-          lane_a=$!
+          )
 
           run_lane_parallel() {
             local tag="$1" workers="$2" home_base="$3" outs="$4" use_home="$5"
@@ -207,8 +211,7 @@ jobs:
 
           pins=(--task-migration --task-store-archive --task-store-archive-regress
                 --store-read-failure --migration-preparation --migration-drain --store-protection)
-          ( run_lane_parallel c 2 "$lanes/home-c" "$lanes/out-c" 0 "${pins[@]}" > "$lanes/c.log" 2>&1 ) &
-          lane_c=$!
+          ( run_lane_parallel c "$workers" "$lanes/home-c" "$lanes/out-c" 0 "${pins[@]}" > "$lanes/c.log" 2>&1 ); rc_c=$?
 
           lane_b_modes=(
             --call-stop --call-visible --call-intake --call-turn-taking --call-jobs --call-results --call-speech --call-wrapup
@@ -242,12 +245,9 @@ jobs:
             --text-grab --text-grab-history-damage --thought-memo --trace-branch --trace-timeline --user-profile --vm-faults
             --voice-settings --work-draft --work-plan --work-plan-text --decision-tray --canvas-deliverable --canvas-browser --meeting-copilot --instant-orchestrator
           )
-          ( run_lane_parallel b 4 "$lanes/home-b" "$lanes/out-b" 1 "${lane_b_modes[@]}" > "$lanes/b.log" 2>&1 ) &
-          lane_b=$!
-          ( run_lane_parallel d 3 "$lanes/home-d" "$lanes/out-d" 1 "${lane_d_modes[@]}" > "$lanes/d.log" 2>&1 ) &
-          lane_d=$!
-          ( run_lane_parallel e 4 "$lanes/home-e" "$lanes/out-e" 1 "${lane_e_modes[@]}" > "$lanes/e.log" 2>&1 ) &
-          lane_e=$!
+          ( run_lane_parallel b "$workers" "$lanes/home-b" "$lanes/out-b" 1 "${lane_b_modes[@]}" > "$lanes/b.log" 2>&1 ); rc_b=$?
+          ( run_lane_parallel d "$workers" "$lanes/home-d" "$lanes/out-d" 1 "${lane_d_modes[@]}" > "$lanes/d.log" 2>&1 ); rc_d=$?
+          ( run_lane_parallel e "$workers" "$lanes/home-e" "$lanes/out-e" 1 "${lane_e_modes[@]}" > "$lanes/e.log" 2>&1 ); rc_e=$?
 
           run_python() {
             local root="$1"; shift
@@ -289,11 +289,9 @@ jobs:
             [ "$all_ok" -eq 1 ] && [ "$passed" -eq "$total" ]
           }
           python_suites=("scripts/tests -t ." scripts/eve/tests)
-          ( run_python "$lanes/python" "${python_suites[@]}" > "$lanes/f.log" 2>&1 ) &
-          lane_f=$!
+          ( run_python "$lanes/python" "${python_suites[@]}" > "$lanes/f.log" 2>&1 ); rc_f=$?
 
           failed=""
-          wait "$lane_a" || true
           rc_a="$(cat "$lanes/a.rc" 2>/dev/null || true)"
           if [ "$rc_a" != 0 ]; then
             /usr/bin/python3 -B scripts/ci-lane-a-error.py "$lanes/a.log" "$rc_a" 2>/dev/null || {
@@ -305,23 +303,18 @@ jobs:
           cat "$lanes/a.log"
           echo "::endgroup::"
 
-          wait "$lane_b"; rc_b=$?
           cat "$lanes/b.log"
           if [ "$rc_b" != 0 ]; then failed="$failed lane-b(rc=$rc_b)"; fi
           grep -qx DARVIS_READING_FOCUS_RULES_OK "$lanes/out-b/reading-focus.log" || failed="$failed --reading-focus(marker)"
           if [ "$rc_a" != 0 ]; then failed="$failed default(rc=${rc_a:-none})"; fi
 
-          wait "$lane_c"; rc_c=$?
           cat "$lanes/c.log"
           if [ "$rc_c" != 0 ]; then failed="$failed pins(rc=$rc_c)"; fi
 
-          wait "$lane_d"; rc_d=$?
           cat "$lanes/d.log"
           if [ "$rc_d" != 0 ]; then failed="$failed lane-d(rc=$rc_d)"; fi
-          wait "$lane_e"; rc_e=$?
           cat "$lanes/e.log"
           if [ "$rc_e" != 0 ]; then failed="$failed lane-e(rc=$rc_e)"; fi
-          wait "$lane_f"; rc_f=$?
           cat "$lanes/f.log"
           if [ "$rc_f" != 0 ]; then failed="$failed python(rc=$rc_f)"; fi
           if [ -n "$failed" ]; then echo "::error::selftests failed:$failed"; exit 1; fi
