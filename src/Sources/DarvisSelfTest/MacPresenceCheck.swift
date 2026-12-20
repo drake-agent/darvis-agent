@@ -14,30 +14,14 @@ private final class ProbeLog: @unchecked Sendable {
 private final class ProbeReturns: @unchecked Sendable {
     private let lock = NSLock()
     private var returned: Set<String> = []
-    private var waiting: [CheckedContinuation<Void, Never>] = []
     private static let fast: Set<String> = ["focus", "clipboard"]
-    func mark(_ probe: String) {
-        let ready: [CheckedContinuation<Void, Never>] = lock.withLock {
-            returned.insert(probe)
-            guard returned.isSuperset(of: Self.fast) else { return [] }
-            defer { waiting = [] }
-            return waiting
-        }
-        ready.forEach { $0.resume() }
-    }
+    func mark(_ probe: String) { _ = lock.withLock { returned.insert(probe) } }
     func has(_ probe: String) -> Bool { lock.withLock { returned.contains(probe) } }
     private var asked: [Duration] = []
     func waited(_ deadline: Duration) { lock.withLock { asked.append(deadline) } }
     var deadlines: [Duration] { lock.withLock { asked } }
     func fastAnswered() async {
-        await withCheckedContinuation { (next: CheckedContinuation<Void, Never>) in
-            let ready = lock.withLock { () -> Bool in
-                if returned.isSuperset(of: Self.fast) { return true }
-                waiting.append(next)
-                return false
-            }
-            if ready { next.resume() }
-        }
+        while !lock.withLock({ returned.isSuperset(of: Self.fast) }) { try? await Task.sleep(for: .milliseconds(1)) }
     }
 }
 
