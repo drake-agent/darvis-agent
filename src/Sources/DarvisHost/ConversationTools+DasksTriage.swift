@@ -190,15 +190,15 @@ extension ConversationTools {
                 break
             }
             var loggedOutReason: String?
-            do {
-                let reply = try await client.record(item.tap)
+            switch await Self.recordTriageTap(item.tap, on: client) {
+            case .success(let reply):
                 answered.record(item.answerKey)
                 recordedKeys.append(item.answerKey)
                 outcomes.append(DasksTriageItemOutcome(
                     card: item.card, title: item.title, choiceLabel: item.choiceLabel,
                     status: .recorded(alreadyRecorded: reply == "이미 기록돼 있어요")
                 ))
-            } catch let error as DasksBoardError {
+            case .failure(let error):
                 let reason = error.message
                 outcomes.append(DasksTriageItemOutcome(
                     card: item.card, title: item.title, choiceLabel: item.choiceLabel,
@@ -226,5 +226,14 @@ extension ConversationTools {
         let report = batchOutcome.report
         IrreversibleGate.noteSaid(approved.id, line: report, id: batchOutcome.recordedIDs)
         return report
+    }
+
+    /// One board write as a value, so the batch loop never catches a typed error (Swift 6.3.3 SILGen crashes on that).
+    private static func recordTriageTap(_ tap: DasksTap, on client: DasksBoardClient) async -> Result<String, DasksBoardError> {
+        do throws(DasksBoardError) {
+            return .success(try await client.record(tap))
+        } catch {
+            return .failure(error)
+        }
     }
 }
