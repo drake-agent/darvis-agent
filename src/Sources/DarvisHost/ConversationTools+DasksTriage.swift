@@ -189,6 +189,7 @@ extension ConversationTools {
                 }
                 break
             }
+            var loggedOutReason: String?
             do {
                 let reply = try await client.record(item.tap)
                 answered.record(item.answerKey)
@@ -198,19 +199,21 @@ extension ConversationTools {
                     status: .recorded(alreadyRecorded: reply == "이미 기록돼 있어요")
                 ))
             } catch let error as DasksBoardError {
+                let reason = error.message
                 outcomes.append(DasksTriageItemOutcome(
                     card: item.card, title: item.title, choiceLabel: item.choiceLabel,
-                    status: .failed(reason: error.message)
+                    status: .failed(reason: reason)
                 ))
-                if case .notLoggedIn = error {
-                    for rest in pinned.resolution.items.dropFirst(index + 1) {
-                        outcomes.append(DasksTriageItemOutcome(
-                            card: rest.card, title: rest.title, choiceLabel: rest.choiceLabel,
-                            status: .failed(reason: error.message)
-                        ))
-                    }
-                    break
+                if error == .notLoggedIn { loggedOutReason = reason }
+            }
+            if let loggedOutReason {
+                for rest in pinned.resolution.items.dropFirst(index + 1) {
+                    outcomes.append(DasksTriageItemOutcome(
+                        card: rest.card, title: rest.title, choiceLabel: rest.choiceLabel,
+                        status: .failed(reason: loggedOutReason)
+                    ))
                 }
+                break
             }
         }
         if !recordedKeys.isEmpty, let sync = onDasksBoardWrite {
