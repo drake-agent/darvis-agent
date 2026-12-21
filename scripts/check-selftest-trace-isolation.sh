@@ -20,7 +20,10 @@ done
 real="$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")" || { echo "FAIL: cannot resolve $bin"; rm -rf "$root"; exit 2; }
 real_dir="$(dirname "$real")"
 
-SHARDS=4
+# One shard per core (2 to 4), and the three groups below run one after another: the checks' own timeouts assume a free core.
+SHARDS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+[ "$SHARDS" -lt 2 ] && SHARDS=2
+[ "$SHARDS" -gt 4 ] && SHARDS=4
 B_LANES=2
 lane_links=()
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
@@ -242,16 +245,23 @@ if [ "$guard_ok" -ne 1 ]; then
 fi
 
 lanes_t0="$(date +%s)"
+lanes_ok=1
+wait_group() {
+  local pid
+  for pid in "${lane_pids[@]}"; do wait "$pid" || lanes_ok=0; done
+  lane_pids=()
+}
 for s in $(seq 1 "$SHARDS"); do
   run_shard "a$s" "$root/home-a$s" "$real_dir/darvis-selftest-trace-a$s" default "$s/$SHARDS" & lane_pids+=($!)
+done
+wait_group
+for s in $(seq 1 "$SHARDS"); do
   run_shard "c$s" "$root/home-c$s" "$real_dir/darvis-selftest-trace-c$s" --spec-unknown-flag "$s/$SHARDS" & lane_pids+=($!)
 done
+wait_group
 lane b1 "$root/home-b1" "$real_dir/darvis-selftest-trace-b1" "${lane_b1[@]}" & lane_pids+=($!)
 lane b2 "$root/home-b2" "$real_dir/darvis-selftest-trace-b2" "${lane_b2[@]}" & lane_pids+=($!)
-
-lanes_ok=1
-for pid in "${lane_pids[@]}"; do wait "$pid" || lanes_ok=0; done
-lane_pids=()
+wait_group
 echo "lanes took $(($(date +%s) - lanes_t0))s"
 
 aggregate_shards() {
