@@ -447,50 +447,73 @@ struct NotchPanelContent: View {
     private var looksFollowMotion: Bool { !motionReduced && controller.choreographyEnabled }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Color.clear.frame(height: NotchStage.topSpacerHeight(minimal: controller.isMinimal, topClearance: controller.headerTop,
-                                                                minimalTopClearance: controller.minimalTopClearance))
-            ZStack {
-            DarvisPanelHeader(model: model, expanded: controller.isExpanded,
-                              onExpand: { controller.expand() }, onConversation: { controller.showsOverview = false; controller.openConversation() },
-                              onCollapse: { controller.collapse() }, onClose: { controller.hide() },
-                              onCharacterPress: { characterPressedAt = Date() },
-                              rowHeight: controller.headerRowHeight, titleMaxWidth: controller.headerTitleMaxWidth,
-                              onDetach: controller.conversationPageShown && !controller.showsOverview ? { controller.detach() } : nil,
-                              showingOverview: controller.showsOverview,
-                              overviewHasWaiting: NotchFoldedWaitingDot.snapshot(model: model).hasWaiting,
-                              onToggleOverview: { controller.toggleOverview() })
-                .opacity(NotchStage.headerOpacity(minimal: controller.isMinimal))
-                .allowsHitTesting(!controller.isMinimal)
-                .accessibilityHidden(controller.isMinimal)
-                .animation(NotchStage.headerAnimation(expanded: controller.isExpanded, reduced: motionReduced), value: controller.isMinimal)
-            if controller.isMinimal {
-                if let bar = controller.shownBar {
-                    NotchControlBar(bar: bar, controller: controller, reduceMotion: motionReduced)
-                        .id(bar.taskID)
-                        .transition(DarvisNotchMotion.swap(reduceMotion: motionReduced))
-                } else if controller.showsSpeakRow {
-                    NotchSpeakingRow(model: model, controller: controller)
-                        .transition(DarvisNotchMotion.swap(reduceMotion: motionReduced))
-                } else {
-                    miniatureButton
-                        .transition(.opacity)
-                }
-            }
-            }.frame(height: NotchStage.headerHeight(minimal: controller.isMinimal, shellHeight: controller.size.height,
-                                                  minimalTopClearance: controller.minimalTopClearance, open: controller.headerRowHeight))
-            .modifier(ChoreoBlur(active: looksFollowMotion))
-            .contextMenu { Button("설정…") { controller.showSettings() } }
-            ZStack { page }
-                .animation(NotchStage.pageSwapAnimation(reduced: motionReduced), value: pageKey)
-                .frame(width: pageSize.width, height: pageSize.height)
-                .opacity(looksFollowMotion ? 1 : NotchStage.pageOpacity(expanded: controller.isExpanded))
-                .offset(y: NotchStage.pageOffset(expanded: controller.isExpanded, reduced: motionReduced))
-                .animation(NotchStage.pageAnimation(expanded: controller.isExpanded, reduced: motionReduced), value: controller.isExpanded)
-                .allowsHitTesting(controller.isExpanded)
-                .accessibilityHidden(!controller.isExpanded)
-                .modifier(ChoreoBlur(active: looksFollowMotion, blurs: false, page: true))
+        approvalSyncedShell
+        .onChange(of: model.showCodexPrompt) { _, visible in
+            if visible { controller.showsOverview = false }
+            if visible && controller.isVisible { controller.expand() }
+            else { controller.refreshContentSize() }
         }
+        .onChange(of: model.showWorkPlan) { _, visible in
+            if visible { controller.showsOverview = false }
+            if visible && controller.isVisible { controller.expand() }
+            else { controller.refreshContentSize() }
+        }
+        .onChange(of: model.showSettings) { _, visible in
+            if visible && controller.isVisible { controller.showSettings() }
+            else { controller.refreshContentSize() }
+        }
+    }
+
+    private var approvalSyncedShell: some View {
+        liveSyncedShell
+        .onChange(of: model.hasPendingDecision) { _, _ in
+            controller.refreshContentSize()
+            controller.syncApprovalAlert()
+            controller.offerDecisionAutoPeek()
+        }
+        .onChange(of: agentAskIDs) { _, _ in
+            controller.syncBar()
+            controller.offerDecisionAutoPeek()
+        }
+        .onChange(of: pendingApprovalID) { _, _ in controller.syncApprovalAlert() }
+        .onChange(of: model.decidingTaskID) { _, _ in controller.syncApprovalAlert() }
+        .onChange(of: model.showSettings) { _, _ in controller.syncApprovalAlert() }
+    }
+
+    private var liveSyncedShell: some View {
+        panelShell
+        .onChange(of: minimizeIdle) { _, value in controller.setMinimizesWhenIdle(value) }
+        .onChange(of: hideFromCapture) { _, _ in controller.applyCaptureVisibility() }
+        .onChange(of: model.responsePhase) { _, _ in controller.responsePhaseChanged() }
+        .onChange(of: model.isSpeaking) { _, _ in controller.speakingChanged() }
+        .onChange(of: model.characterState) { old, _ in controller.breathe(from: old) }
+        .onChange(of: lastFinishedAt) { _, _ in
+            controller.offerAnswerStrip()
+        }
+        .onChange(of: liveKey) { _, _ in controller.syncLiveLine() }
+        .onChange(of: agentLiveMode) { _, _ in controller.syncLiveLine() }
+        .onChange(of: barTaskKey) { _, _ in controller.syncBar() }
+        .onAppear { controller.syncLiveLine() }
+    }
+
+    private var agentAskIDs: [String] { AgentInboxModel.shared.asks.map(\.id) }
+
+    private var pendingApprovalID: UUID? { DarvisApprovalAlert.pendingTask(in: model)?.pendingApproval?.id }
+
+    private var expandedHeightAnimation: Animation? {
+        motionReduced || !model.draft.isEmpty || model.responsePhase == .thinking ? nil : .easeOut(duration: 0.22)
+    }
+
+    private var choreoPressAnimation: Animation? {
+        motionReduced ? nil : NotchChoreo.pressAnimation(pressed: controller.choreoStage == .press)
+    }
+
+    private var dictationAnimation: Animation? {
+        motionReduced ? nil : .easeOut(duration: 0.18)
+    }
+
+    private var animatedStack: some View {
+        panelStack
         .modifier(NotchShell(folded: controller.foldedShellSize, open: controller.openShellSize,
                              progress: controller.isExpanded ? 1 : 0, model: model, controller: controller, characterPressedAt: characterPressedAt))
         .animation(NotchStage.shellResizeAnimation(.expansion(expanded: controller.isExpanded), reduced: motionReduced),
@@ -502,13 +525,18 @@ struct NotchPanelContent: View {
         .animation(liveAnimation, value: controller.shownLive)
         .animation(barAnimation, value: controller.bar)
         .animation(speakRowAnimation, value: controller.showsSpeakRow)
-        .animation(motionReduced || !model.draft.isEmpty || model.responsePhase == .thinking ? nil : .easeOut(duration: 0.22),
-                   value: controller.expandedHeight)
-        .animation(motionReduced ? nil : NotchChoreo.pressAnimation(pressed: controller.choreoStage == .press), value: controller.choreoStage)
+        .animation(expandedHeightAnimation, value: controller.expandedHeight)
+        .animation(choreoPressAnimation, value: controller.choreoStage)
         .frame(width: controller.expandedSize.width, height: controller.expandedSize.height, alignment: .top)
+    }
+
+    private var listeningGlowWidth: CGFloat { max(280, controller.size.width * 1.7) }
+
+    private var panelShell: some View {
+        animatedStack
         .overlay(alignment: .top) {
             NotchListeningGlow(listening: model.isListening && model.answerSpeechTarget == nil && !controller.isExpanded,
-                               width: max(280, controller.size.width * 1.7))
+                               width: listeningGlowWidth)
                 .offset(y: controller.size.height)
         }
         .overlay(alignment: .top) {
@@ -519,7 +547,7 @@ struct NotchPanelContent: View {
             }
             .darvisPadding(.horizontal, .regular)
             .offset(y: controller.size.height + 8)
-            .animation(motionReduced ? nil : .easeOut(duration: 0.18), value: model.liveDictation == nil)
+            .animation(dictationAnimation, value: model.liveDictation == nil)
         }
         .overlay(alignment: .topLeading) {
             NotchSatellites(model: model, controller: controller, reduceMotion: motionReduced)
@@ -537,45 +565,57 @@ struct NotchPanelContent: View {
         .environment(\.darvisNotch, true)
         .environment(\.darvisNotchReducedMotion, forceReduceMotion)
         .environment(\.darvisReducedTransparency, CommandLine.arguments.contains("--reduce-transparency"))
-        .onChange(of: minimizeIdle) { _, value in controller.setMinimizesWhenIdle(value) }
-        .onChange(of: hideFromCapture) { _, _ in controller.applyCaptureVisibility() }
-        .onChange(of: model.responsePhase) { _, _ in controller.responsePhaseChanged() }
-        .onChange(of: model.isSpeaking) { _, _ in controller.speakingChanged() }
-        .onChange(of: model.characterState) { old, _ in controller.breathe(from: old) }
-        .onChange(of: lastFinishedAt) { _, _ in
-            controller.offerAnswerStrip()
-        }
-        .onChange(of: liveKey) { _, _ in controller.syncLiveLine() }
-        .onChange(of: agentLiveMode) { _, _ in controller.syncLiveLine() }
-        .onChange(of: barTaskKey) { _, _ in controller.syncBar() }
-        .onAppear { controller.syncLiveLine() }
-        .onChange(of: model.hasPendingDecision) { _, _ in
-            controller.refreshContentSize()
-            controller.syncApprovalAlert()
-            controller.offerDecisionAutoPeek()
-        }
-        .onChange(of: AgentInboxModel.shared.asks.map(\.id)) { _, _ in
-            controller.syncBar()
-            controller.offerDecisionAutoPeek()
-        }
-        .onChange(of: DarvisApprovalAlert.pendingTask(in: model)?.pendingApproval?.id) { _, _ in controller.syncApprovalAlert() }
-        .onChange(of: model.decidingTaskID) { _, _ in controller.syncApprovalAlert() }
-        .onChange(of: model.showSettings) { _, _ in controller.syncApprovalAlert() }
-        .onChange(of: model.showCodexPrompt) { _, visible in
-            if visible { controller.showsOverview = false }
-            if visible && controller.isVisible { controller.expand() }
-            else { controller.refreshContentSize() }
-        }
-        .onChange(of: model.showWorkPlan) { _, visible in
-            if visible { controller.showsOverview = false }
-            if visible && controller.isVisible { controller.expand() }
-            else { controller.refreshContentSize() }
-        }
+    }
 
-        .onChange(of: model.showSettings) { _, visible in
-            if visible && controller.isVisible { controller.showSettings() }
-            else { controller.refreshContentSize() }
+    private var panelStack: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: NotchStage.topSpacerHeight(minimal: controller.isMinimal, topClearance: controller.headerTop,
+                                                                minimalTopClearance: controller.minimalTopClearance))
+            header
+            ZStack { page }
+                .animation(NotchStage.pageSwapAnimation(reduced: motionReduced), value: pageKey)
+                .frame(width: pageSize.width, height: pageSize.height)
+                .opacity(looksFollowMotion ? 1 : NotchStage.pageOpacity(expanded: controller.isExpanded))
+                .offset(y: NotchStage.pageOffset(expanded: controller.isExpanded, reduced: motionReduced))
+                .animation(NotchStage.pageAnimation(expanded: controller.isExpanded, reduced: motionReduced), value: controller.isExpanded)
+                .allowsHitTesting(controller.isExpanded)
+                .accessibilityHidden(!controller.isExpanded)
+                .modifier(ChoreoBlur(active: looksFollowMotion, blurs: false, page: true))
         }
+    }
+
+    private var header: some View {
+        ZStack {
+        DarvisPanelHeader(model: model, expanded: controller.isExpanded,
+                          onExpand: { controller.expand() }, onConversation: { controller.showsOverview = false; controller.openConversation() },
+                          onCollapse: { controller.collapse() }, onClose: { controller.hide() },
+                          onCharacterPress: { characterPressedAt = Date() },
+                          rowHeight: controller.headerRowHeight, titleMaxWidth: controller.headerTitleMaxWidth,
+                          onDetach: controller.conversationPageShown && !controller.showsOverview ? { controller.detach() } : nil,
+                          showingOverview: controller.showsOverview,
+                          overviewHasWaiting: NotchFoldedWaitingDot.snapshot(model: model).hasWaiting,
+                          onToggleOverview: { controller.toggleOverview() })
+            .opacity(NotchStage.headerOpacity(minimal: controller.isMinimal))
+            .allowsHitTesting(!controller.isMinimal)
+            .accessibilityHidden(controller.isMinimal)
+            .animation(NotchStage.headerAnimation(expanded: controller.isExpanded, reduced: motionReduced), value: controller.isMinimal)
+        if controller.isMinimal {
+            if let bar = controller.shownBar {
+                NotchControlBar(bar: bar, controller: controller, reduceMotion: motionReduced)
+                    .id(bar.taskID)
+                    .transition(DarvisNotchMotion.swap(reduceMotion: motionReduced))
+            } else if controller.showsSpeakRow {
+                NotchSpeakingRow(model: model, controller: controller)
+                    .transition(DarvisNotchMotion.swap(reduceMotion: motionReduced))
+            } else {
+                miniatureButton
+                    .transition(.opacity)
+            }
+        }
+        }.frame(height: NotchStage.headerHeight(minimal: controller.isMinimal, shellHeight: controller.size.height,
+                                              minimalTopClearance: controller.minimalTopClearance, open: controller.headerRowHeight))
+        .modifier(ChoreoBlur(active: looksFollowMotion))
+        .contextMenu { Button("설정…") { controller.showSettings() } }
     }
 
     @ViewBuilder private var page: some View {

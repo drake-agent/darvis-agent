@@ -10,6 +10,7 @@ extension SelfTest {
         let server = CodexConversationServer(executable: try lunaClockFake(root, mode: "lock"),
                                              tools: ConversationTools(memory: ConversationMemory(directory: root)), logDirectory: root)
         await server.setTurnClockForTesting(3)
+        await server.warmUp() // the turn clock measures the turn, not the app-server launch
         let screen = LunaCardScreen()
         do {
             let turnA = Task { await lunaClockTurn(server, screen, "A: 두 개 기억해") }
@@ -53,6 +54,7 @@ extension SelfTest {
         let server = CodexConversationServer(executable: try lunaClockFake(root, mode: "late", replies: replies),
                                              tools: tools, logDirectory: root)
         await server.setTurnClockForTesting(1)
+        await server.warmUp() // the turn clock measures the turn, not the app-server launch
         let screen = LunaCardScreen()
         do {
             let started = Date()

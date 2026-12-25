@@ -318,7 +318,7 @@ public actor WebhookConnector: ExternalConnector {
             }
             listener.start(queue: queue)
         }
-        listeningPort = actualPort
+        markReady(port: actualPort)
     }
 
     public func stop() async {

@@ -36,7 +36,7 @@ assets, chrome-extension   the sphere character, the app icon, the call backgrou
   What CI runs is decided by the lane lists in ci.yml, not by the table.
 - Design rules alone, no build: `python3 scripts/check-design-rules.py`. Widget contract: `bash scripts/check-widget-contracts.sh`.
 - CI (.github/workflows/ci.yml): job `mac` (required) builds `darvis` and `darvis-selftest` and runs the
-  "Selftests" lanes at once: A the default suite, B, D and E the other deterministic modes (each lane one mode at a time
+  "Selftests" lanes one after another, each with one worker per core (`hw.ncpu`): A the default suite, B, D and E the other deterministic modes (each worker one mode at a time
   in its own fake home; a mode whose log shows DARVIS_SELFTEST_OK fell through and fails), C stored-data compatibility
   pins, F the python script tests (scripts/tests, eve). No lane takes a lock: checks use free ports. Job
   `ci-heavy` runs on ready PRs: trace isolation (scripts/check-selftest-trace-isolation.sh).
