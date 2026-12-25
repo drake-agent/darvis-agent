@@ -227,8 +227,9 @@ extension SelfTest {
     private static func lateProbeContext(_ probes: FakeMomentProbes) -> MomentContext {
         let returns = probes.returns
         return MomentContext(probes: probes, deadline: shortDeadline, budget: .seconds(30), ownBundleID: "app.darvis",
-                             enabled: { true }, sleep: { deadline in
-            returns.waited(deadline); await returns.fastAnswered(); try? await Task.sleep(for: deadline)
+                             enabled: { true }, startTimer: { deadline, fire in
+            returns.waited(deadline)
+            Task.detached { await returns.fastAnswered(); try? await Task.sleep(for: deadline); fire() }
         })
     }
 

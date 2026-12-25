@@ -13,7 +13,10 @@ public enum ProtectedFile {
         guard descriptor >= 0 else { throw failure() }
         do {
             guard fchmod(descriptor, 0o600) == 0 else { throw failure() }
-            guard fcntl(descriptor, F_SETPROTECTIONCLASS, protectionClass) == 0 || errno == ENOTSUP else { throw failure() }
+            // A volume without data protection (a disk image, an external or VM disk) answers EINVAL, some ENOTSUP.
+            guard fcntl(descriptor, F_SETPROTECTIONCLASS, protectionClass) == 0 || errno == ENOTSUP || errno == EINVAL else {
+                throw failure()
+            }
             guard PrivateFile.writeAll(data, to: descriptor) else { throw failure() }
             guard fsync(descriptor) == 0 else { throw failure() }
             guard permissions == 0o600 || fchmod(descriptor, permissions) == 0 else { throw failure() }
