@@ -36,17 +36,19 @@ public struct SettingSpec: Sendable {
     public let options: @Sendable () -> [SettingOption]
     public let unavailable: String
     public let followUp: (@Sendable (String, SettingsStore) -> [(key: String, value: Any?)])?
+    public let aliases: [String]
 
     public init(id: String, label: String, risk: SettingRisk, kind: SettingKind, key: String?,
-                options: [SettingOption] = [], followUp: (@Sendable (String, SettingsStore) -> [(key: String, value: Any?)])? = nil) {
-        self.init(id: id, label: label, risk: risk, kind: kind, dynamicKey: { key }, options: { options }, followUp: followUp)
+                options: [SettingOption] = [], followUp: (@Sendable (String, SettingsStore) -> [(key: String, value: Any?)])? = nil,
+                aliases: [String] = []) {
+        self.init(id: id, label: label, risk: risk, kind: kind, dynamicKey: { key }, options: { options }, followUp: followUp, aliases: aliases)
     }
 
     public init(id: String, label: String, risk: SettingRisk, kind: SettingKind, dynamicKey: @escaping @Sendable () -> String?,
                 options: @escaping @Sendable () -> [SettingOption] = { [] }, unavailable: String = "지금은 바꿀 수 없어요.",
-                followUp: (@Sendable (String, SettingsStore) -> [(key: String, value: Any?)])? = nil) {
+                followUp: (@Sendable (String, SettingsStore) -> [(key: String, value: Any?)])? = nil, aliases: [String] = []) {
         self.id = id; self.label = label; self.risk = risk; self.kind = kind; self.key = dynamicKey
-        self.options = options; self.unavailable = unavailable; self.followUp = followUp
+        self.options = options; self.unavailable = unavailable; self.followUp = followUp; self.aliases = aliases
     }
 }
 

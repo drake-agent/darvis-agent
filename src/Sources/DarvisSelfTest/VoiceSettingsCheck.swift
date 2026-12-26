@@ -241,6 +241,8 @@ func voiceSettingsCheck() async throws {
                 && resolvedAfter.engine == .local,
                 "changing conversation_model inside a conversation updates its bound engine immediately, blocks stale phone picks, and honors newer explicit re-picks (\(switched))")
 
+    try await oldSettingNamesCheck()
+
     for phrase in ["에이전트 작업 모드 켜줘", "유리 더 진하게 해줘", "유리 좀 더 진하게", "목소리 시스템 음성으로 바꿔줘", "목소리 시스템 음성으로 바꿔"] {
         let taken = [
             ((try? AgentCommand.parse(phrase)) ?? nil) != nil ? "AgentCommand" : nil,
@@ -261,6 +263,68 @@ func voiceSettingsCheck() async throws {
         try require(taken.isEmpty, "‘\(phrase)’ goes to the conversation (taken by: \(taken))")
     }
     print("VOICE_SETTINGS_CHECK_OK")
+}
+
+// Real case: after the Settings rows were renamed, "노치 옆 방울 꺼 줘" answered 그런 설정은 없어요.
+/// A setting's old name reaches it through change_setting and setting_options exactly as its id does (same key and value
+/// written, same reply, same undo entry), replies keep the current label, and the real registry carries the old names.
+private func oldSettingNamesCheck() async throws {
+    let suiteName = "darvis-old-setting-names-check-\(UUID().uuidString)"
+    guard let suite = ScratchDefaults.suite(suiteName) else { throw CheckError.failed("isolated defaults suite") }
+    defer { ScratchDefaults.discard(suiteName) }
+    let rows: [(id: String, label: String, old: String, key: String)] = [
+        ("notch_bubbles", "노치 알림", "노치 옆 방울", "darvis.check.notchBubbles"),
+        ("bubble_bar", "알림을 누르면 노치에서 바로 처리", "방울을 누르면 노치에서 바로 처리", "darvis.check.bubbleBar"),
+        ("worker_chips", "노치 작업 표시", "노치 일꾼 칩", "darvis.check.workerChips"),
+    ]
+    let specs = rows.map {
+        SettingSpec(id: $0.id, label: $0.label, risk: .direct, kind: .toggle(defaultValue: true), key: $0.key, aliases: [$0.old])
+    }
+    let registry = SettingsRegistry(specs: specs, store: .defaults(suite), oneLanguage: { false },
+                                    reduceTransparency: { false }, openPage: { _ in })
+    nonisolated(unsafe) let store = suite
+    func snapshot() -> [String: String] {
+        store.dictionaryRepresentation().filter { key, _ in key.hasPrefix("darvis.") }.mapValues { "\($0)" }
+    }
+
+    for row in rows {
+        var seen: [(name: String, reply: String, stored: String, undo: String, options: String)] = []
+        for name in [row.id, row.label, row.old, "  \(row.old) "] {
+            store.removeObject(forKey: row.key)
+            let reply = await registry.perform(.change(setting: name, value: "꺼"))
+            let undo = await MainActor.run { registry.pin(.undo)?.line ?? "" }
+            let options = await registry.perform(.options(setting: name))
+            seen.append((name, reply, "\(store.object(forKey: row.key) ?? "nil")", undo, options))
+        }
+        let byId = seen[0]
+        try require(byId.reply == "\(row.label): 켬 → 끔" && byId.stored == "0", "change_setting \(row.id) turns it off (\(byId.reply))")
+        for other in seen.dropFirst() {
+            try require(other.reply == byId.reply && other.stored == byId.stored && other.undo == byId.undo && other.options == byId.options,
+                        "‘\(other.name)’ acts exactly as \(row.id): \(other) vs \(byId)")
+        }
+        try require(!byId.reply.contains(row.old) && !byId.undo.contains(row.old) && !byId.options.contains(row.old),
+                    "\(row.id) is shown by its current label, never by ‘\(row.old)’")
+    }
+    let list = await registry.perform(.options(setting: ""))
+    try require(!rows.contains { list.contains($0.old) }, "the settings list shows current labels only (\(list))")
+
+    let before = snapshot()
+    for name in ["방울", "노치 옆", "일꾼", "노치 옆 방울 칩"] {
+        let refused = await registry.perform(.change(setting: name, value: "꺼"))
+        try require(refused.hasPrefix("그런 설정은 없어요") && snapshot() == before, "‘\(name)’ matches no setting and writes nothing (\(refused))")
+        let options = await registry.perform(.options(setting: name))
+        try require(options.hasPrefix("그런 설정은 없어요"), "setting_options ‘\(name)’ is refused (\(options))")
+    }
+
+    // The real registry (`VoiceSettings.specs`, in the app target this check cannot link): each setting carries its old name.
+    let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("..").standardized
+    let voice = try String(contentsOf: src.appendingPathComponent("DarvisMac/VoiceSettings.swift"), encoding: .utf8)
+    for row in rows {
+        let lines = voice.split(separator: "\n").filter { $0.contains("(\"\(row.id)\",") }
+        try require(lines.count == 1 && lines[0].contains("aliases: [\"\(row.old)\"]"),
+                    "VoiceSettings.specs gives \(row.id) the old name ‘\(row.old)’ (\(lines))")
+    }
+    print("PASS: old setting names reach notch_bubbles, bubble_bar and worker_chips as their ids do")
 }
 
 private func isSame(_ a: Any?, _ b: Any?) -> Bool {
