@@ -79,7 +79,7 @@ struct CallCanvasContextPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
-            Text("일꾼에게 가는 맥락").font(.caption.weight(.semibold)).foregroundStyle(CallPalette.corona)
+            Text("에이전트에게 가는 맥락").font(.caption.weight(.semibold)).foregroundStyle(CallPalette.corona)
             ForEach(panel.rows) { row in
                 HStack(alignment: .firstTextBaseline, spacing: DarvisSpace.compact.value) {
                     Text(row.label).font(.caption2).foregroundStyle(CallPalette.dim)

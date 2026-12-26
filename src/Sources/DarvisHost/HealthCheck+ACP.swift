@@ -24,12 +24,12 @@ public extension HealthProbes {
 extension HealthCheck {
     public static func acpRow(_ worker: HealthACPWorker) -> HealthItem {
         let id = "acp." + worker.name.lowercased()
-        let title = "ACP 일꾼 · \(worker.name)"
+        let title = "ACP 에이전트 · \(worker.name)"
         guard worker.settingsValid else {
-            return HealthItem(machine: "local", id: id, title: title, state: .blocked, detail: "설정을 쓸 수 없어요", fix: "설정 → 일꾼에서 고치거나 지우기")
+            return HealthItem(machine: "local", id: id, title: title, state: .blocked, detail: "설정을 쓸 수 없어요", fix: "설정 → ACP 에이전트에서 고치거나 지우기")
         }
         guard worker.executableFound else {
-            return HealthItem(machine: "local", id: id, title: title, state: .blocked, detail: "실행 파일 없음", fix: "설치하거나 설정 → 일꾼에서 경로 고치기")
+            return HealthItem(machine: "local", id: id, title: title, state: .blocked, detail: "실행 파일 없음", fix: "설치하거나 설정 → ACP 에이전트에서 경로 고치기")
         }
         return HealthItem(machine: "local", id: id, title: title, state: .ok, detail: "실행 파일 있음 · 로그인은 확인하지 않아요", fix: nil)
     }

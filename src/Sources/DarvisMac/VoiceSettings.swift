@@ -31,11 +31,12 @@ import DarvisUI
     }
 
     nonisolated static func specs(guest: Bool, keys: Keys) -> [SettingSpec] {
-        func toggle(_ id: String, _ label: String, _ key: String, _ defaultValue: Bool, risk: SettingRisk = .direct) -> SettingSpec {
-            SettingSpec(id: id, label: label, risk: risk, kind: .toggle(defaultValue: defaultValue), key: key)
+        func toggle(_ id: String, _ label: String, _ key: String, _ defaultValue: Bool, risk: SettingRisk = .direct,
+                    aliases: [String] = []) -> SettingSpec {
+            SettingSpec(id: id, label: label, risk: risk, kind: .toggle(defaultValue: defaultValue), key: key, aliases: aliases)
         }
-        func toggle(_ id: String, _ label: String, _ setting: Setting<Bool>, risk: SettingRisk = .direct) -> SettingSpec {
-            toggle(id, label, setting.key, setting.defaultValue, risk: risk)
+        func toggle(_ id: String, _ label: String, _ setting: Setting<Bool>, risk: SettingRisk = .direct, aliases: [String] = []) -> SettingSpec {
+            toggle(id, label, setting.key, setting.defaultValue, risk: risk, aliases: aliases)
         }
         func choice(_ id: String, _ label: String, _ setting: Setting<String>, _ options: [SettingOption], risk: SettingRisk = .direct,
                     followUp: (@Sendable (String, SettingsStore) -> [(key: String, value: Any?)])? = nil) -> SettingSpec {
@@ -64,13 +65,13 @@ import DarvisUI
 
         var specs: [SettingSpec] = [
             toggle("minimize_when_idle", SettingsRowTitle.minimizeIdle, NotchPanelController.minimizeIdle),
-            toggle("notch_bubbles", SettingsRowTitle.notchBubbles, keys.satellites),
-            toggle("bubble_bar", SettingsRowTitle.bubbleBar, BubbleBar.setting),
+            toggle("notch_bubbles", SettingsRowTitle.notchBubbles, keys.satellites, aliases: ["노치 옆 방울"]),
+            toggle("bubble_bar", SettingsRowTitle.bubbleBar, BubbleBar.setting, aliases: ["방울을 누르면 노치에서 바로 처리"]),
             toggle("answer_strip", SettingsRowTitle.answerStrip, AnswerStrip.setting),
             toggle("result_card", SettingsRowTitle.resultCard, ResultCard.setting),
             choice("agent_live_line", SettingsRowTitle.agentLiveLine, AgentLiveLine.setting,
-                   AgentLiveLine.Mode.allCases.map { SettingOption($0.rawValue, $0.title) }),
-            toggle("worker_chips", SettingsRowTitle.workerChips, WorkerChips.setting),
+                   AgentLiveLine.Mode.allCases.map { SettingOption($0.rawValue, $0.title, aliases: $0 == .bubble ? ["방울만"] : []) }),
+            toggle("worker_chips", SettingsRowTitle.workerChips, WorkerChips.setting, aliases: ["노치 일꾼 칩"]),
             toggle("hide_in_fullscreen", SettingsRowTitle.hideInFullscreen, NotchVisibility.hideInFullscreenSetting),
             choice("external_monitor", SettingsRowNames.externalMonitor.spoken, NotchVisibility.externalSetting,
                    NotchVisibility.External.allCases.map { SettingOption($0.rawValue, $0.title) }),

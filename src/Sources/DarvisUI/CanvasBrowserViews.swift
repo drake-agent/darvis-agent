@@ -838,9 +838,9 @@ struct CanvasBrowserFocusOverlay: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut(.escape, modifiers: [])
 
-                navButton("chevron.left", disabled: !tile.canGoBack) { workspace.onTileBack?(tile.id) }
-                navButton("chevron.right", disabled: !tile.canGoForward) { workspace.onTileForward?(tile.id) }
-                navButton("arrow.clockwise", disabled: false) { workspace.onTileReload?(tile.id) }
+                navButton("chevron.left", label: "뒤로", disabled: !tile.canGoBack) { workspace.onTileBack?(tile.id) }
+                navButton("chevron.right", label: "앞으로", disabled: !tile.canGoForward) { workspace.onTileForward?(tile.id) }
+                navButton("arrow.clockwise", label: "새로고침", disabled: false) { workspace.onTileReload?(tile.id) }
 
                 TextField("주소", text: $urlDraft)
                     .textFieldStyle(.plain)
@@ -851,7 +851,7 @@ struct CanvasBrowserFocusOverlay: View {
                     .background(Capsule().fill(CallPalette.line))
                     .onSubmit { workspace.onTileNavigate?(tile.id, urlDraft) }
 
-                navButton("arrow.up.right.square", disabled: false) { workspace.onTileOpenExternal?(tile.id) }
+                navButton("arrow.up.right.square", label: "브라우저에서 열기", disabled: false) { workspace.onTileOpenExternal?(tile.id) }
             }
             .darvisPadding(.horizontal, .regular)
             .darvisPadding(.vertical, .compact)
@@ -872,7 +872,7 @@ struct CanvasBrowserFocusOverlay: View {
         .onChange(of: tile.url) { _, newURL in urlDraft = newURL.absoluteString }
     }
 
-    private func navButton(_ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func navButton(_ symbol: String, label: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.caption.weight(.medium))
@@ -882,6 +882,7 @@ struct CanvasBrowserFocusOverlay: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .accessibilityLabel(label)
     }
 }
 #endif

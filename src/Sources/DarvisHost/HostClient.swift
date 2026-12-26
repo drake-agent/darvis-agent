@@ -825,7 +825,7 @@ public actor HostClient: DarvisClient {
         } else if record.kind == .acp {
             if let session = running[id]?.acp { await session.cancel() }
             else {
-                _ = try await store.update(id, generation: record.generation, status: .cancelled, progress: "ACP 일꾼을 시작하기 전에 중단했어요")
+                _ = try await store.update(id, generation: record.generation, status: .cancelled, progress: "ACP 에이전트를 시작하기 전에 중단했어요")
                 finishInstructionWatch(id)
             }
         } else if let session = running[id]?.codex { await session.cancel() }

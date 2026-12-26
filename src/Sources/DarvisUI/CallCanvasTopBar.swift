@@ -31,7 +31,7 @@ package struct CallCanvasTopBarState: Equatable, Sendable {
     package var stateWord: String { isWorking ? StatusWord.working : StatusWord.idle }
 
     package var counts: String? {
-        let parts = [workers > 0 ? "일꾼 \(workers)" : nil, approvals > 0 ? "허용 \(approvals)" : nil].compactMap { $0 }
+        let parts = [workers > 0 ? "에이전트 \(workers)" : nil, approvals > 0 ? "허용 \(approvals)" : nil].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

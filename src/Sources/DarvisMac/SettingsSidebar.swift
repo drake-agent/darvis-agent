@@ -26,13 +26,13 @@ extension SettingsPage {
 
 enum SettingsRowTitle {
     static let minimizeIdle = "마우스를 올리기 전에는 작게 표시"
-    static let notchBubbles = "노치 옆 방울"
-    static let bubbleBar = "방울을 누르면 노치에서 바로 처리"
+    static let notchBubbles = "노치 알림"
+    static let bubbleBar = "알림을 누르면 노치에서 바로 처리"
     static let answerStrip = "접힌 노치에 답 한 줄"
     static let resultCard = "작업이 끝나면 결과 카드"
     static let resultCardMode = "결과 카드"
     static let agentLiveLine = "일하는 동안 노치"
-    static let workerChips = "노치 일꾼 칩"
+    static let workerChips = "노치 작업 표시"
     static let hideInFullscreen = "전체 화면에서 노치 숨기기"
     static let homeOnWake = "깨어나면 홈 보기"
     static let callWindow = "통화 창"
@@ -92,7 +92,7 @@ enum SettingsRowTitle {
     static let cortexAutoRoute = "자동 모델 선택 (Cortex)"
     static let cortex = "Cortex"
     static let remoteAgent = "원격 에이전트 실행"
-    static let acpWorkers = "ACP 일꾼"
+    static let acpWorkers = "ACP 에이전트"
     static let windowSuggest = "창 정렬 제안"
     static let weatherCity = "기본 날씨 도시"
     static let traceRecording = "실행 기록 (Trace)"
@@ -142,13 +142,13 @@ struct SettingsIndexEntry: Identifiable, Hashable {
     static let all: [SettingsIndexEntry] = {
         var entries: [SettingsIndexEntry] = [
         .init(page: .general, title: SettingsRowTitle.minimizeIdle, keywords: "노치 동작 작게 최소화 조작부 마우스 호버", .setting("minimize_when_idle")),
-        .init(page: .general, title: SettingsRowTitle.notchBubbles, keywords: "방울 Claude Codex 일하는 확인 필요 메뉴 막대", .setting("notch_bubbles")),
-        .init(page: .general, title: SettingsRowTitle.bubbleBar, keywords: "방울 조작 막대 허용 거절 멈춤 바로 처리 노치 승인 실행 확인", .setting("bubble_bar")),
+        .init(page: .general, title: SettingsRowTitle.notchBubbles, keywords: "알림 옆 방울 Claude Codex 일하는 확인 필요 메뉴 막대", .setting("notch_bubbles")),
+        .init(page: .general, title: SettingsRowTitle.bubbleBar, keywords: "알림 방울 방울을 조작 막대 허용 거절 멈춤 바로 처리 노치 승인 실행 확인", .setting("bubble_bar")),
         .init(page: .general, title: SettingsRowTitle.answerStrip, keywords: "답 한 줄 첫 문장 접힌 노치 자막 알림", .setting("answer_strip")),
         .init(page: .general, title: SettingsRowTitle.resultCard, keywords: "결과 카드 끝 완료 실패 알림 오른쪽 아래 썸네일 Claude Codex", .setting("result_card")),
         .init(page: .general, title: SettingsRowTitle.resultCardMode, keywords: "결과 카드 봐야 할 것만 모두 조용히 확인 무작위 주의", .pageOnly),
-        .init(page: .general, title: SettingsRowTitle.agentLiveLine, keywords: "Claude Codex 작업 진행 넓게 계속 처음 몇 초 방울만 경과 시간 타이머", .setting("agent_live_line")),
-        .init(page: .general, title: SettingsRowTitle.workerChips, keywords: "일꾼 칩 여러 Claude Codex 작업 고르기 경과 질문 끝남 펼친 노치", .setting("worker_chips")),
+        .init(page: .general, title: SettingsRowTitle.agentLiveLine, keywords: "Claude Codex 작업 진행 넓게 계속 처음 몇 초 알림만 방울만 경과 시간 타이머", .setting("agent_live_line")),
+        .init(page: .general, title: SettingsRowTitle.workerChips, keywords: "에이전트 일꾼 칩 표시 여러 Claude Codex 작업 고르기 경과 질문 끝남 펼친 노치", .setting("worker_chips")),
         .init(page: .general, title: SettingsRowTitle.hideInFullscreen, keywords: "전체 화면 풀스크린 영상 발표 숨기기 노치 가리기 내려오기", .setting("hide_in_fullscreen")),
         .init(page: .general, title: SettingsRowNames.externalMonitor.indexTitle, keywords: "외부 모니터 디스플레이 노치 없는 화면 말할 때만 안 띄움 쓸 때만 항상 숨기기", .setting("external_monitor")),
         .init(page: .general, title: SettingsRowTitle.contextShare, keywords: "맥락 컨텍스트 지금 앱 창 제목 선택한 글자 클립보드 복사 다음 일정 moment 이거 여기 지금 이 순간", .pageOnly),

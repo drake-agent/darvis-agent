@@ -28,7 +28,7 @@ struct CallCanvasCardNode: View {
         VStack(alignment: .leading, spacing: DarvisSpace.tight.value) {
             HStack(spacing: DarvisSpace.tight.value) {
                 Circle().fill(tint).frame(width: 7, height: 7)
-                Text("카드 · \(card.status)").font(.caption).foregroundStyle(CallPalette.dim)
+                Text("카드 · \(DasksCard.statusWord(card.status))").font(.caption).foregroundStyle(CallPalette.dim)
                 Spacer(minLength: 0)
                 if let pr = card.pr.flatMap(URL.init(string:)), pr.scheme == "https" {
                     Button { onOpen?(pr) } label: {

@@ -20,7 +20,7 @@ public struct PRLineOffer: Identifiable, Equatable, Sendable {
 }
 
 extension DarvisViewModel {
-    static let prLineSent = "일꾼에게 보냄"
+    static let prLineSent = "에이전트에게 보냄"
     static let prLineQueued = "끝나고 하기로 보냄"
     static let prLineCommented = "PR 코멘트 남김"
     static let prLineLeftInComposer = "말은 입력창에 남김"

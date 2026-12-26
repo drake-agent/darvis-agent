@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// What VoiceOver reads for the hold-to-talk button (hold mode). Each string sits on its own `return` line so the copy
+/// lint reads it; `--hold-to-talk-copy` checks the same strings.
+public enum HoldToTalkCopy {
+    public static func label(answering: Bool) -> String {
+        if answering { return "누른 채 말로 답하기" }
+        return "누른 채 말하기"
+    }
+    public static func hint(answering: Bool) -> String {
+        if answering { return "놓으면 답을 글로 남겨 확인 후 보내기 · 두 번 탭 시작, 다시 두 번 탭 마치기" }
+        return "놓으면 보내기 · 두 번 탭 시작, 다시 두 번 탭 마치기"
+    }
+}
+
 struct HoldToTalkButton<Label: View>: View {
     var model: DarvisViewModel
     var answerTarget: QuestionSpeechTarget? = nil
@@ -19,13 +32,11 @@ struct HoldToTalkButton<Label: View>: View {
         } else {
             Button(action: toggle, label: label)
                 .buttonStyle(HoldToTalkStyle(begin: begin, end: end, cancel: cancel, onPress: onPress))
-                .accessibilityLabel(answerTarget == nil ? "누른 채 말하기" : "누른 채 말로 답하기")
+                .accessibilityLabel(HoldToTalkCopy.label(answering: answerTarget != nil))
                 .accessibilityValue(model.voiceStatus)
                 .accessibilityAction(named: Text(model.isListening ? "말하기 마치기" : "말하기 시작")) { toggle() }
                 .accessibilityAction(named: Text("말하기 취소")) { cancel() }
-                .accessibilityHint(answerTarget == nil
-                    ? "놓으면 요청을 전달합니다. VoiceOver에서는 두 번 탭해 시작하고 다시 두 번 탭해 마칩니다."
-                    : "놓으면 답변을 글로 남깁니다. 확인 후 답변 보내기를 눌러 주세요. VoiceOver에서는 두 번 탭해 시작하고 다시 두 번 탭해 마칩니다.")
+                .accessibilityHint(HoldToTalkCopy.hint(answering: answerTarget != nil))
         }
     }
 
