@@ -152,6 +152,7 @@ public final class SettingsRegistry: SettingsChanging, @unchecked Sendable {
         let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return specs.first { $0.id.caseInsensitiveCompare(wanted) == .orderedSame }
             ?? specs.first { $0.label.caseInsensitiveCompare(wanted) == .orderedSame }
+            ?? specs.first { $0.aliases.contains { $0.caseInsensitiveCompare(wanted) == .orderedSame } }
     }
 
     private var unknownMessage: String {
